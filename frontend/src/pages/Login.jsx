@@ -21,9 +21,13 @@ export default function Login() {
     setError("");
     setLoading(true);
     try {
-      await login(email, password);
+      const data = await login(email, password);
       toast.success("Welcome back!");
-      navigate("/dashboard");
+      if (data?.role === "super_admin") {
+        navigate("/admin");
+      } else {
+        navigate("/dashboard");
+      }
     } catch (e) {
       const msg = formatApiErrorDetail(e.response?.data?.detail) || e.message;
       setError(msg);
@@ -133,14 +137,23 @@ export default function Login() {
             </Button>
           </form>
 
-          <button
-            type="button"
-            onClick={fillDemo}
-            className="w-full mt-4 text-sm text-blue-600 hover:underline"
-            data-testid="fill-demo-btn"
-          >
-            Use demo account (doctor@demo.com)
-          </button>
+          <div className="flex items-center justify-between mt-4">
+            <button
+              type="button"
+              onClick={fillDemo}
+              className="text-sm text-blue-600 hover:underline"
+              data-testid="fill-demo-btn"
+            >
+              Use demo doctor
+            </button>
+            <Link
+              to="/forgot-password"
+              className="text-sm text-slate-600 hover:text-blue-600 hover:underline"
+              data-testid="forgot-password-link"
+            >
+              Forgot password?
+            </Link>
+          </div>
         </div>
 
         <p className="text-center text-sm text-slate-600 mt-6">

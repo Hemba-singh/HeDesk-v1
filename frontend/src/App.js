@@ -2,7 +2,7 @@ import React from "react";
 import "@/App.css";
 import { BrowserRouter, Routes, Route, useLocation, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
-import { AuthProvider } from "./contexts/AuthContext";
+import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import ProtectedRoute from "./components/ProtectedRoute";
 import AppLayout from "./components/AppLayout";
 import Landing from "./pages/Landing";
@@ -14,10 +14,30 @@ import Appointments from "./pages/Appointments";
 import Patients from "./pages/Patients";
 import PatientDetail from "./pages/PatientDetail";
 import Billing from "./pages/Billing";
+import BillingUpgrade from "./pages/BillingUpgrade";
+import AdminDashboard from "./pages/AdminDashboard";
+import ForgotPassword from "./pages/ForgotPassword";
+import ResetPassword from "./pages/ResetPassword";
+
+// Block receptionist access to billing
+function RoleGuard({ children, allow }) {
+  const { user } = useAuth();
+  if (user && allow && !allow.includes(user.role)) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return children;
+}
+
+// Super admin landing redirect
+function PostLoginRedirect() {
+  const { user, loading } = useAuth();
+  if (loading) return null;
+  if (user?.role === "super_admin") return <Navigate to="/admin" replace />;
+  return <Navigate to="/dashboard" replace />;
+}
 
 function AppRouter() {
   const location = useLocation();
-  // Detect OAuth callback (URL fragment) BEFORE other routes
   if (location.hash?.includes("session_id=")) {
     return <AuthCallback />;
   }
@@ -27,11 +47,36 @@ function AppRouter() {
       <Route path="/" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/signup" element={<Signup />} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
+
+      <Route
+        path="/admin"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["super_admin"]}>
+              <AdminDashboard />
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/post-login"
+        element={
+          <ProtectedRoute>
+            <PostLoginRedirect />
+          </ProtectedRoute>
+        }
+      />
+
       <Route
         path="/dashboard"
         element={
           <ProtectedRoute>
-            <AppLayout><Dashboard /></AppLayout>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+              <AppLayout><Dashboard /></AppLayout>
+            </RoleGuard>
           </ProtectedRoute>
         }
       />
@@ -39,7 +84,9 @@ function AppRouter() {
         path="/appointments"
         element={
           <ProtectedRoute>
-            <AppLayout><Appointments /></AppLayout>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+              <AppLayout><Appointments /></AppLayout>
+            </RoleGuard>
           </ProtectedRoute>
         }
       />
@@ -47,7 +94,9 @@ function AppRouter() {
         path="/patients"
         element={
           <ProtectedRoute>
-            <AppLayout><Patients /></AppLayout>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+              <AppLayout><Patients /></AppLayout>
+            </RoleGuard>
           </ProtectedRoute>
         }
       />
@@ -55,7 +104,9 @@ function AppRouter() {
         path="/patients/:id"
         element={
           <ProtectedRoute>
-            <AppLayout><PatientDetail /></AppLayout>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+              <AppLayout><PatientDetail /></AppLayout>
+            </RoleGuard>
           </ProtectedRoute>
         }
       />
@@ -63,7 +114,19 @@ function AppRouter() {
         path="/billing"
         element={
           <ProtectedRoute>
-            <AppLayout><Billing /></AppLayout>
+            <RoleGuard allow={["admin", "doctor"]}>
+              <AppLayout><Billing /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/billing/upgrade"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor"]}>
+              <AppLayout><BillingUpgrade /></AppLayout>
+            </RoleGuard>
           </ProtectedRoute>
         }
       />

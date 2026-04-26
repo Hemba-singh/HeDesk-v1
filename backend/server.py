@@ -7,9 +7,12 @@ load_dotenv(ROOT_DIR / '.env')
 import os
 import logging
 import uuid
+import secrets
+import asyncio
 import jwt
 import bcrypt
 import requests
+import resend
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Literal
 
@@ -18,6 +21,11 @@ from fastapi.responses import Response as FastResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
+
+from emergentintegrations.payments.stripe.checkout import (
+    StripeCheckout,
+    CheckoutSessionRequest,
+)
 
 # ----------------------- Config -----------------------
 mongo_url = os.environ['MONGO_URL']
@@ -28,6 +36,18 @@ JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ALGORITHM = "HS256"
 EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
 APP_NAME = os.environ.get('APP_NAME', 'clinicease')
+STRIPE_API_KEY = os.environ.get('STRIPE_API_KEY', '')
+RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
+SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+
+if RESEND_API_KEY:
+    resend.api_key = RESEND_API_KEY
+
+# Subscription plans (server-side defined; never trust frontend amounts)
+PLANS = {
+    "basic": {"name": "Basic", "amount": 799.0, "currency": "inr"},
+    "pro": {"name": "Pro", "amount": 1499.0, "currency": "inr"},
+}
 STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 
 logger = logging.getLogger(__name__)
@@ -193,6 +213,34 @@ class InvoiceUpdate(BaseModel):
 
 class SMSReminderRequest(BaseModel):
     appointment_id: str
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+class CheckoutRequest(BaseModel):
+    plan_id: Literal["basic", "pro"]
+    origin_url: str
+
+class TeamMemberCreate(BaseModel):
+    email: EmailStr
+    password: str
+    name: str
+    role: Literal["admin", "doctor", "receptionist"]
+
+# ----------------------- RBAC Helpers -----------------------
+async def require_super_admin(user: dict = Depends(get_current_user)):
+    if user.get("role") != "super_admin":
+        raise HTTPException(status_code=403, detail="Super admin access required")
+    return user
+
+async def require_admin_or_doctor(user: dict = Depends(get_current_user)):
+    if user.get("role") not in ("admin", "doctor", "super_admin"):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    return user
 
 # ----------------------- Auth Routes -----------------------
 @api_router.post("/auth/signup")
@@ -516,7 +564,7 @@ async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(ge
 
 # ----------------------- Invoices -----------------------
 @api_router.get("/invoices")
-async def list_invoices(user: dict = Depends(get_current_user)):
+async def list_invoices(user: dict = Depends(require_admin_or_doctor)):
     invoices = await db.invoices.find(clinic_filter(user), {"_id": 0}).sort("created_at", -1).to_list(500)
     return invoices
 
@@ -524,7 +572,7 @@ async def list_invoices(user: dict = Depends(get_current_user)):
 async def update_invoice_status(
     invoice_id: str,
     payload: InvoiceUpdate,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_admin_or_doctor),
 ):
     update_doc = {"status": payload.status}
     if payload.status == "paid":
@@ -539,7 +587,7 @@ async def update_invoice_status(
     return inv
 
 @api_router.get("/billing/summary")
-async def billing_summary(user: dict = Depends(get_current_user)):
+async def billing_summary(user: dict = Depends(require_admin_or_doctor)):
     # Monthly revenue: paid invoices grouped by year-month
     invoices = await db.invoices.find(clinic_filter(user), {"_id": 0}).to_list(2000)
     paid_total = sum(i["amount"] for i in invoices if i["status"] == "paid")
@@ -636,24 +684,62 @@ async def get_file(file_id: str, request: Request):
 
 # ----------------------- Demo Seed -----------------------
 async def seed_demo():
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # Super admin (always ensure exists / password matches)
+    super_admin = await db.users.find_one({"email": "superadmin@clinicease.com"})
+    if not super_admin:
+        await db.users.insert_one({
+            "user_id": "user_super_admin",
+            "email": "superadmin@clinicease.com",
+            "password_hash": hash_password("admin123"),
+            "name": "Platform Admin",
+            "role": "super_admin",
+            "clinic_id": "super",
+            "provider": "email",
+            "created_at": now_iso,
+        })
+    else:
+        await db.users.update_one(
+            {"email": "superadmin@clinicease.com"},
+            {"$set": {"password_hash": hash_password("admin123"), "role": "super_admin"}},
+        )
+
     existing = await db.users.find_one({"email": "doctor@demo.com"})
     if existing:
-        # Update password just to be sure
         await db.users.update_one(
             {"email": "doctor@demo.com"},
             {"$set": {"password_hash": hash_password("demo123")}},
         )
+        # Ensure receptionist demo exists too
+        recep = await db.users.find_one({"email": "receptionist@demo.com"})
+        if not recep:
+            await db.users.insert_one({
+                "user_id": "user_demo_receptionist",
+                "email": "receptionist@demo.com",
+                "password_hash": hash_password("demo123"),
+                "name": "Sneha Iyer",
+                "role": "receptionist",
+                "clinic_id": "clinic_demo",
+                "provider": "email",
+                "created_at": now_iso,
+            })
+        else:
+            await db.users.update_one(
+                {"email": "receptionist@demo.com"},
+                {"$set": {"password_hash": hash_password("demo123")}},
+            )
         return
 
     clinic_id = "clinic_demo"
     doctor_id = "user_demo_doctor"
-    now_iso = datetime.now(timezone.utc).isoformat()
 
     await db.clinics.insert_one({
         "clinic_id": clinic_id,
         "name": "Sunrise Clinic Mumbai",
         "owner_id": doctor_id,
         "plan": "pro",
+        "plan_expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
         "created_at": now_iso,
     })
 
@@ -663,6 +749,17 @@ async def seed_demo():
         "password_hash": hash_password("demo123"),
         "name": "Dr. Anjali Mehta",
         "role": "doctor",
+        "clinic_id": clinic_id,
+        "provider": "email",
+        "created_at": now_iso,
+    })
+
+    await db.users.insert_one({
+        "user_id": "user_demo_receptionist",
+        "email": "receptionist@demo.com",
+        "password_hash": hash_password("demo123"),
+        "name": "Sneha Iyer",
+        "role": "receptionist",
         "clinic_id": clinic_id,
         "provider": "email",
         "created_at": now_iso,
@@ -725,7 +822,276 @@ async def seed_demo():
             "paid_at": now_iso,
         })
 
-    logger.info("Demo data seeded: doctor@demo.com / demo123")
+    logger.info("Demo data seeded: doctor@demo.com / demo123, receptionist@demo.com / demo123, superadmin@clinicease.com / admin123")
+
+# ----------------------- Password Reset -----------------------
+def _send_email_async(to_email: str, subject: str, html: str):
+    if not RESEND_API_KEY:
+        logger.warning(f"[EMAIL STUB] No Resend key. Would send to {to_email}: {subject}")
+        return None
+    try:
+        params = {"from": SENDER_EMAIL, "to": [to_email], "subject": subject, "html": html}
+        return resend.Emails.send(params)
+    except Exception as e:
+        logger.error(f"Resend send failed: {e}")
+        return None
+
+async def send_email(to_email: str, subject: str, html: str):
+    return await asyncio.to_thread(_send_email_async, to_email, subject, html)
+
+@api_router.post("/auth/forgot-password")
+async def forgot_password(payload: ForgotPasswordRequest, request: Request):
+    email = payload.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    # Always return success to avoid email enumeration
+    if user and user.get("password_hash"):
+        token = secrets.token_urlsafe(32)
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        await db.password_reset_tokens.insert_one({
+            "token": token,
+            "user_id": user["user_id"],
+            "email": email,
+            "expires_at": expires_at.isoformat(),
+            "used": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        # Build reset link from request origin (sent by frontend)
+        origin = request.headers.get("origin") or request.headers.get("referer", "").split("/auth")[0] or ""
+        reset_link = f"{origin}/reset-password?token={token}"
+        logger.info(f"[Password reset] Link for {email}: {reset_link}")
+
+        html = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
+          <h2 style="color: #0F172A;">Reset your ClinicEase password</h2>
+          <p style="color: #475569;">Hi {user.get('name', 'there')},</p>
+          <p style="color: #475569;">We received a request to reset your password. Click the button below to choose a new one. This link expires in 1 hour.</p>
+          <p style="margin: 32px 0;">
+            <a href="{reset_link}" style="background: #2563EB; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600;">Reset password</a>
+          </p>
+          <p style="color: #94A3B8; font-size: 13px;">If the button doesn't work, copy this link: <br/><a href="{reset_link}">{reset_link}</a></p>
+          <p style="color: #94A3B8; font-size: 13px;">If you didn't request this, you can safely ignore this email.</p>
+          <hr style="border: 0; border-top: 1px solid #E2E8F0; margin: 32px 0;"/>
+          <p style="color: #94A3B8; font-size: 12px;">ClinicEase &middot; Patient Manager for Indian Clinics</p>
+        </div>
+        """
+        await send_email(email, "Reset your ClinicEase password", html)
+
+    return {"ok": True, "message": "If an account exists, a reset link has been sent."}
+
+@api_router.post("/auth/reset-password")
+async def reset_password(payload: ResetPasswordRequest):
+    if len(payload.new_password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    record = await db.password_reset_tokens.find_one({"token": payload.token, "used": False}, {"_id": 0})
+    if not record:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset link")
+    expires_at = record["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Reset link has expired")
+
+    new_hash = hash_password(payload.new_password)
+    await db.users.update_one(
+        {"user_id": record["user_id"]},
+        {"$set": {"password_hash": new_hash}},
+    )
+    await db.password_reset_tokens.update_one(
+        {"token": payload.token},
+        {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"ok": True, "message": "Password updated successfully."}
+
+# ----------------------- Subscription / Stripe -----------------------
+def _make_stripe(http_request: Request):
+    host = str(http_request.base_url).rstrip("/")
+    webhook_url = f"{host}/api/webhook/stripe"
+    return StripeCheckout(api_key=STRIPE_API_KEY, webhook_url=webhook_url)
+
+@api_router.get("/subscription/plans")
+async def list_plans():
+    return [
+        {"plan_id": k, "name": v["name"], "amount": v["amount"], "currency": v["currency"]}
+        for k, v in PLANS.items()
+    ]
+
+@api_router.get("/subscription/status")
+async def subscription_status(user: dict = Depends(get_current_user)):
+    if user["clinic_id"] == "super":
+        return {"plan": "platform", "expires_at": None, "active": True}
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not clinic:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+    expires_at = clinic.get("plan_expires_at")
+    active = False
+    if expires_at:
+        dt = datetime.fromisoformat(expires_at) if isinstance(expires_at, str) else expires_at
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        active = dt > datetime.now(timezone.utc)
+    return {
+        "plan": clinic.get("plan", "trial"),
+        "expires_at": expires_at,
+        "active": active,
+        "clinic_name": clinic.get("name"),
+    }
+
+@api_router.post("/payments/checkout")
+async def create_checkout(payload: CheckoutRequest, http_request: Request, user: dict = Depends(require_admin_or_doctor)):
+    plan = PLANS.get(payload.plan_id)
+    if not plan:
+        raise HTTPException(status_code=400, detail="Invalid plan")
+    stripe_checkout = _make_stripe(http_request)
+    origin = payload.origin_url.rstrip("/")
+    success_url = f"{origin}/billing/upgrade?session_id={{CHECKOUT_SESSION_ID}}"
+    cancel_url = f"{origin}/billing/upgrade?cancelled=1"
+    metadata = {
+        "user_id": user["user_id"],
+        "clinic_id": user["clinic_id"],
+        "plan_id": payload.plan_id,
+        "email": user["email"],
+    }
+    req = CheckoutSessionRequest(
+        amount=float(plan["amount"]),
+        currency=plan["currency"],
+        success_url=success_url,
+        cancel_url=cancel_url,
+        metadata=metadata,
+    )
+    session = await stripe_checkout.create_checkout_session(req)
+    # Persist transaction record (BEFORE redirect)
+    await db.payment_transactions.insert_one({
+        "session_id": session.session_id,
+        "user_id": user["user_id"],
+        "user_email": user["email"],
+        "clinic_id": user["clinic_id"],
+        "plan_id": payload.plan_id,
+        "amount": plan["amount"],
+        "currency": plan["currency"],
+        "metadata": metadata,
+        "payment_status": "initiated",
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"url": session.url, "session_id": session.session_id}
+
+@api_router.get("/payments/status/{session_id}")
+async def payment_status(session_id: str, http_request: Request, user: dict = Depends(get_current_user)):
+    txn = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    # Idempotency: if already paid+activated, return cached
+    if txn.get("status") == "complete" and txn.get("payment_status") == "paid":
+        return {"status": txn["status"], "payment_status": txn["payment_status"], "plan_id": txn.get("plan_id")}
+
+    stripe_checkout = _make_stripe(http_request)
+    status_resp = await stripe_checkout.get_checkout_status(session_id)
+    new_status = status_resp.status
+    new_pay_status = status_resp.payment_status
+    update_doc = {
+        "status": new_status,
+        "payment_status": new_pay_status,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.payment_transactions.update_one({"session_id": session_id}, {"$set": update_doc})
+
+    # On success, activate clinic plan (only once)
+    if new_pay_status == "paid" and txn.get("payment_status") != "paid":
+        plan_id = txn.get("plan_id")
+        clinic_id = txn.get("clinic_id")
+        new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
+        await db.clinics.update_one(
+            {"clinic_id": clinic_id},
+            {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
+        )
+        logger.info(f"Clinic {clinic_id} upgraded to {plan_id}")
+
+    return {"status": new_status, "payment_status": new_pay_status, "plan_id": txn.get("plan_id")}
+
+@api_router.post("/webhook/stripe")
+async def stripe_webhook(request: Request):
+    try:
+        body = await request.body()
+        signature = request.headers.get("Stripe-Signature", "")
+        stripe_checkout = _make_stripe(request)
+        webhook_response = await stripe_checkout.handle_webhook(body, signature)
+        # Mirror activation logic on webhook
+        session_id = webhook_response.session_id
+        if webhook_response.payment_status == "paid":
+            txn = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+            if txn and txn.get("payment_status") != "paid":
+                await db.payment_transactions.update_one(
+                    {"session_id": session_id},
+                    {"$set": {"payment_status": "paid", "status": "complete"}},
+                )
+                clinic_id = txn.get("clinic_id")
+                plan_id = txn.get("plan_id")
+                new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
+                await db.clinics.update_one(
+                    {"clinic_id": clinic_id},
+                    {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
+                )
+        return {"received": True}
+    except Exception as e:
+        logger.error(f"Webhook error: {e}")
+        return {"received": False}
+
+# ----------------------- Super Admin -----------------------
+@api_router.get("/admin/clinics")
+async def admin_list_clinics(user: dict = Depends(require_super_admin)):
+    clinics = await db.clinics.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    # Enrich with stats per clinic
+    for c in clinics:
+        c["user_count"] = await db.users.count_documents({"clinic_id": c["clinic_id"]})
+        c["patient_count"] = await db.patients.count_documents({"clinic_id": c["clinic_id"]})
+        c["appointment_count"] = await db.appointments.count_documents({"clinic_id": c["clinic_id"]})
+    return clinics
+
+@api_router.get("/admin/users")
+async def admin_list_users(user: dict = Depends(require_super_admin)):
+    users = await db.users.find({}, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(1000)
+    return users
+
+@api_router.get("/admin/transactions")
+async def admin_list_transactions(user: dict = Depends(require_super_admin)):
+    txns = await db.payment_transactions.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return txns
+
+@api_router.get("/admin/summary")
+async def admin_summary(user: dict = Depends(require_super_admin)):
+    clinics_count = await db.clinics.count_documents({})
+    users_count = await db.users.count_documents({"role": {"$ne": "super_admin"}})
+    patients_count = await db.patients.count_documents({})
+    appointments_count = await db.appointments.count_documents({})
+    paid_txns = await db.payment_transactions.find({"payment_status": "paid"}, {"_id": 0}).to_list(1000)
+    mrr = sum(t.get("amount", 0) for t in paid_txns)
+    by_plan: dict = {}
+    pipeline_clinics = await db.clinics.find({}, {"_id": 0}).to_list(1000)
+    for c in pipeline_clinics:
+        plan = c.get("plan", "trial")
+        by_plan[plan] = by_plan.get(plan, 0) + 1
+    return {
+        "clinics_count": clinics_count,
+        "users_count": users_count,
+        "patients_count": patients_count,
+        "appointments_count": appointments_count,
+        "total_revenue": mrr,
+        "by_plan": by_plan,
+    }
+
+@api_router.put("/admin/clinics/{clinic_id}/plan")
+async def admin_update_plan(clinic_id: str, plan: str = Query(...), user: dict = Depends(require_super_admin)):
+    if plan not in ["trial", "basic", "pro", "cancelled"]:
+        raise HTTPException(status_code=400, detail="Invalid plan")
+    update = {"plan": plan}
+    if plan in ("basic", "pro"):
+        update["plan_expires_at"] = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    elif plan == "cancelled":
+        update["plan_expires_at"] = datetime.now(timezone.utc).isoformat()
+    await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": update})
+    return {"ok": True}
 
 # ----------------------- App Lifecycle -----------------------
 @app.on_event("startup")
@@ -736,6 +1102,7 @@ async def startup():
     await db.patients.create_index([("clinic_id", 1), ("created_at", -1)])
     await db.appointments.create_index([("clinic_id", 1), ("date_time", 1)])
     await db.invoices.create_index([("clinic_id", 1), ("created_at", -1)])
+    await db.payment_transactions.create_index("session_id", unique=True)
     await seed_demo()
     init_storage()
 

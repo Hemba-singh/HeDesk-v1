@@ -11,20 +11,24 @@ import {
   LogOut,
   Menu,
   X,
+  CreditCard,
 } from "lucide-react";
 import { useState } from "react";
 
-const navItems = [
-  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard" },
-  { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments" },
-  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients" },
-  { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing" },
+const ALL_NAV = [
+  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor"] },
+  { to: "/billing/upgrade", label: "Subscription", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor"] },
 ];
 
 export default function AppLayout({ children }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const navItems = ALL_NAV.filter((n) => !user?.role || n.roles.includes(user.role));
 
   const handleLogout = async () => {
     await logout();
