@@ -1,0 +1,106 @@
+{
+  "theme": "Light",
+  "archetype": "1 (Organic & Earthy) - Adapted for Clinical Trust",
+  "colors": {
+    "background": "#F8FAFC",
+    "surface": "#FFFFFF",
+    "primary": "#2563EB",
+    "primary_hover": "#1D4ED8",
+    "secondary": "#E0F2FE",
+    "secondary_text": "#0284C7",
+    "text_heading": "#0F172A",
+    "text_body": "#475569",
+    "border": "#E2E8F0",
+    "success": "#10B981",
+    "warning": "#F59E0B",
+    "danger": "#EF4444"
+  },
+  "typography": {
+    "heading_font": "Manrope",
+    "body_font": "IBM Plex Sans",
+    "font_weights": {
+      "light": 300,
+      "regular": 400,
+      "medium": 500,
+      "semibold": 600,
+      "bold": 700
+    },
+    "scales": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl tracking-tight leading-tight",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl tracking-tight leading-snug",
+      "h3": "text-xl sm:text-2xl tracking-tight",
+      "h4": "text-lg sm:text-xl font-semibold",
+      "body": "text-base leading-relaxed",
+      "small": "text-sm leading-normal",
+      "tiny_label": "text-xs uppercase tracking-[0.2em] font-semibold"
+    }
+  },
+  "layout_and_spacing": {
+    "dashboard_grid": "grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-6",
+    "card_padding": "p-6",
+    "section_spacing": "py-24",
+    "container_max_width": "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"
+  },
+  "surfaces_and_borders": {
+    "card_style": "bg-white border border-slate-200 rounded-xl shadow-sm",
+    "hover_effect": "hover:shadow-md hover:-translate-y-0.5 transition-all duration-200",
+    "glassmorphism": "Avoid in medical dashboard. Use solid colors for data clarity."
+  },
+  "animations": {
+    "hover_state": "transition-all duration-200 ease-in-out",
+    "button_active": "active:scale-95",
+    "list_stagger": "Use framer-motion staggerChildren for list items",
+    "modal_enter": "animate-in fade-in zoom-in duration-200"
+  },
+  "components": {
+    "buttons": "Shadcn Button. Primary uses #2563EB. Secondary uses #E0F2FE with #0284C7 text.",
+    "tables": "Shadcn Table with clear column separation. Use left alignment for text, right for numbers.",
+    "inputs": "Shadcn Input/Select. Solid white background, 1px border. Focus state must have high contrast ring.",
+    "modals": "Shadcn Dialog. Use for appointment booking and patient edits.",
+    "charts": "Shadcn Chart / Recharts. Use primary blue and secondary soft blue for data."
+  },
+  "icons": {
+    "library": "lucide-react",
+    "style": "stroke-width: 1.5, clean, medical context"
+  },
+  "media": {
+    "images": [
+      {
+        "category": "hero_background",
+        "url": "https://images.unsplash.com/photo-1762625570087-6d98fca29531?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMzV8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjBjbGluaWMlMjByZWNlcHRpb24lMjBwYXRpZW50fGVufDB8fHx8MTc3NzIyMTAwMnww&ixlib=rb-4.1.0&q=85",
+        "description": "Modern waiting room, clean and calming. Use as a subtle background for the landing page hero section with a bg-white/80 overlay to ensure text readability."
+      },
+      {
+        "category": "doctor_profile_1",
+        "url": "https://images.pexels.com/photos/5738735/pexels-photo-5738735.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Confident female Indian doctor. Use for testimonial or team section on the landing page."
+      },
+      {
+        "category": "doctor_profile_2",
+        "url": "https://images.pexels.com/photos/5888160/pexels-photo-5888160.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "description": "Confident male Indian doctor in blue scrubs. Use for dashboard demo user avatar or feature highlight."
+      },
+      {
+        "category": "feature_consultation",
+        "url": "https://images.unsplash.com/photo-1758691462743-f9fc9e430d39?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMzV8MHwxfHNlYXJjaHwyfHxtb2Rlcm4lMjBjbGluaWMlMjByZWNlcHRpb24lMjBwYXRpZW50fGVufDB8fHx8MTc3NzIyMTAwMnww&ixlib=rb-4.1.0&q=85",
+        "description": "Doctor consulting patient. Use alongside the 'Appointment Booking' feature description on the landing page."
+      }
+    ]
+  },
+  "accessibility_and_testing": {
+    "testing_attributes": "All interactive and key informational elements MUST include a `data-testid` attribute. Convention: kebab-case, role-based. e.g., `data-testid='book-appointment-button'`",
+    "contrast": "Ensure minimum 4.5:1 ratio for normal text. Use APCA guidelines."
+  },
+  "instructions_to_main_agent": [
+    "Start with the dashboard and appointment booking flow first, then add patient records, then billing, and finally the subscription/pricing page (Landing page).",
+    "Use raw HTML/Tailwind for marketing landing page layout to allow asymmetry. Use Shadcn for the Dashboard and Forms.",
+    "Pre-load 5 Indian sample patients (e.g., Rahul Sharma, Priya Patel) and 3 today's appointments.",
+    "Implement the ₹ currency format for billing invoices (₹799/month, ₹1499/month).",
+    "Dashboard must NOT use glassmorphism. Use solid white cards with subtle borders (border-slate-200) for data legibility.",
+    "Adhere strictly to the Spacing System: generously pad containers, avoid cramped UI.",
+    "Use data-testid on all key elements for testing. (e.g., data-testid='appointment-submit-button')",
+    "Build the dashboard as the Control Room Grid: grid-cols-1 md:grid-cols-3 lg:grid-cols-4 gap-6 with tight utilization of space.",
+    "Use 'Manrope' for Headings and 'IBM Plex Sans' for Body fonts.",
+    "Ensure the Indian phone number format is used for patient management."
+  ]
+}
