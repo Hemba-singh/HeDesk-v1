@@ -1,89 +1,759 @@
-from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
+import os
+import logging
+import uuid
+import jwt
+import bcrypt
+import requests
+from datetime import datetime, timezone, timedelta
+from typing import List, Optional, Literal
+
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, UploadFile, File, Header, Query
+from fastapi.responses import Response as FastResponse
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, EmailStr
+
+# ----------------------- Config -----------------------
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+JWT_SECRET = os.environ['JWT_SECRET']
+JWT_ALGORITHM = "HS256"
+EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
+APP_NAME = os.environ.get('APP_NAME', 'clinicease')
+STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 
-# Create a router with the /api prefix
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+
+app = FastAPI(title="ClinicEase API")
 api_router = APIRouter(prefix="/api")
 
+# ----------------------- Storage helpers -----------------------
+storage_key = None
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+def init_storage():
+    global storage_key
+    if storage_key:
+        return storage_key
+    try:
+        resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_LLM_KEY}, timeout=30)
+        resp.raise_for_status()
+        storage_key = resp.json()["storage_key"]
+        logger.info("Object storage initialized")
+        return storage_key
+    except Exception as e:
+        logger.error(f"Storage init failed: {e}")
+        return None
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+def put_object(path: str, data: bytes, content_type: str) -> dict:
+    key = init_storage()
+    if not key:
+        raise HTTPException(status_code=500, detail="Storage not available")
+    resp = requests.put(
+        f"{STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key, "Content-Type": content_type},
+        data=data, timeout=120
+    )
+    resp.raise_for_status()
+    return resp.json()
 
-# Add your routes to the router instead of directly to app
+def get_object(path: str):
+    key = init_storage()
+    if not key:
+        raise HTTPException(status_code=500, detail="Storage not available")
+    resp = requests.get(
+        f"{STORAGE_URL}/objects/{path}",
+        headers={"X-Storage-Key": key}, timeout=60
+    )
+    resp.raise_for_status()
+    return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
+
+# ----------------------- Auth helpers -----------------------
+def hash_password(password: str) -> str:
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+
+def verify_password(plain: str, hashed: str) -> bool:
+    return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+
+def create_access_token(user_id: str, email: str) -> str:
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "exp": datetime.now(timezone.utc) + timedelta(hours=12),
+        "type": "access",
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+def set_auth_cookie(response: Response, token: str):
+    response.set_cookie(
+        key="access_token",
+        value=token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        max_age=12 * 60 * 60,
+        path="/",
+    )
+
+def clear_auth_cookies(response: Response):
+    response.delete_cookie("access_token", path="/")
+    response.delete_cookie("session_token", path="/")
+
+async def get_current_user(request: Request) -> dict:
+    # Try JWT access_token cookie first
+    token = request.cookies.get("access_token")
+    if token:
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+            user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+            if user:
+                return user
+        except jwt.PyJWTError:
+            pass
+
+    # Try Emergent Google session_token cookie
+    session_token = request.cookies.get("session_token")
+    if not session_token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            session_token = auth_header[7:]
+
+    if session_token:
+        session_doc = await db.user_sessions.find_one({"session_token": session_token}, {"_id": 0})
+        if session_doc:
+            expires_at = session_doc["expires_at"]
+            if isinstance(expires_at, str):
+                expires_at = datetime.fromisoformat(expires_at)
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at >= datetime.now(timezone.utc):
+                user = await db.users.find_one({"user_id": session_doc["user_id"]}, {"_id": 0, "password_hash": 0})
+                if user:
+                    return user
+
+    raise HTTPException(status_code=401, detail="Not authenticated")
+
+# ----------------------- Models -----------------------
+class SignupRequest(BaseModel):
+    email: EmailStr
+    password: str
+    name: str
+    clinic_name: str
+    role: Literal["admin", "doctor", "receptionist"] = "admin"
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+
+class PatientCreate(BaseModel):
+    name: str
+    age: int
+    gender: Literal["male", "female", "other"]
+    phone: str
+    address: Optional[str] = ""
+    blood_group: Optional[str] = ""
+
+class PatientUpdate(BaseModel):
+    name: Optional[str] = None
+    age: Optional[int] = None
+    gender: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    blood_group: Optional[str] = None
+
+class VisitCreate(BaseModel):
+    patient_id: str
+    symptoms: str = ""
+    diagnosis: str = ""
+    prescription: str = ""
+    fee: float = 500.0
+    prescription_image_path: Optional[str] = None
+
+class AppointmentCreate(BaseModel):
+    patient_id: str
+    doctor_id: Optional[str] = None
+    date_time: str  # ISO format
+    duration_minutes: int = 30
+    reason: str = ""
+
+class AppointmentStatusUpdate(BaseModel):
+    status: Literal["scheduled", "completed", "cancelled", "no_show"]
+
+class InvoiceUpdate(BaseModel):
+    status: Literal["paid", "unpaid"]
+
+class SMSReminderRequest(BaseModel):
+    appointment_id: str
+
+# ----------------------- Auth Routes -----------------------
+@api_router.post("/auth/signup")
+async def signup(payload: SignupRequest, response: Response):
+    email = payload.email.lower().strip()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+
+    clinic_id = f"clinic_{uuid.uuid4().hex[:12]}"
+    user_id = f"user_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    await db.clinics.insert_one({
+        "clinic_id": clinic_id,
+        "name": payload.clinic_name,
+        "owner_id": user_id,
+        "plan": "trial",
+        "created_at": now_iso,
+    })
+
+    await db.users.insert_one({
+        "user_id": user_id,
+        "email": email,
+        "password_hash": hash_password(payload.password),
+        "name": payload.name,
+        "role": payload.role,
+        "clinic_id": clinic_id,
+        "provider": "email",
+        "created_at": now_iso,
+    })
+
+    token = create_access_token(user_id, email)
+    set_auth_cookie(response, token)
+
+    return {
+        "user_id": user_id,
+        "email": email,
+        "name": payload.name,
+        "role": payload.role,
+        "clinic_id": clinic_id,
+    }
+
+@api_router.post("/auth/login")
+async def login(payload: LoginRequest, response: Response):
+    email = payload.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    if not user or not user.get("password_hash"):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    token = create_access_token(user["user_id"], email)
+    set_auth_cookie(response, token)
+
+    return {
+        "user_id": user["user_id"],
+        "email": user["email"],
+        "name": user["name"],
+        "role": user["role"],
+        "clinic_id": user["clinic_id"],
+    }
+
+@api_router.post("/auth/logout")
+async def logout(response: Response, request: Request):
+    session_token = request.cookies.get("session_token")
+    if session_token:
+        await db.user_sessions.delete_one({"session_token": session_token})
+    clear_auth_cookies(response)
+    return {"ok": True}
+
+@api_router.get("/auth/me")
+async def me(user: dict = Depends(get_current_user)):
+    return user
+
+@api_router.post("/auth/google/session")
+async def google_session(request: Request, response: Response):
+    body = await request.json()
+    session_id = body.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Missing session_id")
+    try:
+        resp = requests.get(
+            "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+            headers={"X-Session-ID": session_id},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:
+        logger.error(f"Google session-data failed: {e}")
+        raise HTTPException(status_code=400, detail="Google authentication failed")
+
+    email = data["email"].lower()
+    name = data.get("name", email.split("@")[0])
+    picture = data.get("picture", "")
+    session_token = data["session_token"]
+
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        user_id = existing["user_id"]
+        clinic_id = existing["clinic_id"]
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        clinic_id = f"clinic_{uuid.uuid4().hex[:12]}"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        await db.clinics.insert_one({
+            "clinic_id": clinic_id,
+            "name": f"{name}'s Clinic",
+            "owner_id": user_id,
+            "plan": "trial",
+            "created_at": now_iso,
+        })
+        await db.users.insert_one({
+            "user_id": user_id,
+            "email": email,
+            "name": name,
+            "picture": picture,
+            "role": "admin",
+            "clinic_id": clinic_id,
+            "provider": "google",
+            "created_at": now_iso,
+        })
+
+    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+    await db.user_sessions.insert_one({
+        "user_id": user_id,
+        "session_token": session_token,
+        "expires_at": expires_at.isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        max_age=7 * 24 * 60 * 60,
+        path="/",
+    )
+    return {"user_id": user_id, "email": email, "name": name, "clinic_id": clinic_id}
+
+# ----------------------- Helper -----------------------
+def clinic_filter(user: dict) -> dict:
+    return {"clinic_id": user["clinic_id"]}
+
+# ----------------------- Patients -----------------------
+@api_router.post("/patients")
+async def create_patient(payload: PatientCreate, user: dict = Depends(get_current_user)):
+    patient_id = f"pat_{uuid.uuid4().hex[:12]}"
+    doc = {
+        "patient_id": patient_id,
+        "clinic_id": user["clinic_id"],
+        **payload.model_dump(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.patients.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.get("/patients")
+async def list_patients(q: Optional[str] = None, user: dict = Depends(get_current_user)):
+    query = clinic_filter(user)
+    if q:
+        query["$or"] = [
+            {"name": {"$regex": q, "$options": "i"}},
+            {"phone": {"$regex": q, "$options": "i"}},
+        ]
+    patients = await db.patients.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return patients
+
+@api_router.get("/patients/{patient_id}")
+async def get_patient(patient_id: str, user: dict = Depends(get_current_user)):
+    p = await db.patients.find_one({"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    visits = await db.visits.find({"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return {"patient": p, "visits": visits}
+
+@api_router.put("/patients/{patient_id}")
+async def update_patient(patient_id: str, payload: PatientUpdate, user: dict = Depends(get_current_user)):
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    res = await db.patients.update_one(
+        {"patient_id": patient_id, "clinic_id": user["clinic_id"]},
+        {"$set": updates}
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    p = await db.patients.find_one({"patient_id": patient_id}, {"_id": 0})
+    return p
+
+@api_router.delete("/patients/{patient_id}")
+async def delete_patient(patient_id: str, user: dict = Depends(get_current_user)):
+    await db.patients.delete_one({"patient_id": patient_id, "clinic_id": user["clinic_id"]})
+    return {"ok": True}
+
+# ----------------------- Visits -----------------------
+@api_router.post("/visits")
+async def create_visit(payload: VisitCreate, user: dict = Depends(get_current_user)):
+    p = await db.patients.find_one({"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    visit_id = f"vis_{uuid.uuid4().hex[:12]}"
+    invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "visit_id": visit_id,
+        "patient_id": payload.patient_id,
+        "patient_name": p["name"],
+        "clinic_id": user["clinic_id"],
+        "doctor_id": user["user_id"],
+        "doctor_name": user["name"],
+        "symptoms": payload.symptoms,
+        "diagnosis": payload.diagnosis,
+        "prescription": payload.prescription,
+        "prescription_image_path": payload.prescription_image_path,
+        "fee": payload.fee,
+        "created_at": now_iso,
+    }
+    await db.visits.insert_one(doc)
+    # Auto-create invoice
+    await db.invoices.insert_one({
+        "invoice_id": invoice_id,
+        "visit_id": visit_id,
+        "patient_id": payload.patient_id,
+        "patient_name": p["name"],
+        "clinic_id": user["clinic_id"],
+        "amount": payload.fee,
+        "status": "unpaid",
+        "created_at": now_iso,
+    })
+    doc.pop("_id", None)
+    return doc
+
+# ----------------------- Appointments -----------------------
+@api_router.post("/appointments")
+async def create_appointment(payload: AppointmentCreate, user: dict = Depends(get_current_user)):
+    p = await db.patients.find_one({"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    doctor_id = payload.doctor_id or user["user_id"]
+    # Prevent double booking on same doctor + exact same time
+    existing = await db.appointments.find_one({
+        "clinic_id": user["clinic_id"],
+        "doctor_id": doctor_id,
+        "date_time": payload.date_time,
+        "status": {"$in": ["scheduled"]},
+    })
+    if existing:
+        raise HTTPException(status_code=409, detail="This time slot is already booked")
+
+    doctor = await db.users.find_one({"user_id": doctor_id}, {"_id": 0, "password_hash": 0})
+    appointment_id = f"apt_{uuid.uuid4().hex[:12]}"
+    doc = {
+        "appointment_id": appointment_id,
+        "clinic_id": user["clinic_id"],
+        "patient_id": payload.patient_id,
+        "patient_name": p["name"],
+        "patient_phone": p.get("phone", ""),
+        "doctor_id": doctor_id,
+        "doctor_name": doctor["name"] if doctor else user["name"],
+        "date_time": payload.date_time,
+        "duration_minutes": payload.duration_minutes,
+        "reason": payload.reason,
+        "status": "scheduled",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.appointments.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.get("/appointments")
+async def list_appointments(
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    query = clinic_filter(user)
+    if start and end:
+        query["date_time"] = {"$gte": start, "$lte": end}
+    appointments = await db.appointments.find(query, {"_id": 0}).sort("date_time", 1).to_list(1000)
+    return appointments
+
+@api_router.put("/appointments/{appointment_id}/status")
+async def update_appointment_status(
+    appointment_id: str,
+    payload: AppointmentStatusUpdate,
+    user: dict = Depends(get_current_user),
+):
+    res = await db.appointments.update_one(
+        {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]},
+        {"$set": {"status": payload.status}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    apt = await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
+    return apt
+
+@api_router.delete("/appointments/{appointment_id}")
+async def delete_appointment(appointment_id: str, user: dict = Depends(get_current_user)):
+    await db.appointments.delete_one({"appointment_id": appointment_id, "clinic_id": user["clinic_id"]})
+    return {"ok": True}
+
+@api_router.post("/appointments/sms-reminder")
+async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(get_current_user)):
+    apt = await db.appointments.find_one({"appointment_id": payload.appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    # STUB: Twilio integration deferred. Logging the reminder.
+    logger.info(
+        f"[SMS STUB] Would send reminder to {apt.get('patient_phone')}: "
+        f"Reminder: appointment with Dr. {apt.get('doctor_name')} at {apt.get('date_time')}"
+    )
+    return {
+        "ok": True,
+        "message": "SMS reminder logged (Twilio integration pending). Add Twilio credentials to enable real sending.",
+        "phone": apt.get("patient_phone"),
+    }
+
+# ----------------------- Invoices -----------------------
+@api_router.get("/invoices")
+async def list_invoices(user: dict = Depends(get_current_user)):
+    invoices = await db.invoices.find(clinic_filter(user), {"_id": 0}).sort("created_at", -1).to_list(500)
+    return invoices
+
+@api_router.put("/invoices/{invoice_id}/status")
+async def update_invoice_status(
+    invoice_id: str,
+    payload: InvoiceUpdate,
+    user: dict = Depends(get_current_user),
+):
+    update_doc = {"status": payload.status}
+    if payload.status == "paid":
+        update_doc["paid_at"] = datetime.now(timezone.utc).isoformat()
+    res = await db.invoices.update_one(
+        {"invoice_id": invoice_id, "clinic_id": user["clinic_id"]},
+        {"$set": update_doc},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    inv = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
+    return inv
+
+@api_router.get("/billing/summary")
+async def billing_summary(user: dict = Depends(get_current_user)):
+    # Monthly revenue: paid invoices grouped by year-month
+    invoices = await db.invoices.find(clinic_filter(user), {"_id": 0}).to_list(2000)
+    paid_total = sum(i["amount"] for i in invoices if i["status"] == "paid")
+    unpaid_total = sum(i["amount"] for i in invoices if i["status"] == "unpaid")
+    # Group by month
+    by_month: dict = {}
+    for inv in invoices:
+        if inv["status"] != "paid":
+            continue
+        ts = inv.get("paid_at") or inv.get("created_at")
+        if not ts:
+            continue
+        ym = ts[:7]  # YYYY-MM
+        by_month[ym] = by_month.get(ym, 0) + inv["amount"]
+    monthly = [{"month": k, "revenue": v} for k, v in sorted(by_month.items())]
+    return {
+        "paid_total": paid_total,
+        "unpaid_total": unpaid_total,
+        "invoice_count": len(invoices),
+        "monthly": monthly,
+    }
+
+# ----------------------- Dashboard -----------------------
+@api_router.get("/dashboard/summary")
+async def dashboard_summary(user: dict = Depends(get_current_user)):
+    today = datetime.now(timezone.utc).date()
+    start = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).isoformat()
+    end = datetime.combine(today, datetime.max.time(), tzinfo=timezone.utc).isoformat()
+
+    today_appts = await db.appointments.find({
+        "clinic_id": user["clinic_id"],
+        "date_time": {"$gte": start, "$lte": end},
+    }, {"_id": 0}).sort("date_time", 1).to_list(200)
+
+    upcoming = await db.appointments.find({
+        "clinic_id": user["clinic_id"],
+        "date_time": {"$gt": end},
+        "status": "scheduled",
+    }, {"_id": 0}).sort("date_time", 1).limit(5).to_list(5)
+
+    total_patients = await db.patients.count_documents(clinic_filter(user))
+    recent_patients = await db.patients.find(clinic_filter(user), {"_id": 0}).sort("created_at", -1).limit(5).to_list(5)
+
+    invoices = await db.invoices.find(clinic_filter(user), {"_id": 0}).to_list(2000)
+    paid_total = sum(i["amount"] for i in invoices if i["status"] == "paid")
+
+    return {
+        "today_appointments": today_appts,
+        "today_appointments_count": len(today_appts),
+        "total_patients": total_patients,
+        "recent_patients": recent_patients,
+        "upcoming_appointments": upcoming,
+        "revenue_total": paid_total,
+    }
+
+# ----------------------- File Upload -----------------------
+@api_router.post("/upload/prescription")
+async def upload_prescription(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "bin"
+    file_id = uuid.uuid4().hex
+    path = f"{APP_NAME}/prescriptions/{user['clinic_id']}/{file_id}.{ext}"
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
+    content_type = file.content_type or "application/octet-stream"
+    result = put_object(path, data, content_type)
+    await db.files.insert_one({
+        "file_id": file_id,
+        "clinic_id": user["clinic_id"],
+        "storage_path": result["path"],
+        "original_filename": file.filename,
+        "content_type": content_type,
+        "size": result.get("size", len(data)),
+        "is_deleted": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"file_id": file_id, "path": result["path"]}
+
+@api_router.get("/files/{file_id}")
+async def get_file(file_id: str, request: Request):
+    # Allow both cookie and query param auth for img tags
+    user = None
+    try:
+        user = await get_current_user(request)
+    except HTTPException:
+        pass
+    if not user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    rec = await db.files.find_one({"file_id": file_id, "clinic_id": user["clinic_id"], "is_deleted": False}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="File not found")
+    data, ct = get_object(rec["storage_path"])
+    return FastResponse(content=data, media_type=rec.get("content_type", ct))
+
+# ----------------------- Demo Seed -----------------------
+async def seed_demo():
+    existing = await db.users.find_one({"email": "doctor@demo.com"})
+    if existing:
+        # Update password just to be sure
+        await db.users.update_one(
+            {"email": "doctor@demo.com"},
+            {"$set": {"password_hash": hash_password("demo123")}},
+        )
+        return
+
+    clinic_id = "clinic_demo"
+    doctor_id = "user_demo_doctor"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    await db.clinics.insert_one({
+        "clinic_id": clinic_id,
+        "name": "Sunrise Clinic Mumbai",
+        "owner_id": doctor_id,
+        "plan": "pro",
+        "created_at": now_iso,
+    })
+
+    await db.users.insert_one({
+        "user_id": doctor_id,
+        "email": "doctor@demo.com",
+        "password_hash": hash_password("demo123"),
+        "name": "Dr. Anjali Mehta",
+        "role": "doctor",
+        "clinic_id": clinic_id,
+        "provider": "email",
+        "created_at": now_iso,
+    })
+
+    sample_patients = [
+        {"name": "Rahul Sharma", "age": 34, "gender": "male", "phone": "+91 98765 43210", "address": "Andheri West, Mumbai", "blood_group": "B+"},
+        {"name": "Priya Patel", "age": 28, "gender": "female", "phone": "+91 98123 45678", "address": "Bandra East, Mumbai", "blood_group": "O+"},
+        {"name": "Arjun Kumar", "age": 45, "gender": "male", "phone": "+91 98222 33445", "address": "Powai, Mumbai", "blood_group": "A+"},
+        {"name": "Meera Nair", "age": 52, "gender": "female", "phone": "+91 98445 12389", "address": "Juhu, Mumbai", "blood_group": "AB+"},
+        {"name": "Vikram Singh", "age": 41, "gender": "male", "phone": "+91 99887 76654", "address": "Goregaon East, Mumbai", "blood_group": "O-"},
+    ]
+    patient_ids = []
+    for p in sample_patients:
+        pid = f"pat_{uuid.uuid4().hex[:12]}"
+        patient_ids.append((pid, p["name"], p["phone"]))
+        await db.patients.insert_one({
+            "patient_id": pid,
+            "clinic_id": clinic_id,
+            **p,
+            "created_at": now_iso,
+        })
+
+    # 3 today's appointments
+    today = datetime.now(timezone.utc).date()
+    times = [
+        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=9, minute=30),
+        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=11, minute=0),
+        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=15, minute=30),
+    ]
+    reasons = ["General checkup", "Follow-up consultation", "Fever and cold"]
+    for i, t in enumerate(times):
+        pid, pname, pphone = patient_ids[i]
+        await db.appointments.insert_one({
+            "appointment_id": f"apt_{uuid.uuid4().hex[:12]}",
+            "clinic_id": clinic_id,
+            "patient_id": pid,
+            "patient_name": pname,
+            "patient_phone": pphone,
+            "doctor_id": doctor_id,
+            "doctor_name": "Dr. Anjali Mehta",
+            "date_time": t.isoformat(),
+            "duration_minutes": 30,
+            "reason": reasons[i],
+            "status": "scheduled",
+            "created_at": now_iso,
+        })
+
+    # Two sample paid invoices for revenue chart
+    for i in range(2):
+        pid, pname, _ = patient_ids[i]
+        await db.invoices.insert_one({
+            "invoice_id": f"inv_{uuid.uuid4().hex[:12]}",
+            "clinic_id": clinic_id,
+            "patient_id": pid,
+            "patient_name": pname,
+            "amount": 500.0,
+            "status": "paid",
+            "created_at": now_iso,
+            "paid_at": now_iso,
+        })
+
+    logger.info("Demo data seeded: doctor@demo.com / demo123")
+
+# ----------------------- App Lifecycle -----------------------
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.users.create_index("user_id", unique=True)
+    await db.user_sessions.create_index("session_token")
+    await db.patients.create_index([("clinic_id", 1), ("created_at", -1)])
+    await db.appointments.create_index([("clinic_id", 1), ("date_time", 1)])
+    await db.invoices.create_index([("clinic_id", 1), ("created_at", -1)])
+    await seed_demo()
+    init_storage()
+
+@app.on_event("shutdown")
+async def shutdown():
+    client.close()
+
+# ----------------------- Health -----------------------
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"app": "ClinicEase", "ok": True}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
 app.include_router(api_router)
 
 app.add_middleware(
     CORSMiddleware,
+    allow_origin_regex=".*",
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
-
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()

@@ -1,0 +1,131 @@
+import React from "react";
+import { NavLink, useNavigate } from "react-router-dom";
+import { useAuth } from "../contexts/AuthContext";
+import { Button } from "./ui/button";
+import {
+  LayoutDashboard,
+  Calendar,
+  Users,
+  Receipt,
+  Stethoscope,
+  LogOut,
+  Menu,
+  X,
+} from "lucide-react";
+import { useState } from "react";
+
+const navItems = [
+  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard" },
+  { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments" },
+  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients" },
+  { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing" },
+];
+
+export default function AppLayout({ children }) {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const handleLogout = async () => {
+    await logout();
+    navigate("/login");
+  };
+
+  const Sidebar = (
+    <aside
+      className="w-64 bg-white border-r border-slate-200 flex flex-col h-screen sticky top-0"
+      data-testid="app-sidebar"
+    >
+      <div className="px-6 py-6 border-b border-slate-200 flex items-center gap-2">
+        <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center">
+          <Stethoscope className="w-5 h-5 text-white" strokeWidth={2} />
+        </div>
+        <div>
+          <div className="font-bold text-slate-900 text-lg leading-tight" style={{ fontFamily: "Manrope" }}>
+            ClinicEase
+          </div>
+          <div className="text-xs text-slate-500">Patient Manager</div>
+        </div>
+      </div>
+
+      <nav className="flex-1 px-3 py-4 space-y-1">
+        {navItems.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            data-testid={item.testid}
+            onClick={() => setMobileOpen(false)}
+            className={({ isActive }) =>
+              `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
+                isActive
+                  ? "bg-blue-50 text-blue-700"
+                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              }`
+            }
+          >
+            <item.icon className="w-5 h-5" strokeWidth={1.75} />
+            {item.label}
+          </NavLink>
+        ))}
+      </nav>
+
+      <div className="p-4 border-t border-slate-200">
+        <div className="flex items-center gap-3 mb-3">
+          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center text-white font-semibold">
+            {user?.name?.charAt(0)?.toUpperCase() || "U"}
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-semibold text-slate-900 truncate" data-testid="sidebar-user-name">
+              {user?.name}
+            </div>
+            <div className="text-xs text-slate-500 capitalize">{user?.role}</div>
+          </div>
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={handleLogout}
+          className="w-full justify-start text-slate-600 hover:text-red-600 hover:bg-red-50"
+          data-testid="logout-btn"
+        >
+          <LogOut className="w-4 h-4 mr-2" />
+          Logout
+        </Button>
+      </div>
+    </aside>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-slate-50">
+      {/* Mobile header */}
+      <div className="md:hidden fixed top-0 left-0 right-0 z-40 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center">
+            <Stethoscope className="w-4 h-4 text-white" />
+          </div>
+          <span className="font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+            ClinicEase
+          </span>
+        </div>
+        <Button variant="ghost" size="icon" onClick={() => setMobileOpen(!mobileOpen)} data-testid="mobile-menu-toggle">
+          {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+        </Button>
+      </div>
+
+      {/* Desktop sidebar */}
+      <div className="hidden md:block">{Sidebar}</div>
+
+      {/* Mobile drawer */}
+      {mobileOpen && (
+        <div className="md:hidden fixed inset-0 z-30 bg-black/40" onClick={() => setMobileOpen(false)}>
+          <div className="absolute left-0 top-0 h-full" onClick={(e) => e.stopPropagation()}>
+            {Sidebar}
+          </div>
+        </div>
+      )}
+
+      {/* Main content */}
+      <main className="flex-1 min-w-0 md:pt-0 pt-16">{children}</main>
+    </div>
+  );
+}

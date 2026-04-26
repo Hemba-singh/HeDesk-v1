@@ -1,0 +1,198 @@
+import React, { useEffect, useState } from "react";
+import { api, formatINR } from "../lib/api";
+import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
+import { Button } from "../components/ui/button";
+import { Badge } from "../components/ui/badge";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "../components/ui/table";
+import { TrendingUp, IndianRupee, AlertCircle, Loader2 } from "lucide-react";
+import { toast } from "sonner";
+
+export default function Billing() {
+  const [invoices, setInvoices] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [inv, sum] = await Promise.all([
+        api.get("/invoices"),
+        api.get("/billing/summary"),
+      ]);
+      setInvoices(inv.data);
+      setSummary(sum.data);
+    } catch (e) {
+      toast.error("Failed to load billing");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const togglePaid = async (inv) => {
+    try {
+      const newStatus = inv.status === "paid" ? "unpaid" : "paid";
+      await api.put(`/invoices/${inv.invoice_id}/status`, { status: newStatus });
+      toast.success(`Marked as ${newStatus}`);
+      load();
+    } catch (e) {
+      toast.error("Failed");
+    }
+  };
+
+  if (loading || !summary) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-6 lg:p-10 max-w-7xl mx-auto fade-in" data-testid="billing-page">
+      <div className="mb-8">
+        <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2">
+          Finance
+        </div>
+        <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+          Billing
+        </h1>
+        <p className="text-slate-600 mt-1">Track invoices and revenue.</p>
+      </div>
+
+      {/* Summary cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-8">
+        <Card className="border-slate-200 card-hover" data-testid="summary-paid">
+          <CardContent className="p-6">
+            <div className="w-10 h-10 rounded-lg bg-emerald-50 flex items-center justify-center mb-4">
+              <IndianRupee className="w-5 h-5 text-emerald-600" />
+            </div>
+            <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+              {formatINR(summary.paid_total)}
+            </div>
+            <div className="text-sm text-slate-500 mt-1">Total revenue (paid)</div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200 card-hover" data-testid="summary-unpaid">
+          <CardContent className="p-6">
+            <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center mb-4">
+              <AlertCircle className="w-5 h-5 text-amber-600" />
+            </div>
+            <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+              {formatINR(summary.unpaid_total)}
+            </div>
+            <div className="text-sm text-slate-500 mt-1">Outstanding</div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200 card-hover" data-testid="summary-count">
+          <CardContent className="p-6">
+            <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center mb-4">
+              <TrendingUp className="w-5 h-5 text-blue-600" />
+            </div>
+            <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+              {summary.invoice_count}
+            </div>
+            <div className="text-sm text-slate-500 mt-1">Total invoices</div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Monthly revenue */}
+      {summary.monthly.length > 0 && (
+        <Card className="border-slate-200 mb-6">
+          <CardHeader>
+            <CardTitle className="text-lg" style={{ fontFamily: "Manrope" }}>Monthly revenue</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-3">
+              {summary.monthly.map((m) => {
+                const max = Math.max(...summary.monthly.map((x) => x.revenue));
+                const pct = (m.revenue / max) * 100;
+                return (
+                  <div key={m.month}>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-sm font-medium text-slate-700">{m.month}</span>
+                      <span className="text-sm font-semibold text-slate-900">{formatINR(m.revenue)}</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div className="h-full bg-gradient-to-r from-blue-500 to-sky-400" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Invoices */}
+      <Card className="border-slate-200">
+        <CardHeader>
+          <CardTitle className="text-lg" style={{ fontFamily: "Manrope" }}>Invoices</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {invoices.length === 0 ? (
+            <div className="text-center py-16 text-slate-500 text-sm">
+              No invoices yet. Record a visit to auto-generate one.
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Invoice</TableHead>
+                  <TableHead>Patient</TableHead>
+                  <TableHead>Date</TableHead>
+                  <TableHead className="text-right">Amount</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {invoices.map((inv) => (
+                  <TableRow key={inv.invoice_id} data-testid={`invoice-row-${inv.invoice_id}`}>
+                    <TableCell className="font-mono text-xs text-slate-500">
+                      #{inv.invoice_id.slice(-8)}
+                    </TableCell>
+                    <TableCell className="font-medium">{inv.patient_name}</TableCell>
+                    <TableCell className="text-sm text-slate-600">
+                      {new Date(inv.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
+                    </TableCell>
+                    <TableCell className="text-right font-semibold">{formatINR(inv.amount)}</TableCell>
+                    <TableCell>
+                      {inv.status === "paid" ? (
+                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200">Paid</Badge>
+                      ) : (
+                        <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">Unpaid</Badge>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        size="sm"
+                        variant={inv.status === "paid" ? "outline" : "default"}
+                        onClick={() => togglePaid(inv)}
+                        className={inv.status === "paid" ? "" : "bg-blue-600 hover:bg-blue-700"}
+                        data-testid={`toggle-paid-${inv.invoice_id}`}
+                      >
+                        {inv.status === "paid" ? "Mark unpaid" : "Mark paid"}
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
