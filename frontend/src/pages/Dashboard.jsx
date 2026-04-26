@@ -100,7 +100,12 @@ export default function Dashboard() {
             Dashboard
           </div>
           <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-            Good day, {user?.name?.split(" ")[0] || "Doctor"}.
+            Good day, {(() => {
+              const name = user?.name || "Doctor";
+              const parts = name.split(" ").filter(Boolean);
+              const titles = ["Dr.", "Dr", "Mr.", "Ms.", "Mrs."];
+              return titles.includes(parts[0]) && parts[1] ? parts[1] : parts[0];
+            })()}.
           </h1>
           <p className="text-slate-600 mt-1">Here's what's happening at your clinic today.</p>
         </div>
