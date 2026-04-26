@@ -987,7 +987,12 @@ async def payment_status(session_id: str, http_request: Request, user: dict = De
         return {"status": txn["status"], "payment_status": txn["payment_status"], "plan_id": txn.get("plan_id")}
 
     stripe_checkout = _make_stripe(http_request)
-    status_resp = await stripe_checkout.get_checkout_status(session_id)
+    try:
+        status_resp = await stripe_checkout.get_checkout_status(session_id)
+    except Exception as e:
+        # Session may not have propagated yet (Stripe ~1-2s delay) — return pending
+        logger.info(f"Stripe status poll pending for {session_id}: {e}")
+        return {"status": "open", "payment_status": "pending", "plan_id": txn.get("plan_id")}
     new_status = status_resp.status
     new_pay_status = status_resp.payment_status
     update_doc = {
