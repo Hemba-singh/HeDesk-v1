@@ -2,6 +2,12 @@ import React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Button } from "../components/ui/button";
 import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "../components/ui/accordion";
+import {
   Stethoscope,
   Calendar,
   Users,
@@ -11,6 +17,8 @@ import {
   CheckCircle2,
   ArrowRight,
   Sparkles,
+  Star,
+  Quote,
 } from "lucide-react";
 
 export default function Landing() {
@@ -193,6 +201,107 @@ export default function Landing() {
         </div>
       </section>
 
+      {/* Stats strip */}
+      <section className="py-16 border-y border-slate-200 bg-white">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
+            {[
+              { num: "500+", label: "Clinics onboarded" },
+              { num: "1.2L+", label: "Patients managed" },
+              { num: "32%", label: "Less no-shows" },
+              { num: "4.8/5", label: "Doctor rating" },
+            ].map((s, i) => (
+              <div key={i} data-testid={`stat-strip-${i}`}>
+                <div className="text-3xl sm:text-4xl font-bold brand-gradient-text" style={{ fontFamily: "Manrope" }}>
+                  {s.num}
+                </div>
+                <div className="text-sm text-slate-500 mt-1">{s.label}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Testimonials */}
+      <section className="py-24 bg-white" id="testimonials">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="max-w-2xl mb-12">
+            <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-3">
+              Loved by clinics across India
+            </div>
+            <h2 className="text-3xl sm:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+              Doctors don't have time for clunky software.
+              <br />
+              <span className="text-slate-500">Here's what they say about ClinicEase.</span>
+            </h2>
+          </div>
+
+          <div className="grid md:grid-cols-3 gap-6">
+            {[
+              {
+                quote: "Switched from paper registers in a week. My receptionist was checking in patients within an hour of setup. The ₹ billing finally makes sense for an Indian clinic.",
+                name: "Dr. Rajesh Iyer",
+                title: "General Physician, Chennai",
+                avatar: "RI",
+                accent: "from-blue-500 to-sky-500",
+              },
+              {
+                quote: "I run two dental clinics. ClinicEase keeps each clinic's data totally separate but I can switch between them. SMS reminders alone cut our no-shows by a third.",
+                name: "Dr. Anjali Mehta",
+                title: "Dentist · 2 clinics, Mumbai",
+                avatar: "AM",
+                accent: "from-emerald-500 to-teal-500",
+                featured: true,
+              },
+              {
+                quote: "Prescription image uploads have been a quiet game-changer. No more 'sir mujhe parchi nahi mil rahi' calls. Everything sits with the patient record.",
+                name: "Dr. Prakash Reddy",
+                title: "Pediatrician, Hyderabad",
+                avatar: "PR",
+                accent: "from-amber-500 to-orange-500",
+              },
+            ].map((t, i) => (
+              <div
+                key={i}
+                className={`relative p-7 rounded-2xl border ${t.featured ? "border-blue-300 bg-gradient-to-br from-blue-50 to-sky-50 shadow-lg shadow-blue-500/10" : "border-slate-200 bg-white"} card-hover`}
+                data-testid={`testimonial-${i}`}
+              >
+                <Quote className={`w-7 h-7 ${t.featured ? "text-blue-500" : "text-slate-300"} mb-4`} strokeWidth={1.5} />
+                <p className="text-slate-700 leading-relaxed mb-6">"{t.quote}"</p>
+                <div className="flex items-center gap-1 mb-4">
+                  {[...Array(5)].map((_, k) => (
+                    <Star key={k} className="w-4 h-4 fill-amber-400 text-amber-400" />
+                  ))}
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className={`w-11 h-11 rounded-full bg-gradient-to-br ${t.accent} text-white flex items-center justify-center font-bold text-sm`}>
+                    {t.avatar}
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-900 text-sm" style={{ fontFamily: "Manrope" }}>
+                      {t.name}
+                    </div>
+                    <div className="text-xs text-slate-500">{t.title}</div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Trust logos / endorsements */}
+          <div className="mt-16 pt-10 border-t border-slate-100">
+            <div className="text-center text-xs uppercase tracking-[0.2em] font-semibold text-slate-400 mb-8">
+              Trusted at clinics in
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-x-12 gap-y-4 text-slate-400 text-lg font-semibold tracking-wide">
+              {["Mumbai", "Bengaluru", "Delhi NCR", "Chennai", "Hyderabad", "Pune", "Kolkata", "Ahmedabad"].map((c) => (
+                <span key={c} className="hover:text-slate-700 transition-colors">{c}</span>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Pricing */}
       <section className="py-24" id="pricing">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
@@ -286,6 +395,111 @@ export default function Landing() {
         </div>
       </section>
 
+      {/* FAQ */}
+      <section className="py-24 bg-slate-50" id="faq">
+        <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="text-center mb-12">
+            <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-3">
+              FAQ
+            </div>
+            <h2 className="text-3xl sm:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+              Quick answers
+            </h2>
+            <p className="mt-3 text-slate-600">
+              Still have questions? Email us at <a href="mailto:hello@clinicease.in" className="text-blue-600 hover:underline">hello@clinicease.in</a>.
+            </p>
+          </div>
+
+          <Accordion type="single" collapsible className="space-y-3" data-testid="faq-accordion">
+            {[
+              {
+                q: "Do I need to install anything? Is there a desktop app?",
+                a: "ClinicEase runs entirely in your web browser — no installation, no updates, no IT support needed. It works on any laptop, tablet, or phone with internet. Many clinics use a low-cost Chromebook at the reception desk.",
+              },
+              {
+                q: "What happens to my data? Is it safe?",
+                a: "Your patient data is encrypted at rest and in transit. Each clinic has a fully isolated workspace — nobody else can see your records. We follow standard HIPAA-equivalent security practices and store data on Indian-region servers where available.",
+              },
+              {
+                q: "Can my receptionist use it without seeing billing?",
+                a: "Yes. ClinicEase has three roles built in — Admin, Doctor, and Receptionist. Receptionists can book appointments, check patients in, and update records, but they cannot see invoices, revenue, or subscription details.",
+              },
+              {
+                q: "Do the SMS reminders actually work for Indian numbers?",
+                a: "Yes. We support +91 numbers natively and use a delivery-friendly SMS provider. You can also send WhatsApp reminders on the Pro plan (rolling out shortly).",
+              },
+              {
+                q: "What if I want to leave? Can I export my data?",
+                a: "Always. You own your data. Export patients, appointments, visits, and invoices to CSV at any time from the Settings page. No lock-in.",
+              },
+              {
+                q: "Is the free trial really free? Do I need a card?",
+                a: "100% free for 14 days, no credit card required. After that, pick Basic at ₹799/month or Pro at ₹1,499/month — or cancel and your account stays read-only so you don't lose history.",
+              },
+              {
+                q: "What if I have multiple clinics?",
+                a: "Pro plan supports unlimited doctor accounts within one clinic. For separately branded clinics or franchises, we offer multi-clinic accounts — talk to us and we'll set you up.",
+              },
+              {
+                q: "Do you offer training and onboarding?",
+                a: "Yes. Pro plans include a 30-minute onboarding call where we set up your clinic, import your existing patient list, and walk your team through the basics. Most clinics are fully live within a single afternoon.",
+              },
+            ].map((item, i) => (
+              <AccordionItem
+                key={i}
+                value={`item-${i}`}
+                className="bg-white border border-slate-200 rounded-xl px-5 data-[state=open]:border-blue-200 data-[state=open]:shadow-sm transition-all"
+                data-testid={`faq-item-${i}`}
+              >
+                <AccordionTrigger className="text-left font-semibold text-slate-900 hover:no-underline py-5" style={{ fontFamily: "Manrope" }}>
+                  {item.q}
+                </AccordionTrigger>
+                <AccordionContent className="text-slate-600 leading-relaxed pb-5">
+                  {item.a}
+                </AccordionContent>
+              </AccordionItem>
+            ))}
+          </Accordion>
+        </div>
+      </section>
+
+      {/* Final CTA */}
+      <section className="py-20 bg-gradient-to-br from-blue-600 via-blue-700 to-sky-700 text-white relative overflow-hidden">
+        <div className="absolute inset-0 opacity-20" style={{ backgroundImage: "radial-gradient(circle at 20% 50%, white 1px, transparent 1px), radial-gradient(circle at 80% 30%, white 1px, transparent 1px)", backgroundSize: "60px 60px" }} />
+        <div className="relative max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
+          <h2 className="text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight" style={{ fontFamily: "Manrope" }}>
+            Spend less time on paperwork.
+            <br />
+            <span className="text-blue-100">More time with patients.</span>
+          </h2>
+          <p className="mt-5 text-blue-50 text-lg max-w-xl mx-auto">
+            Setup takes under 2 minutes. Your team will love it. So will your accountant.
+          </p>
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <Button
+              size="lg"
+              onClick={() => navigate("/signup")}
+              data-testid="cta-final-trial-btn"
+              className="bg-white text-blue-700 hover:bg-blue-50 h-12 px-7 font-semibold"
+            >
+              Start free trial <ArrowRight className="ml-2 w-4 h-4" />
+            </Button>
+            <Button
+              size="lg"
+              variant="outline"
+              onClick={() => navigate("/login")}
+              data-testid="cta-final-demo-btn"
+              className="h-12 px-7 border-white/40 text-white hover:bg-white/10 hover:text-white bg-transparent"
+            >
+              Try demo account
+            </Button>
+          </div>
+          <div className="mt-6 text-sm text-blue-100/90">
+            14-day trial · No credit card · Cancel anytime
+          </div>
+        </div>
+      </section>
+
       {/* Footer */}
       <footer className="border-t border-slate-200 py-8 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -295,7 +509,9 @@ export default function Landing() {
           </div>
           <div className="flex items-center gap-6 text-sm text-slate-500">
             <a href="#features" className="hover:text-slate-900">Features</a>
+            <a href="#testimonials" className="hover:text-slate-900">Testimonials</a>
             <a href="#pricing" className="hover:text-slate-900">Pricing</a>
+            <a href="#faq" className="hover:text-slate-900">FAQ</a>
             <Link to="/login" className="hover:text-slate-900">Login</Link>
           </div>
         </div>
