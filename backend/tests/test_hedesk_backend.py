@@ -1,4 +1,4 @@
-"""ClinicEase backend API tests covering auth, patients, visits, appointments, invoices, dashboard, billing, file upload."""
+"""hedesk backend API tests covering auth, patients, visits, appointments, invoices, dashboard, billing, file upload."""
 import os
 import io
 import uuid
@@ -37,7 +37,7 @@ class TestHealth:
         assert r.status_code == 200
         data = r.json()
         assert data.get("ok") is True
-        assert data.get("app") == "ClinicEase"
+        assert data.get("app") == "hedesk"
 
 
 # ---- Auth ----
@@ -269,7 +269,7 @@ class TestDashboard:
 # ---- File Upload ----
 class TestFileUpload:
     def test_upload_and_get_prescription(self, auth_session):
-        content = b"\x89PNG\r\n\x1a\nfakeimage_test_clinicease"
+        content = b"\x89PNG\r\n\x1a\nfakeimage_test_hedesk"
         files = {"file": ("test.png", io.BytesIO(content), "image/png")}
         r = auth_session.post(f"{API}/upload/prescription", files=files, timeout=60)
         assert r.status_code == 200, r.text

@@ -46,7 +46,7 @@ export default function AppLayout({ children }) {
         </div>
         <div>
           <div className="font-bold text-slate-900 text-lg leading-tight" style={{ fontFamily: "Manrope" }}>
-            ClinicEase
+            hedesk
           </div>
           <div className="text-xs text-slate-500">Patient Manager</div>
         </div>
@@ -108,7 +108,7 @@ export default function AppLayout({ children }) {
             <Stethoscope className="w-4 h-4 text-white" />
           </div>
           <span className="font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-            ClinicEase
+            hedesk
           </span>
         </div>
         <Button variant="ghost" size="icon" onClick={() => setMobileOpen(!mobileOpen)} data-testid="mobile-menu-toggle">

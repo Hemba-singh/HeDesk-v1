@@ -35,7 +35,7 @@ db = client[os.environ['DB_NAME']]
 JWT_SECRET = os.environ['JWT_SECRET']
 JWT_ALGORITHM = "HS256"
 EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
-APP_NAME = os.environ.get('APP_NAME', 'clinicease')
+APP_NAME = os.environ.get('APP_NAME', 'hedesk')
 STRIPE_API_KEY = os.environ.get('STRIPE_API_KEY', '')
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
@@ -53,7 +53,7 @@ STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
-app = FastAPI(title="ClinicEase API")
+app = FastAPI(title="hedesk API")
 api_router = APIRouter(prefix="/api")
 
 # ----------------------- Storage helpers -----------------------
@@ -686,12 +686,15 @@ async def get_file(file_id: str, request: Request):
 async def seed_demo():
     now_iso = datetime.now(timezone.utc).isoformat()
 
+    # Clean up any old-brand super admin that may exist from previous seeds
+    await db.users.delete_one({"user_id": "user_super_admin", "email": {"$ne": "superadmin@hedesk.com"}})
+
     # Super admin (always ensure exists / password matches)
-    super_admin = await db.users.find_one({"email": "superadmin@clinicease.com"})
+    super_admin = await db.users.find_one({"email": "superadmin@hedesk.com"})
     if not super_admin:
         await db.users.insert_one({
             "user_id": "user_super_admin",
-            "email": "superadmin@clinicease.com",
+            "email": "superadmin@hedesk.com",
             "password_hash": hash_password("admin123"),
             "name": "Platform Admin",
             "role": "super_admin",
@@ -701,7 +704,7 @@ async def seed_demo():
         })
     else:
         await db.users.update_one(
-            {"email": "superadmin@clinicease.com"},
+            {"email": "superadmin@hedesk.com"},
             {"$set": {"password_hash": hash_password("admin123"), "role": "super_admin"}},
         )
 
@@ -822,7 +825,7 @@ async def seed_demo():
             "paid_at": now_iso,
         })
 
-    logger.info("Demo data seeded: doctor@demo.com / demo123, receptionist@demo.com / demo123, superadmin@clinicease.com / admin123")
+    logger.info("Demo data seeded: doctor@demo.com / demo123, receptionist@demo.com / demo123, superadmin@hedesk.com / admin123")
 
 # ----------------------- Password Reset -----------------------
 def _send_email_async(to_email: str, subject: str, html: str):
@@ -862,7 +865,7 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request):
 
         html = f"""
         <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
-          <h2 style="color: #0F172A;">Reset your ClinicEase password</h2>
+          <h2 style="color: #0F172A;">Reset your hedesk password</h2>
           <p style="color: #475569;">Hi {user.get('name', 'there')},</p>
           <p style="color: #475569;">We received a request to reset your password. Click the button below to choose a new one. This link expires in 1 hour.</p>
           <p style="margin: 32px 0;">
@@ -871,10 +874,10 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request):
           <p style="color: #94A3B8; font-size: 13px;">If the button doesn't work, copy this link: <br/><a href="{reset_link}">{reset_link}</a></p>
           <p style="color: #94A3B8; font-size: 13px;">If you didn't request this, you can safely ignore this email.</p>
           <hr style="border: 0; border-top: 1px solid #E2E8F0; margin: 32px 0;"/>
-          <p style="color: #94A3B8; font-size: 12px;">ClinicEase &middot; Patient Manager for Indian Clinics</p>
+          <p style="color: #94A3B8; font-size: 12px;">hedesk &middot; Patient Manager for Indian Clinics</p>
         </div>
         """
-        await send_email(email, "Reset your ClinicEase password", html)
+        await send_email(email, "Reset your hedesk password", html)
 
     return {"ok": True, "message": "If an account exists, a reset link has been sent."}
 
@@ -1118,7 +1121,7 @@ async def shutdown():
 # ----------------------- Health -----------------------
 @api_router.get("/")
 async def root():
-    return {"app": "ClinicEase", "ok": True}
+    return {"app": "hedesk", "ok": True}
 
 app.include_router(api_router)
 

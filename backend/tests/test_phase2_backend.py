@@ -1,4 +1,4 @@
-"""ClinicEase Phase 2 backend tests: super admin, RBAC for receptionist,
+"""hedesk Phase 2 backend tests: super admin, RBAC for receptionist,
 Stripe checkout flow, password reset (forgot/reset)."""
 import os
 import uuid
@@ -10,7 +10,7 @@ import requests
 BASE_URL = os.environ["REACT_APP_BACKEND_URL"].rstrip("/")
 API = f"{BASE_URL}/api"
 
-SUPER_EMAIL = "superadmin@clinicease.com"
+SUPER_EMAIL = "superadmin@hedesk.com"
 SUPER_PASS = "admin123"
 DOC_EMAIL = "doctor@demo.com"
 DOC_PASS = "demo123"

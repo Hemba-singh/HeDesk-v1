@@ -1,7 +1,7 @@
-# ClinicEase — PRD
+# hedesk — PRD
 
 ## Original Problem Statement
-Multi-tenant SaaS web app called "ClinicEase" — a Patient Appointment & Record Manager for small clinics in India.
+Multi-tenant SaaS web app called "hedesk" — a Patient Appointment & Record Manager for small clinics in India.
 Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 phone format).
 
 ## User Personas / Roles
@@ -26,7 +26,7 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - Subscription: `/api/subscription/{plans,status}`, `/api/payments/{checkout,status/{id}}`, `/api/webhook/stripe`
 - Super Admin: `/api/admin/{summary,clinics,users,transactions}`, `PUT /api/admin/clinics/{id}/plan`
 - Dashboard summary, file upload + retrieval
-- Demo seed: superadmin@clinicease.com/admin123, doctor@demo.com/demo123, receptionist@demo.com/demo123, Sunrise Clinic Mumbai with 5 patients & 3 today's appointments
+- Demo seed: superadmin@hedesk.com/admin123, doctor@demo.com/demo123, receptionist@demo.com/demo123, Sunrise Clinic Mumbai with 5 patients & 3 today's appointments
 
 ### Frontend (`/app/frontend/src/`)
 - Routes: `/`, `/login`, `/signup`, `/forgot-password`, `/reset-password`, `/dashboard`, `/appointments`, `/patients`, `/patients/:id`, `/billing`, `/billing/upgrade`, `/admin`
@@ -43,7 +43,7 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **Twilio SMS real integration** — wire credentials when user provides
 - **Razorpay** — alternate Indian payment provider alongside Stripe
 - **Stripe webhook secret** — currently using emergent test key; production needs real webhook signing secret
-- **Email domain verification** — Resend currently in test mode (only verified emails); verify clinicease.com domain to send to anyone
+- **Email domain verification** — Resend currently in test mode (only verified emails); verify hedesk.com domain to send to anyone
 
 ### P2 — Polish
 - Split server.py into routers (auth.py, patients.py, appointments.py, billing.py, payments.py, admin.py) — currently 1130+ lines
@@ -59,7 +59,7 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - Stripe coupon / annual billing
 
 ## Test Status
-- 21 backend pytest cases pass (`/app/backend/tests/test_clinicease_backend.py`)
+- 21 backend pytest cases pass (`/app/backend/tests/test_hedesk_backend.py`)
 - Full frontend Playwright e2e via testing agent — 100% pass
 
 ## Credentials

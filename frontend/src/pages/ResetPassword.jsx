@@ -62,7 +62,7 @@ export default function ResetPassword() {
             <Stethoscope className="w-5 h-5 text-white" />
           </div>
           <span className="font-bold text-2xl text-slate-900" style={{ fontFamily: "Manrope" }}>
-            ClinicEase
+            hedesk
           </span>
         </Link>
 
