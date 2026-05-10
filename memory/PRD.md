@@ -15,27 +15,33 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **Storage**: Emergent Object Storage for prescription images
 - **SMS**: Twilio stubbed (logs only — endpoint returns 200 with "integration pending" message)
 
-## Implemented (2026-04-26)
+## Implemented (2026-04-26 / 2026-05-10)
 ### Backend (`/app/backend/server.py`)
 - Auth: `/api/auth/{signup,login,logout,me,google/session,forgot-password,reset-password}`
-- Patients: CRUD + search at `/api/patients`
-- Visits: `POST /api/visits` (auto-creates invoice)
-- Appointments: list (date range), create (with double-booking guard), update status, delete, SMS reminder stub
-- Invoices: list, toggle paid/unpaid (admin/doctor only — receptionist 403)
-- Billing summary (admin/doctor only)
-- Subscription: `/api/subscription/{plans,status}`, `/api/payments/{checkout,status/{id}}`, `/api/webhook/stripe`
+- Patients: CRUD + search at `/api/patients` (now with `aadhar_number` field)
+- Visits: `POST /api/visits` (auto-creates invoice with share_token)
+- Appointments: list (date range), create (with double-booking guard), update status, delete
+- **SMS reminder Pro-gated** (`/api/appointments/sms-reminder` returns 402 for basic/expired clinics)
+- Invoices: list, toggle paid/unpaid (admin/doctor only)
+- **Invoice share**: `GET /api/invoices/{id}/share`, `GET /api/public/invoice/{token}` (no auth)
+- **Invoice PDF**: `GET /api/invoices/{id}/pdf`, `GET /api/public/invoice/{token}/pdf` (reportlab-rendered, branded)
+- **Clinic settings**: `GET/PUT /api/clinic/settings` (name, address, phone, GSTIN, license, default fee)
+- **Clinic logo upload**: `POST /api/clinic/logo`, `GET /api/public/files/{file_id}` (logos only, security-checked)
+- Subscription: `/api/subscription/{plans,status}`
+- **Stripe**: `/api/payments/{checkout,status/{id}}`, `/api/webhook/stripe`
+- **Razorpay**: `/api/payments/razorpay/{order,verify}` with signature verification + cross-tenant guard
 - Super Admin: `/api/admin/{summary,clinics,users,transactions}`, `PUT /api/admin/clinics/{id}/plan`
-- Dashboard summary, file upload + retrieval
-- Demo seed: superadmin@hedesk.com/admin123, doctor@demo.com/demo123, receptionist@demo.com/demo123, Sunrise Clinic Mumbai with 5 patients & 3 today's appointments
+- Demo seed: superadmin@hedesk.com/admin123, doctor@demo.com/demo123, receptionist@demo.com/demo123
 
 ### Frontend (`/app/frontend/src/`)
-- Routes: `/`, `/login`, `/signup`, `/forgot-password`, `/reset-password`, `/dashboard`, `/appointments`, `/patients`, `/patients/:id`, `/billing`, `/billing/upgrade`, `/admin`
-- Role-based sidebar (receptionist sees no Billing/Subscription)
-- RoleGuard component blocks unauthorized routes
-- Super admin dashboard with Clinics/Users/Transactions tabs
-- Subscription upgrade page with Stripe Checkout integration + polling
-- Forgot/Reset password flows
-- Mobile responsive sidebar drawer + Sonner toasts
+- Routes: `/`, `/login`, `/signup`, `/forgot-password`, `/reset-password`, `/dashboard`, `/appointments`, `/patients`, `/patients/:id`, `/billing`, `/billing/upgrade`, `/settings`, `/admin`, `/invoice/:token`
+- Role-based sidebar (receptionist sees no Billing/Subscription/Settings)
+- **Patient form** with Aadhar field + 12-digit validation
+- **Settings page** with profile, GSTIN, license, logo upload
+- **Public invoice page** (no auth) with branded header, items, total, PDF download
+- **Billing page** with Share + Download PDF buttons per invoice
+- **Subscription page** with Razorpay (UPI/Card) primary + Stripe (international) secondary
+- SMS button shows toast with 'Upgrade' action when Pro-gated
 
 ## Backlog (P0/P1/P2)
 
