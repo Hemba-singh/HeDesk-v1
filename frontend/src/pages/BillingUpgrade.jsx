@@ -114,6 +114,59 @@ export default function BillingUpgrade() {
     }
   };
 
+  const handleRazorpay = async (plan_id) => {
+    setSubmitting(`rzp-${plan_id}`);
+    try {
+      const { data } = await api.post("/payments/razorpay/order", { plan_id });
+      const options = {
+        key: data.key_id,
+        amount: data.amount,
+        currency: data.currency,
+        name: "HeDesk",
+        description: `${data.plan_name} subscription (1 month)`,
+        order_id: data.order_id,
+        prefill: {
+          name: data.user_name,
+          email: data.user_email,
+        },
+        theme: { color: "#2563EB" },
+        handler: async (response) => {
+          try {
+            await api.post("/payments/razorpay/verify", {
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            });
+            toast.success(`Subscription activated: ${plan_id.toUpperCase()}`);
+            const sRes = await api.get("/subscription/status");
+            setStatus(sRes.data);
+          } catch (e2) {
+            toast.error("Payment verification failed");
+          } finally {
+            setSubmitting(null);
+          }
+        },
+        modal: {
+          ondismiss: () => setSubmitting(null),
+        },
+      };
+      if (!window.Razorpay) {
+        toast.error("Razorpay not loaded — refresh the page");
+        setSubmitting(null);
+        return;
+      }
+      const rzp = new window.Razorpay(options);
+      rzp.on("payment.failed", () => {
+        toast.error("Payment failed");
+        setSubmitting(null);
+      });
+      rzp.open();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Failed to start Razorpay");
+      setSubmitting(null);
+    }
+  };
+
   return (
     <div className="p-6 lg:p-10 max-w-6xl mx-auto fade-in" data-testid="billing-upgrade-page">
       <div className="mb-8">
@@ -213,19 +266,35 @@ export default function BillingUpgrade() {
                       Current plan
                     </Button>
                   ) : (
-                    <Button
-                      onClick={() => handleSubscribe(plan.plan_id)}
-                      disabled={submitting === plan.plan_id}
-                      className={`w-full h-11 ${isPro ? "bg-blue-600 hover:bg-blue-700" : ""}`}
-                      variant={isPro ? "default" : "outline"}
-                      data-testid={`subscribe-${plan.plan_id}-btn`}
-                    >
-                      {submitting === plan.plan_id ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        `Subscribe to ${plan.name}`
-                      )}
-                    </Button>
+                    <div className="space-y-2">
+                      <Button
+                        onClick={() => handleRazorpay(plan.plan_id)}
+                        disabled={submitting === `rzp-${plan.plan_id}`}
+                        className={`w-full h-11 ${isPro ? "bg-blue-600 hover:bg-blue-700" : ""}`}
+                        variant={isPro ? "default" : "outline"}
+                        data-testid={`razorpay-${plan.plan_id}-btn`}
+                      >
+                        {submitting === `rzp-${plan.plan_id}` ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <>Pay with Razorpay (UPI / Card)</>
+                        )}
+                      </Button>
+                      <Button
+                        onClick={() => handleSubscribe(plan.plan_id)}
+                        disabled={submitting === plan.plan_id}
+                        variant="ghost"
+                        size="sm"
+                        className="w-full h-9 text-xs text-slate-500 hover:text-slate-700"
+                        data-testid={`subscribe-${plan.plan_id}-btn`}
+                      >
+                        {submitting === plan.plan_id ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <>or pay with Stripe (international)</>
+                        )}
+                      </Button>
+                    </div>
                   )}
                 </CardContent>
               </Card>
@@ -235,7 +304,7 @@ export default function BillingUpgrade() {
       )}
 
       <p className="text-xs text-slate-400 text-center mt-8">
-        Payments are processed securely by Stripe. Cancel anytime.
+        Razorpay supports UPI, cards, netbanking, wallets. Stripe handles international cards. Cancel anytime.
       </p>
     </div>
   );

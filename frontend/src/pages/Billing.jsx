@@ -11,13 +11,16 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { TrendingUp, IndianRupee, AlertCircle, Loader2 } from "lucide-react";
+import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check } from "lucide-react";
 import { toast } from "sonner";
+
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
 export default function Billing() {
   const [invoices, setInvoices] = useState([]);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [copiedId, setCopiedId] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -46,6 +49,35 @@ export default function Billing() {
     } catch (e) {
       toast.error("Failed");
     }
+  };
+
+  const copyShareLink = async (invoice_id) => {
+    try {
+      const { data } = await api.get(`/invoices/${invoice_id}/share`);
+      const url = `${window.location.origin}${data.share_path}`;
+      await navigator.clipboard.writeText(url);
+      setCopiedId(invoice_id);
+      toast.success("Share link copied to clipboard");
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch (e) {
+      toast.error("Failed to copy link");
+    }
+  };
+
+  const downloadPdf = (invoice_id) => {
+    const url = `${BACKEND_URL}/api/invoices/${invoice_id}/pdf`;
+    // Use fetch with credentials so cookie auth works, then download
+    fetch(url, { credentials: "include" })
+      .then((r) => r.blob())
+      .then((blob) => {
+        const u = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = u;
+        a.download = `invoice-${invoice_id.slice(-8)}.pdf`;
+        a.click();
+        URL.revokeObjectURL(u);
+      })
+      .catch(() => toast.error("PDF download failed"));
   };
 
   if (loading || !summary) {
@@ -176,15 +208,37 @@ export default function Billing() {
                       )}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        size="sm"
-                        variant={inv.status === "paid" ? "outline" : "default"}
-                        onClick={() => togglePaid(inv)}
-                        className={inv.status === "paid" ? "" : "bg-blue-600 hover:bg-blue-700"}
-                        data-testid={`toggle-paid-${inv.invoice_id}`}
-                      >
-                        {inv.status === "paid" ? "Mark unpaid" : "Mark paid"}
-                      </Button>
+                      <div className="flex items-center justify-end gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => copyShareLink(inv.invoice_id)}
+                          title="Copy public share link"
+                          data-testid={`share-${inv.invoice_id}`}
+                          className="h-8 w-8 p-0"
+                        >
+                          {copiedId === inv.invoice_id ? <Check className="w-4 h-4 text-emerald-600" /> : <Share2 className="w-4 h-4" />}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => downloadPdf(inv.invoice_id)}
+                          title="Download PDF"
+                          data-testid={`pdf-${inv.invoice_id}`}
+                          className="h-8 w-8 p-0"
+                        >
+                          <Download className="w-4 h-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={inv.status === "paid" ? "outline" : "default"}
+                          onClick={() => togglePaid(inv)}
+                          className={inv.status === "paid" ? "ml-1" : "bg-blue-600 hover:bg-blue-700 ml-1"}
+                          data-testid={`toggle-paid-${inv.invoice_id}`}
+                        >
+                          {inv.status === "paid" ? "Mark unpaid" : "Mark paid"}
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

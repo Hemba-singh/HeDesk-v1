@@ -92,8 +92,10 @@ python-jose==3.5.0
 python-multipart==0.0.24
 pytokens==0.4.1
 PyYAML==6.0.3
+razorpay==2.0.1
 referencing==0.37.0
 regex==2026.4.4
+reportlab==4.5.0
 requests==2.33.1
 requests-oauthlib==2.0.0
 resend==2.29.0

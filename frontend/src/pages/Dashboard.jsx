@@ -79,7 +79,13 @@ export default function Dashboard() {
       const { data } = await api.post("/appointments/sms-reminder", { appointment_id });
       toast.info(data.message || "Reminder sent");
     } catch (e) {
-      toast.error("Failed to send reminder");
+      if (e.response?.status === 402) {
+        toast.error("SMS reminders require the Pro plan", {
+          action: { label: "Upgrade", onClick: () => window.location.assign("/billing/upgrade") },
+        });
+      } else {
+        toast.error("Failed to send reminder");
+      }
     }
   };
 

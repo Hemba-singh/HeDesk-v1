@@ -11,6 +11,7 @@ import {
   Menu,
   X,
   CreditCard,
+  Settings as SettingsIcon,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -20,6 +21,7 @@ const ALL_NAV = [
   { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist"] },
   { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor"] },
   { to: "/billing/upgrade", label: "Subscription", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor"] },
+  { to: "/settings", label: "Settings", icon: SettingsIcon, testid: "nav-settings", roles: ["admin", "doctor"] },
 ];
 
 export default function AppLayout({ children }) {

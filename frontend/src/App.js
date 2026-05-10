@@ -18,6 +18,8 @@ import BillingUpgrade from "./pages/BillingUpgrade";
 import AdminDashboard from "./pages/AdminDashboard";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
+import Settings from "./pages/Settings";
+import PublicInvoice from "./pages/PublicInvoice";
 
 // Block receptionist access to billing
 function RoleGuard({ children, allow }) {
@@ -49,6 +51,7 @@ function AppRouter() {
       <Route path="/signup" element={<Signup />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/invoice/:token" element={<PublicInvoice />} />
 
       <Route
         path="/admin"
@@ -126,6 +129,16 @@ function AppRouter() {
           <ProtectedRoute>
             <RoleGuard allow={["admin", "doctor"]}>
               <AppLayout><BillingUpgrade /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor"]}>
+              <AppLayout><Settings /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
         }

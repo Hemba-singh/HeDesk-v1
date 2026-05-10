@@ -9,15 +9,19 @@ import logging
 import uuid
 import secrets
 import asyncio
+import hmac
+import hashlib
+import io
 import jwt
 import bcrypt
 import requests
 import resend
+import razorpay
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional, Literal
 
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, UploadFile, File, Header, Query
-from fastapi.responses import Response as FastResponse
+from fastapi.responses import Response as FastResponse, StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr
@@ -39,9 +43,15 @@ APP_NAME = os.environ.get('APP_NAME', 'hedesk')
 STRIPE_API_KEY = os.environ.get('STRIPE_API_KEY', '')
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '')
+RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '')
 
 if RESEND_API_KEY:
     resend.api_key = RESEND_API_KEY
+
+razorpay_client = None
+if RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET:
+    razorpay_client = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
 
 # Subscription plans (server-side defined; never trust frontend amounts)
 PLANS = {
@@ -181,6 +191,7 @@ class PatientCreate(BaseModel):
     phone: str
     address: Optional[str] = ""
     blood_group: Optional[str] = ""
+    aadhar_number: Optional[str] = ""
 
 class PatientUpdate(BaseModel):
     name: Optional[str] = None
@@ -189,6 +200,7 @@ class PatientUpdate(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
     blood_group: Optional[str] = None
+    aadhar_number: Optional[str] = None
 
 class VisitCreate(BaseModel):
     patient_id: str
@@ -231,6 +243,23 @@ class TeamMemberCreate(BaseModel):
     name: str
     role: Literal["admin", "doctor", "receptionist"]
 
+class ClinicSettingsUpdate(BaseModel):
+    name: Optional[str] = None
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    gstin: Optional[str] = None
+    license_number: Optional[str] = None
+    default_consultation_fee: Optional[float] = None
+    logo_file_id: Optional[str] = None
+
+class RazorpayOrderRequest(BaseModel):
+    plan_id: Literal["basic", "pro"]
+
+class RazorpayVerifyRequest(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
 # ----------------------- RBAC Helpers -----------------------
 async def require_super_admin(user: dict = Depends(get_current_user)):
     if user.get("role") != "super_admin":
@@ -241,6 +270,22 @@ async def require_admin_or_doctor(user: dict = Depends(get_current_user)):
     if user.get("role") not in ("admin", "doctor", "super_admin"):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     return user
+
+async def get_clinic_plan(clinic_id: str) -> str:
+    if clinic_id == "super":
+        return "pro"
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"_id": 0})
+    if not clinic:
+        return "trial"
+    plan = clinic.get("plan", "trial")
+    expires_at = clinic.get("plan_expires_at")
+    if expires_at and plan in ("basic", "pro"):
+        dt = datetime.fromisoformat(expires_at) if isinstance(expires_at, str) else expires_at
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if dt < datetime.now(timezone.utc):
+            return "expired"
+    return plan
 
 # ----------------------- Auth Routes -----------------------
 @api_router.post("/auth/signup")
@@ -462,7 +507,7 @@ async def create_visit(payload: VisitCreate, user: dict = Depends(get_current_us
         "created_at": now_iso,
     }
     await db.visits.insert_one(doc)
-    # Auto-create invoice
+    # Auto-create invoice with public share token
     await db.invoices.insert_one({
         "invoice_id": invoice_id,
         "visit_id": visit_id,
@@ -471,6 +516,7 @@ async def create_visit(payload: VisitCreate, user: dict = Depends(get_current_us
         "clinic_id": user["clinic_id"],
         "amount": payload.fee,
         "status": "unpaid",
+        "share_token": secrets.token_urlsafe(16),
         "created_at": now_iso,
     })
     doc.pop("_id", None)
@@ -551,6 +597,15 @@ async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(ge
     apt = await db.appointments.find_one({"appointment_id": payload.appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")
+
+    # Pro-plan gate: SMS reminders are a Pro feature
+    plan = await get_clinic_plan(user["clinic_id"])
+    if plan not in ("pro", "trial"):
+        raise HTTPException(
+            status_code=402,
+            detail="SMS reminders require the Pro plan. Upgrade your subscription to enable SMS.",
+        )
+
     # STUB: Twilio integration deferred. Logging the reminder.
     logger.info(
         f"[SMS STUB] Would send reminder to {apt.get('patient_phone')}: "
@@ -560,6 +615,7 @@ async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(ge
         "ok": True,
         "message": "SMS reminder logged (Twilio integration pending). Add Twilio credentials to enable real sending.",
         "phone": apt.get("patient_phone"),
+        "plan": plan,
     }
 
 # ----------------------- Invoices -----------------------
@@ -679,6 +735,18 @@ async def get_file(file_id: str, request: Request):
     rec = await db.files.find_one({"file_id": file_id, "clinic_id": user["clinic_id"], "is_deleted": False}, {"_id": 0})
     if not rec:
         raise HTTPException(status_code=404, detail="File not found")
+    data, ct = get_object(rec["storage_path"])
+    return FastResponse(content=data, media_type=rec.get("content_type", ct))
+
+@api_router.get("/public/files/{file_id}")
+async def get_public_file(file_id: str):
+    """Public file fetcher for assets that need to be visible without auth (e.g., clinic logos on public invoice pages)."""
+    rec = await db.files.find_one({"file_id": file_id, "is_deleted": False}, {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="File not found")
+    # Only allow logos to be fetched publicly
+    if "/logos/" not in rec.get("storage_path", ""):
+        raise HTTPException(status_code=403, detail="Not a public asset")
     data, ct = get_object(rec["storage_path"])
     return FastResponse(content=data, media_type=rec.get("content_type", ct))
 
@@ -1100,6 +1168,317 @@ async def admin_update_plan(clinic_id: str, plan: str = Query(...), user: dict =
         update["plan_expires_at"] = datetime.now(timezone.utc).isoformat()
     await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": update})
     return {"ok": True}
+
+# ----------------------- Clinic Settings -----------------------
+@api_router.get("/clinic/settings")
+async def get_clinic_settings(user: dict = Depends(get_current_user)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not clinic:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+    plan = await get_clinic_plan(user["clinic_id"])
+    return {**clinic, "current_plan": plan}
+
+@api_router.put("/clinic/settings")
+async def update_clinic_settings(payload: ClinicSettingsUpdate, user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    await db.clinics.update_one({"clinic_id": user["clinic_id"]}, {"$set": updates})
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
+    return clinic
+
+@api_router.post("/clinic/logo")
+async def upload_clinic_logo(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "png"
+    if ext not in ("png", "jpg", "jpeg", "webp", "svg"):
+        raise HTTPException(status_code=400, detail="Logo must be png/jpg/webp/svg")
+    file_id = uuid.uuid4().hex
+    path = f"{APP_NAME}/logos/{user['clinic_id']}/{file_id}.{ext}"
+    data = await file.read()
+    if len(data) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Logo too large (max 5MB)")
+    content_type = file.content_type or "image/png"
+    result = put_object(path, data, content_type)
+    await db.files.insert_one({
+        "file_id": file_id,
+        "clinic_id": user["clinic_id"],
+        "storage_path": result["path"],
+        "original_filename": file.filename,
+        "content_type": content_type,
+        "size": result.get("size", len(data)),
+        "is_deleted": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await db.clinics.update_one(
+        {"clinic_id": user["clinic_id"]},
+        {"$set": {"logo_file_id": file_id}},
+    )
+    return {"file_id": file_id}
+
+# ----------------------- Invoice Share & PDF -----------------------
+async def _ensure_invoice_share_token(invoice_id: str) -> str:
+    inv = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    token = inv.get("share_token")
+    if not token:
+        token = secrets.token_urlsafe(16)
+        await db.invoices.update_one(
+            {"invoice_id": invoice_id},
+            {"$set": {"share_token": token}},
+        )
+    return token
+
+@api_router.get("/invoices/{invoice_id}/share")
+async def get_invoice_share(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    token = await _ensure_invoice_share_token(invoice_id)
+    return {"share_token": token, "share_path": f"/invoice/{token}"}
+
+@api_router.get("/public/invoice/{token}")
+async def public_invoice(token: str):
+    inv = await db.invoices.find_one({"share_token": token}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    visit = None
+    if inv.get("visit_id"):
+        visit = await db.visits.find_one({"visit_id": inv["visit_id"]}, {"_id": 0})
+    patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0})
+    return {
+        "invoice": inv,
+        "clinic": {
+            "name": clinic.get("name", "Clinic"),
+            "address": clinic.get("address", ""),
+            "phone": clinic.get("phone", ""),
+            "gstin": clinic.get("gstin", ""),
+            "license_number": clinic.get("license_number", ""),
+        },
+        "patient": {
+            "name": patient.get("name", "") if patient else inv.get("patient_name", ""),
+            "phone": patient.get("phone", "") if patient else "",
+        },
+        "visit": visit,
+    }
+
+def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visit: Optional[dict]) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from reportlab.lib import colors
+    from reportlab.lib.units import mm
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+
+    # Header
+    c.setFillColor(colors.HexColor("#2563EB"))
+    c.rect(0, height - 30 * mm, width, 30 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 22)
+    c.drawString(20 * mm, height - 18 * mm, clinic.get("name", "Clinic"))
+    c.setFont("Helvetica", 10)
+    line_y = height - 24 * mm
+    if clinic.get("address"):
+        c.drawString(20 * mm, line_y, clinic["address"])
+        line_y -= 4 * mm
+    info_parts = []
+    if clinic.get("phone"):
+        info_parts.append(f"Phone: {clinic['phone']}")
+    if clinic.get("gstin"):
+        info_parts.append(f"GSTIN: {clinic['gstin']}")
+    if info_parts:
+        c.drawString(20 * mm, line_y, " | ".join(info_parts))
+
+    # Invoice title block
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(20 * mm, height - 50 * mm, "INVOICE")
+    c.setFont("Helvetica", 10)
+    c.drawString(20 * mm, height - 56 * mm, f"Invoice #: {invoice['invoice_id'][-12:].upper()}")
+    created = invoice.get("created_at", "")
+    if created:
+        date_str = created[:10]
+        c.drawString(20 * mm, height - 61 * mm, f"Date: {date_str}")
+    status = invoice.get("status", "unpaid").upper()
+    c.setFillColor(colors.HexColor("#10B981" if status == "PAID" else "#F59E0B"))
+    c.setFont("Helvetica-Bold", 11)
+    c.drawRightString(width - 20 * mm, height - 50 * mm, status)
+    c.setFillColor(colors.black)
+
+    # Bill To
+    y = height - 80 * mm
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(20 * mm, y, "Bill To")
+    c.setFont("Helvetica", 10)
+    c.drawString(20 * mm, y - 5 * mm, patient.get("name", "Patient"))
+    if patient.get("phone"):
+        c.drawString(20 * mm, y - 10 * mm, patient["phone"])
+
+    # Items table
+    y = height - 110 * mm
+    c.setFillColor(colors.HexColor("#F1F5F9"))
+    c.rect(20 * mm, y - 2 * mm, width - 40 * mm, 8 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(22 * mm, y + 1 * mm, "Description")
+    c.drawRightString(width - 22 * mm, y + 1 * mm, "Amount (INR)")
+
+    y -= 12 * mm
+    c.setFont("Helvetica", 10)
+    desc = "Consultation"
+    if visit and visit.get("diagnosis"):
+        desc = f"Consultation — {visit['diagnosis'][:60]}"
+    c.drawString(22 * mm, y, desc)
+    c.drawRightString(width - 22 * mm, y, f"Rs {invoice['amount']:.2f}")
+
+    # Total
+    y -= 18 * mm
+    c.setStrokeColor(colors.HexColor("#E2E8F0"))
+    c.line(20 * mm, y + 8 * mm, width - 20 * mm, y + 8 * mm)
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(22 * mm, y, "Total")
+    c.drawRightString(width - 22 * mm, y, f"Rs {invoice['amount']:.2f}")
+
+    # Footer
+    c.setFont("Helvetica-Oblique", 9)
+    c.setFillColor(colors.HexColor("#94A3B8"))
+    c.drawString(20 * mm, 20 * mm, f"Generated by HeDesk - {clinic.get('name', '')}")
+    if clinic.get("license_number"):
+        c.drawString(20 * mm, 16 * mm, f"License: {clinic['license_number']}")
+    c.drawRightString(width - 20 * mm, 20 * mm, "Thank you for choosing us!")
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.read()
+
+@api_router.get("/invoices/{invoice_id}/pdf")
+async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
+    visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
+    pdf_bytes = _generate_invoice_pdf_bytes(inv, clinic, patient, visit)
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename=invoice-{invoice_id[-8:]}.pdf'},
+    )
+
+@api_router.get("/public/invoice/{token}/pdf")
+async def public_invoice_pdf(token: str):
+    inv = await db.invoices.find_one({"share_token": token}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
+    visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
+    pdf_bytes = _generate_invoice_pdf_bytes(inv, clinic, patient, visit)
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename=invoice-{inv["invoice_id"][-8:]}.pdf'},
+    )
+
+# ----------------------- Razorpay Payments -----------------------
+@api_router.post("/payments/razorpay/order")
+async def razorpay_create_order(payload: RazorpayOrderRequest, user: dict = Depends(require_admin_or_doctor)):
+    if not razorpay_client:
+        raise HTTPException(status_code=503, detail="Razorpay not configured")
+    plan = PLANS.get(payload.plan_id)
+    if not plan:
+        raise HTTPException(status_code=400, detail="Invalid plan")
+    amount_paise = int(plan["amount"] * 100)
+    receipt = f"hd_{user['clinic_id'][:14]}_{uuid.uuid4().hex[:6]}"[:40]
+    try:
+        order = razorpay_client.order.create({
+            "amount": amount_paise,
+            "currency": "INR",
+            "receipt": receipt,
+            "notes": {
+                "plan_id": payload.plan_id,
+                "clinic_id": user["clinic_id"],
+                "user_id": user["user_id"],
+            },
+        })
+    except Exception as e:
+        logger.error(f"Razorpay order create failed: {e}")
+        raise HTTPException(status_code=500, detail="Could not create Razorpay order")
+    await db.payment_transactions.insert_one({
+        "session_id": order["id"],
+        "provider": "razorpay",
+        "user_id": user["user_id"],
+        "user_email": user["email"],
+        "clinic_id": user["clinic_id"],
+        "plan_id": payload.plan_id,
+        "amount": plan["amount"],
+        "currency": plan["currency"],
+        "metadata": {"plan_id": payload.plan_id, "user_id": user["user_id"], "clinic_id": user["clinic_id"]},
+        "payment_status": "initiated",
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {
+        "order_id": order["id"],
+        "amount": amount_paise,
+        "currency": "INR",
+        "key_id": RAZORPAY_KEY_ID,
+        "plan_name": plan["name"],
+        "user_email": user["email"],
+        "user_name": user["name"],
+    }
+
+@api_router.post("/payments/razorpay/verify")
+async def razorpay_verify(payload: RazorpayVerifyRequest, user: dict = Depends(require_admin_or_doctor)):
+    if not razorpay_client:
+        raise HTTPException(status_code=503, detail="Razorpay not configured")
+    # Verify signature
+    try:
+        razorpay_client.utility.verify_payment_signature({
+            "razorpay_order_id": payload.razorpay_order_id,
+            "razorpay_payment_id": payload.razorpay_payment_id,
+            "razorpay_signature": payload.razorpay_signature,
+        })
+    except Exception as e:
+        logger.error(f"Razorpay signature verify failed: {e}")
+        raise HTTPException(status_code=400, detail="Invalid payment signature")
+
+    # Activate plan
+    txn = await db.payment_transactions.find_one({"session_id": payload.razorpay_order_id}, {"_id": 0})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if txn.get("clinic_id") != user["clinic_id"]:
+        raise HTTPException(status_code=403, detail="Order does not belong to this clinic")
+
+    if txn.get("payment_status") != "paid":
+        plan_id = txn.get("plan_id")
+        new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
+        await db.clinics.update_one(
+            {"clinic_id": user["clinic_id"]},
+            {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
+        )
+        await db.payment_transactions.update_one(
+            {"session_id": payload.razorpay_order_id},
+            {"$set": {
+                "status": "complete",
+                "payment_status": "paid",
+                "payment_id": payload.razorpay_payment_id,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }},
+        )
+        logger.info(f"Razorpay: clinic {user['clinic_id']} upgraded to {plan_id}")
+    return {"ok": True, "plan_id": txn.get("plan_id")}
 
 # ----------------------- App Lifecycle -----------------------
 @app.on_event("startup")

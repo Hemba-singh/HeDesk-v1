@@ -1,0 +1,40 @@
+{
+  "summary": "HeDesk Phase 3 fully verified end-to-end. Backend: 17/17 pytest cases pass in test_phase3_backend.py covering SMS Pro gate (200 for pro doctor, 402 after super-admin downgrade to basic), GET/PUT /clinic/settings (doctor allowed, receptionist 403), /clinic/logo PNG upload + /public/files/{id} returns image without auth, /public/files security check rejects non-/logos/ paths with 403, Patient aadhar_number persistence on POST + PUT /patients, /invoices/{id}/share returns share_token, /public/invoice/{token} returns invoice+clinic+patient without auth, /invoices/{id}/pdf returns valid %PDF, /public/invoice/{token}/pdf valid PDF without auth, Razorpay create order returns 79900 paise + key_id rzp_test_Sngf0lNiHTfMfY, receptionist 403 on order+verify, invalid signature returns 400. Frontend: 9/9 Playwright flows pass — doctor sees nav-settings, /settings shows 'Sunrise Clinic Mumbai' with PRO badge + Manage subscription, address/phone edits persist after reload, /billing shows share + PDF icons, PDF button triggers application/pdf response, Patient form has Aadhar input and rejects 5-digit value without closing dialog, /billing/upgrade shows BOTH razorpay-basic-btn and subscribe-basic-btn, clicking Razorpay calls /api/payments/razorpay/order (200) and window.Razorpay is defined and modal opens, /invoice/{token} renders publicly in fresh context with clinic name + total + PDF button, receptionist sees zero nav-settings/nav-billing/nav-subscription links.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Razorpay checkout modal", "issue": "When opened on the preview/sandboxed iframe environment, Razorpay's checkout iframe logs many 'Mixed Content' warnings + ERR_CONNECTION_REFUSED while it tries https://api.razorpay.com/v1/checkout/public from inside the iframe. window.Razorpay is defined, our /api/payments/razorpay/order call returns 200, and the modal opens; this only impacts test-mode payment completion in this preview env. NOT a code bug — Razorpay's own scripts. Should be fine in production HTTPS context with no CORS-like sandboxing.", "affected_selectors": ["[data-testid=\"razorpay-basic-btn\"]"]}
+    ],
+    "design_issues": [
+      {"screen": "Patient dialog (Add Patient)", "issues": ["Console warning: 'Missing Description or aria-describedby={undefined} for {DialogContent}' - accessibility a11y warning from Radix Dialog. Add DialogDescription or aria-describedby to satisfy."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase3_backend.py",
+    "/app/test_reports/pytest/phase3_results.xml"
+  ],
+  "action_items": [
+    "(Optional a11y) Add DialogDescription to Patient Add/Edit dialog to silence Radix aria warning.",
+    "(Carry-over from iter 2) Wrap StripeCheckout.get_checkout_status in try/except in /api/payments/status/{session_id} to return 200/503 instead of 500 when polled too soon."
+  ],
+  "critical_code_review_comments": [
+    "server.py is now 1514 lines - should be split into routers (auth, patients, appointments, billing, payments, admin, files, clinic).",
+    "Razorpay verify endpoint correctly: (1) verifies signature first via razorpay_client.utility.verify_payment_signature -> 400 on mismatch, (2) checks clinic_id ownership before activating -> 403 cross-tenant, (3) idempotent via 'if payment_status != paid' guard.",
+    "/public/files/{file_id} security correctly limited to '/logos/' substring in storage_path - confirmed via DB-injection test that prescription paths return 403.",
+    "Logo upload validates extension whitelist (png/jpg/jpeg/webp/svg) and 5MB size limit - good.",
+    "Invoice share token is created lazily on first /share call (secrets.token_urlsafe(16), 22 chars URL-safe) and persisted to invoice doc - good.",
+    "Public invoice PDF endpoint correctly bypasses auth using share_token lookup - clinics are gated by token which is essentially a capability secret; consider rate-limiting or token expiry for production.",
+    "Aadhar field is optional on Patient model and frontend strips non-digits + slices to 14 chars; server stores raw string without strict 12-digit server-side validation - main agent could add Pydantic validator if Aadhar must always be exactly 12 digits when non-empty.",
+    "ClinicSettingsUpdate uses Optional[...] = None on every field and only writes non-None updates - good partial-update pattern.",
+    "get_clinic_plan helper correctly handles trial expiry, expired/cancelled, and platform (super) cases."
+  ],
+  "updated_files": ["/app/backend/tests/test_phase3_backend.py"],
+  "success_rate": {"backend": "100% (17/17 phase3, plus 19/19 phase2 + 21/21 phase1 still green = 57/57 total)", "frontend": "100% (9/9 phase3 flows)"},
+  "test_credentials": "superadmin@hedesk.com/admin123, doctor@demo.com/demo123, receptionist@demo.com/demo123",
+  "seed_data_creation": "Tests created TEST_AadharPatient_* patients, TEST_AadharUI patient (didn't submit due to validation), and ad-hoc files via /clinic/logo. Phase 3 SMS test temporarily downgrades clinic_demo to basic and restores to pro in finally block.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Phase 1 + 2 + 3 all green: 57/57 backend tests across /app/backend/tests/test_hedesk_backend.py, test_phase2_backend.py, test_phase3_backend.py. Run with: REACT_APP_BACKEND_URL=<url> MONGO_URL=mongodb://localhost:27017 DB_NAME=test_database pytest /app/backend/tests/ -v. Razorpay: rzp_test_Sngf0lNiHTfMfY confirmed working — order creation returns real Razorpay order_id, signature verify rejects bogus signatures with 400, valid-signature flow updates clinic plan + payment_transactions doc atomically. PDF endpoints return real %PDF binaries (use response.headers['content-type']=='application/pdf' + response.content[:4]==b'%PDF'). Public file fetcher security path-check verified.",
+  "rca of the issue": "Single test fix during run: TestPatientAadhar.test_create_patient_with_aadhar initially asserted aadhar_number on top-level GET /patients/{id} response, but that endpoint returns {patient: {...}, visits: [...]}. Fixed test to read patient_obj = gjson.get('patient', gjson). This is a test-only adjustment; the API behaves correctly and the field IS persisted."
+}

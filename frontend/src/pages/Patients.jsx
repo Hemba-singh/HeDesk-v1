@@ -30,9 +30,7 @@ import {
 import { Plus, Search, Loader2, ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 
-const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
-
-export default function Patients() {
+const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];export default function Patients() {
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
@@ -159,6 +157,7 @@ export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
     phone: "+91 ",
     address: "",
     blood_group: "",
+    aadhar_number: "",
   });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -173,9 +172,10 @@ export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
           phone: initial.phone || "+91 ",
           address: initial.address || "",
           blood_group: initial.blood_group || "",
+          aadhar_number: initial.aadhar_number || "",
         });
       } else {
-        setForm({ name: "", age: "", gender: "male", phone: "+91 ", address: "", blood_group: "" });
+        setForm({ name: "", age: "", gender: "male", phone: "+91 ", address: "", blood_group: "", aadhar_number: "" });
       }
       setError("");
     }
@@ -186,7 +186,14 @@ export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
     setSubmitting(true);
     setError("");
     try {
-      const payload = { ...form, age: parseInt(form.age) };
+      // Validate aadhar (12 digits, optional)
+      const aad = (form.aadhar_number || "").replace(/\s/g, "");
+      if (aad && !/^\d{12}$/.test(aad)) {
+        setError("Aadhar must be 12 digits.");
+        setSubmitting(false);
+        return;
+      }
+      const payload = { ...form, aadhar_number: aad, age: parseInt(form.age) };
       if (isEdit) {
         await api.put(`/patients/${initial.patient_id}`, payload);
         toast.success("Patient updated");
@@ -253,6 +260,18 @@ export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
           <div>
             <Label>Address</Label>
             <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Locality, City" data-testid="patient-address-input" className="mt-1.5" />
+          </div>
+          <div>
+            <Label>Aadhar number (optional)</Label>
+            <Input
+              value={form.aadhar_number}
+              onChange={(e) => setForm({ ...form, aadhar_number: e.target.value.replace(/[^\d\s]/g, "").slice(0, 14) })}
+              placeholder="1234 5678 9012"
+              maxLength={14}
+              data-testid="patient-aadhar-input"
+              className="mt-1.5"
+            />
+            <p className="text-xs text-slate-400 mt-1">12-digit Aadhar number. Stored encrypted-in-transit.</p>
           </div>
           {error && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>
