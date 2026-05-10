@@ -7,7 +7,6 @@ import {
   Calendar,
   Users,
   Receipt,
-  Stethoscope,
   LogOut,
   Menu,
   X,
@@ -40,13 +39,16 @@ export default function AppLayout({ children }) {
       className="w-64 bg-white border-r border-slate-200 flex flex-col h-screen sticky top-0"
       data-testid="app-sidebar"
     >
-      <div className="px-6 py-6 border-b border-slate-200 flex items-center gap-2">
-        <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center">
-          <Stethoscope className="w-5 h-5 text-white" strokeWidth={2} />
+      <div className="px-6 py-6 border-b border-slate-200 flex items-center gap-2.5" data-testid="sidebar-brand">
+        <div
+          className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-base"
+          style={{ fontFamily: "Manrope" }}
+        >
+          H
         </div>
         <div>
-          <div className="font-bold text-slate-900 text-lg leading-tight" style={{ fontFamily: "Manrope" }}>
-            hedesk
+          <div className="font-bold text-slate-900 text-lg leading-tight tracking-tight" style={{ fontFamily: "Manrope" }}>
+            HeDesk
           </div>
           <div className="text-xs text-slate-500">Patient Manager</div>
         </div>
@@ -104,11 +106,14 @@ export default function AppLayout({ children }) {
       {/* Mobile header */}
       <div className="md:hidden fixed top-0 left-0 right-0 z-40 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center">
-            <Stethoscope className="w-4 h-4 text-white" />
+          <div
+            className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-sm"
+            style={{ fontFamily: "Manrope" }}
+          >
+            H
           </div>
-          <span className="font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-            hedesk
+          <span className="font-bold text-slate-900 tracking-tight" style={{ fontFamily: "Manrope" }}>
+            HeDesk
           </span>
         </div>
         <Button variant="ghost" size="icon" onClick={() => setMobileOpen(!mobileOpen)} data-testid="mobile-menu-toggle">

@@ -112,7 +112,7 @@ export default function AdminDashboard() {
             </div>
             <div>
               <div className="font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-                hedesk Admin
+                HeDesk Admin
               </div>
               <div className="text-xs text-slate-500">Platform control panel</div>
             </div>

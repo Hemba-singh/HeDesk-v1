@@ -4,7 +4,7 @@ import { api, formatApiErrorDetail } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { Stethoscope, Loader2, CheckCircle2 } from "lucide-react";
+import { Loader2, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 
 export default function ResetPassword() {
@@ -57,12 +57,15 @@ export default function ResetPassword() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-sky-50 px-4 py-10">
       <div className="w-full max-w-md">
-        <Link to="/" className="flex items-center justify-center gap-2 mb-8">
-          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center">
-            <Stethoscope className="w-5 h-5 text-white" />
+        <Link to="/" className="flex items-center justify-center gap-2.5 mb-8">
+          <div
+            className="w-10 h-10 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-lg"
+            style={{ fontFamily: "Manrope" }}
+          >
+            H
           </div>
-          <span className="font-bold text-2xl text-slate-900" style={{ fontFamily: "Manrope" }}>
-            hedesk
+          <span className="font-bold text-2xl text-slate-900 tracking-tight" style={{ fontFamily: "Manrope" }}>
+            HeDesk
           </span>
         </Link>
 

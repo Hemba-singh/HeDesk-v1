@@ -29,12 +29,15 @@ export default function Landing() {
       {/* Nav */}
       <header className="border-b border-slate-200 bg-white/80 backdrop-blur sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between">
-          <Link to="/" className="flex items-center gap-2" data-testid="landing-logo">
-            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center">
-              <Stethoscope className="w-5 h-5 text-white" strokeWidth={2} />
+          <Link to="/" className="flex items-center gap-2.5" data-testid="landing-logo">
+            <div
+              className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-base"
+              style={{ fontFamily: "Manrope" }}
+            >
+              H
             </div>
-            <span className="font-bold text-xl text-slate-900" style={{ fontFamily: "Manrope" }}>
-              hedesk
+            <span className="font-bold text-xl text-slate-900 tracking-tight" style={{ fontFamily: "Manrope" }}>
+              HeDesk
             </span>
           </Link>
           <div className="flex items-center gap-3">
@@ -76,7 +79,7 @@ export default function Landing() {
                 <span className="brand-gradient-text">Not paperwork.</span>
               </h1>
               <p className="mt-6 text-lg text-slate-600 leading-relaxed max-w-lg">
-                hedesk is the simplest way to manage patients, appointments, prescriptions
+                HeDesk is the simplest way to manage patients, appointments, prescriptions
                 and billing — all in one calm, professional dashboard.
               </p>
               <div className="mt-8 flex flex-wrap gap-3">
@@ -232,7 +235,7 @@ export default function Landing() {
             <h2 className="text-3xl sm:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
               Doctors don't have time for clunky software.
               <br />
-              <span className="text-slate-500">Here's what they say about hedesk.</span>
+              <span className="text-slate-500">Here's what they say about HeDesk.</span>
             </h2>
           </div>
 
@@ -246,7 +249,7 @@ export default function Landing() {
                 accent: "from-blue-500 to-sky-500",
               },
               {
-                quote: "I run two dental clinics. hedesk keeps each clinic's data totally separate but I can switch between them. SMS reminders alone cut our no-shows by a third.",
+                quote: "I run two dental clinics. HeDesk keeps each clinic's data totally separate but I can switch between them. SMS reminders alone cut our no-shows by a third.",
                 name: "Dr. Anjali Mehta",
                 title: "Dentist · 2 clinics, Mumbai",
                 avatar: "AM",
@@ -414,7 +417,7 @@ export default function Landing() {
             {[
               {
                 q: "Do I need to install anything? Is there a desktop app?",
-                a: "hedesk runs entirely in your web browser — no installation, no updates, no IT support needed. It works on any laptop, tablet, or phone with internet. Many clinics use a low-cost Chromebook at the reception desk.",
+                a: "HeDesk runs entirely in your web browser — no installation, no updates, no IT support needed. It works on any laptop, tablet, or phone with internet. Many clinics use a low-cost Chromebook at the reception desk.",
               },
               {
                 q: "What happens to my data? Is it safe?",
@@ -422,7 +425,7 @@ export default function Landing() {
               },
               {
                 q: "Can my receptionist use it without seeing billing?",
-                a: "Yes. hedesk has three roles built in — Admin, Doctor, and Receptionist. Receptionists can book appointments, check patients in, and update records, but they cannot see invoices, revenue, or subscription details.",
+                a: "Yes. HeDesk has three roles built in — Admin, Doctor, and Receptionist. Receptionists can book appointments, check patients in, and update records, but they cannot see invoices, revenue, or subscription details.",
               },
               {
                 q: "Do the SMS reminders actually work for Indian numbers?",
@@ -504,8 +507,8 @@ export default function Landing() {
       <footer className="border-t border-slate-200 py-8 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-sm text-slate-500">
-            <Stethoscope className="w-4 h-4" />
-            hedesk © {new Date().getFullYear()} · Made for Indian clinics
+            <div className="w-5 h-5 rounded-md bg-blue-600 flex items-center justify-center text-white font-bold text-[10px]" style={{ fontFamily: "Manrope" }}>H</div>
+            HeDesk © {new Date().getFullYear()} · Made for Indian clinics
           </div>
           <div className="flex items-center gap-6 text-sm text-slate-500">
             <a href="#features" className="hover:text-slate-900">Features</a>
