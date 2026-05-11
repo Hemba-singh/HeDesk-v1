@@ -45,6 +45,9 @@ RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
 SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
 RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '')
 RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '')
+MSG91_AUTH_KEY = os.environ.get('MSG91_AUTH_KEY', '')
+MSG91_TEMPLATE_ID = os.environ.get('MSG91_TEMPLATE_ID', '')
+MSG91_SENDER_ID = os.environ.get('MSG91_SENDER_ID', '')
 
 if RESEND_API_KEY:
     resend.api_key = RESEND_API_KEY
@@ -592,6 +595,48 @@ async def delete_appointment(appointment_id: str, user: dict = Depends(get_curre
     await db.appointments.delete_one({"appointment_id": appointment_id, "clinic_id": user["clinic_id"]})
     return {"ok": True}
 
+def _format_msg91_mobile(phone: str) -> str:
+    """Convert '+91 98765 43210' / '+919876543210' / '9876543210' → '919876543210' (12 digits, no plus)."""
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    if digits.startswith("91") and len(digits) == 12:
+        return digits
+    if len(digits) == 10:
+        return "91" + digits
+    return digits  # fallback; MSG91 will reject malformed numbers
+
+def _send_msg91_sms_sync(mobile: str, variables: dict) -> dict:
+    """Call MSG91 V5 Flow API. Returns {ok, message, raw}."""
+    if not (MSG91_AUTH_KEY and MSG91_TEMPLATE_ID):
+        return {
+            "ok": False,
+            "configured": False,
+            "message": "MSG91 not configured. Add MSG91_AUTH_KEY and MSG91_TEMPLATE_ID to backend .env to enable real SMS.",
+        }
+    try:
+        resp = requests.post(
+            "https://api.msg91.com/api/v5/flow/",
+            headers={"authkey": MSG91_AUTH_KEY, "Content-Type": "application/json"},
+            json={"template_id": MSG91_TEMPLATE_ID, "mobile": mobile, "country": "91", **variables},
+            timeout=15,
+        )
+        ok = resp.status_code == 200
+        try:
+            raw = resp.json()
+        except ValueError:
+            raw = {"text": resp.text}
+        msg = "SMS sent successfully via MSG91" if ok else f"MSG91 error: {raw}"
+        # MSG91 returns 200 even for some logical errors; check 'type'
+        if ok and isinstance(raw, dict) and raw.get("type") == "error":
+            ok = False
+            msg = f"MSG91 rejected the SMS: {raw.get('message', raw)}"
+        return {"ok": ok, "configured": True, "message": msg, "raw": raw}
+    except Exception as e:
+        logger.error(f"MSG91 send failed: {e}")
+        return {"ok": False, "configured": True, "message": f"MSG91 request failed: {e}"}
+
+async def send_msg91_sms(mobile: str, variables: dict) -> dict:
+    return await asyncio.to_thread(_send_msg91_sms_sync, mobile, variables)
+
 @api_router.post("/appointments/sms-reminder")
 async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(get_current_user)):
     apt = await db.appointments.find_one({"appointment_id": payload.appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
@@ -606,14 +651,45 @@ async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(ge
             detail="SMS reminders require the Pro plan. Upgrade your subscription to enable SMS.",
         )
 
-    # STUB: Twilio integration deferred. Logging the reminder.
-    logger.info(
-        f"[SMS STUB] Would send reminder to {apt.get('patient_phone')}: "
-        f"Reminder: appointment with Dr. {apt.get('doctor_name')} at {apt.get('date_time')}"
-    )
+    # Build template variables. Receptionist/clinic must define matching DLT template.
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    apt_dt = apt.get("date_time", "")
+    try:
+        dt = datetime.fromisoformat(apt_dt.replace("Z", "+00:00")) if apt_dt else None
+        time_str = dt.strftime("%I:%M %p, %d %b") if dt else apt_dt
+    except Exception:
+        time_str = apt_dt
+    variables = {
+        "name": apt.get("patient_name", "Patient"),
+        "doctor": apt.get("doctor_name", ""),
+        "time": time_str,
+        "clinic": clinic.get("name", "Clinic"),
+    }
+    mobile = _format_msg91_mobile(apt.get("patient_phone", ""))
+    if len(mobile) != 12:
+        raise HTTPException(status_code=400, detail="Patient phone is not a valid Indian number")
+
+    if not MSG91_AUTH_KEY or not MSG91_TEMPLATE_ID:
+        # Configured-but-not-ready path: log + return informative error so admin knows what to fix
+        logger.info(
+            f"[MSG91 NOT CONFIGURED] Would send to {mobile}: name={variables['name']} "
+            f"doctor={variables['doctor']} time={variables['time']} clinic={variables['clinic']}"
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "MSG91 SMS not configured. Add MSG91_AUTH_KEY and a DLT-approved MSG91_TEMPLATE_ID "
+                "to backend .env, then restart the backend. Note: MSG91 requires server IP to be "
+                "whitelisted in your account."
+            ),
+        )
+
+    result = await send_msg91_sms(mobile, variables)
+    if not result.get("ok"):
+        raise HTTPException(status_code=502, detail=result.get("message", "SMS send failed"))
     return {
         "ok": True,
-        "message": "SMS reminder logged (Twilio integration pending). Add Twilio credentials to enable real sending.",
+        "message": result.get("message", "SMS reminder sent"),
         "phone": apt.get("patient_phone"),
         "plan": plan,
     }
@@ -1501,6 +1577,21 @@ async def shutdown():
 @api_router.get("/")
 async def root():
     return {"app": "hedesk", "ok": True}
+
+@api_router.get("/system/integrations")
+async def system_integrations(user: dict = Depends(get_current_user)):
+    return {
+        "msg91": {
+            "configured": bool(MSG91_AUTH_KEY and MSG91_TEMPLATE_ID),
+            "has_auth_key": bool(MSG91_AUTH_KEY),
+            "has_template_id": bool(MSG91_TEMPLATE_ID),
+            "note": "MSG91 requires server IP whitelisting in your account.",
+        },
+        "razorpay": {"configured": bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)},
+        "stripe": {"configured": bool(STRIPE_API_KEY)},
+        "resend": {"configured": bool(RESEND_API_KEY)},
+        "object_storage": {"configured": bool(EMERGENT_LLM_KEY)},
+    }
 
 app.include_router(api_router)
 

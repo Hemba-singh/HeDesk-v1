@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
-import { Loader2, Upload, Save, Building2, Crown } from "lucide-react";
+import { Loader2, Upload, Save, Building2, Crown, MessageSquare, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
@@ -24,6 +24,7 @@ export default function Settings() {
   const [logoFileId, setLogoFileId] = useState(null);
   const [plan, setPlan] = useState(null);
   const [planExpiresAt, setPlanExpiresAt] = useState(null);
+  const [integrations, setIntegrations] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -32,7 +33,11 @@ export default function Settings() {
   const load = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get("/clinic/settings");
+      const [settingsRes, intRes] = await Promise.all([
+        api.get("/clinic/settings"),
+        api.get("/system/integrations").catch(() => ({ data: null })),
+      ]);
+      const data = settingsRes.data;
       setForm({
         name: data.name || "",
         address: data.address || "",
@@ -44,6 +49,7 @@ export default function Settings() {
       setLogoFileId(data.logo_file_id || null);
       setPlan(data.current_plan || data.plan);
       setPlanExpiresAt(data.plan_expires_at);
+      setIntegrations(intRes.data);
     } catch (e) {
       toast.error("Failed to load settings");
     } finally {
@@ -141,6 +147,43 @@ export default function Settings() {
           </Link>
         </CardContent>
       </Card>
+
+      {/* SMS / MSG91 status */}
+      {integrations && (
+        <Card className="border-slate-200 mb-6" data-testid="settings-sms-card">
+          <CardContent className="p-5 flex items-start justify-between flex-wrap gap-3">
+            <div className="flex items-start gap-3">
+              <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${integrations.msg91?.configured ? "bg-emerald-50" : "bg-amber-50"}`}>
+                <MessageSquare className={`w-5 h-5 ${integrations.msg91?.configured ? "text-emerald-600" : "text-amber-600"}`} />
+              </div>
+              <div>
+                <div className="text-sm font-medium text-slate-900 flex items-center gap-2">
+                  SMS reminders (MSG91)
+                  {integrations.msg91?.configured ? (
+                    <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200">
+                      <CheckCircle2 className="w-3 h-3 mr-1" /> Connected
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">
+                      <AlertTriangle className="w-3 h-3 mr-1" /> Not configured
+                    </Badge>
+                  )}
+                </div>
+                <div className="text-xs text-slate-500 mt-1 max-w-md">
+                  {integrations.msg91?.configured
+                    ? "MSG91 is connected. Pro plan clinics can send SMS reminders to patients."
+                    : "Add MSG91_AUTH_KEY and a DLT-approved MSG91_TEMPLATE_ID in backend .env to enable SMS. MSG91 requires your server IP to be whitelisted."}
+                </div>
+              </div>
+            </div>
+            {!integrations.msg91?.configured && (
+              <a href="https://control.msg91.com" target="_blank" rel="noreferrer">
+                <Button variant="outline" size="sm" data-testid="settings-msg91-setup-btn">Get MSG91 keys</Button>
+              </a>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <form onSubmit={handleSave}>
         <Card className="border-slate-200 mb-6">

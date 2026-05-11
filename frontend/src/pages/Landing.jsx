@@ -116,7 +116,7 @@ export default function Landing() {
             <div className="relative">
               <div className="relative rounded-2xl overflow-hidden border border-slate-200 shadow-2xl shadow-blue-500/10">
                 <img
-                  src="https://images.unsplash.com/photo-1762625570087-6d98fca29531?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMzV8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjBjbGluaWMlMjByZWNlcHRpb24lMjBwYXRpZW50fGVufDB8fHx8MTc3NzIyMTAwMnww&ixlib=rb-4.1.0&q=85"
+                  src="/theme.png"
                   alt="Modern clinic"
                   className="w-full h-[480px] object-cover"
                 />

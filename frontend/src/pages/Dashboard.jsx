@@ -77,14 +77,18 @@ export default function Dashboard() {
   const sendReminder = async (appointment_id) => {
     try {
       const { data } = await api.post("/appointments/sms-reminder", { appointment_id });
-      toast.info(data.message || "Reminder sent");
+      toast.success(data.message || "SMS reminder sent");
     } catch (e) {
-      if (e.response?.status === 402) {
+      const status = e.response?.status;
+      const detail = e.response?.data?.detail;
+      if (status === 402) {
         toast.error("SMS reminders require the Pro plan", {
           action: { label: "Upgrade", onClick: () => window.location.assign("/billing/upgrade") },
         });
+      } else if (status === 503) {
+        toast.error(typeof detail === "string" ? detail : "MSG91 SMS not configured. Set credentials in backend .env.");
       } else {
-        toast.error("Failed to send reminder");
+        toast.error(typeof detail === "string" ? detail : "Failed to send reminder");
       }
     }
   };
