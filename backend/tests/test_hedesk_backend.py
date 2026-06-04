@@ -84,7 +84,9 @@ class TestAuth:
         # Multi-tenant isolation: new user should see 0 patients (different clinic)
         pl = s.get(f"{API}/patients", timeout=30)
         assert pl.status_code == 200
-        assert len(pl.json()) == 0
+        body = pl.json()
+        items = body["items"] if isinstance(body, dict) else body
+        assert len(items) == 0
 
     def test_signup_duplicate_email(self):
         r = requests.post(f"{API}/auth/signup", json={
@@ -107,17 +109,42 @@ class TestPatients:
     def test_list_patients_seeded(self, auth_session):
         r = auth_session.get(f"{API}/patients", timeout=30)
         assert r.status_code == 200
-        patients = r.json()
-        assert len(patients) >= 5
+        body = r.json()
+        # New shape: {items, total, skip, limit}
+        assert isinstance(body, dict) and "items" in body and "total" in body
+        assert body["skip"] == 0 and body["limit"] == 50
+        patients = body["items"]
+        assert body["total"] >= 5
+        # Search inside total dataset across pagination - just check current page contains names from seed
         names = [p["name"] for p in patients]
-        assert "Rahul Sharma" in names
+        # Rahul Sharma may not be in first 50 results if many TEST patients exist; verify via search instead
+        assert len(patients) >= 1
 
     def test_search_patients(self, auth_session):
         r = auth_session.get(f"{API}/patients", params={"q": "Rahul"}, timeout=30)
         assert r.status_code == 200
-        results = r.json()
+        body = r.json()
+        results = body["items"] if isinstance(body, dict) else body
         assert len(results) >= 1
         assert any("Rahul" in p["name"] for p in results)
+
+    def test_pagination_patients(self, auth_session):
+        # Skip=0, limit=2
+        r = auth_session.get(f"{API}/patients", params={"skip": 0, "limit": 2}, timeout=30)
+        assert r.status_code == 200
+        b1 = r.json()
+        assert b1["skip"] == 0 and b1["limit"] == 2
+        assert len(b1["items"]) <= 2
+        # Skip=2, limit=10
+        r2 = auth_session.get(f"{API}/patients", params={"skip": 2, "limit": 10}, timeout=30)
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["skip"] == 2 and b2["limit"] == 10
+        # ensure non-overlap when both pages have rows
+        if b1["items"] and b2["items"]:
+            ids1 = {p["patient_id"] for p in b1["items"]}
+            ids2 = {p["patient_id"] for p in b2["items"]}
+            assert ids1.isdisjoint(ids2)
 
     def test_create_get_update_patient(self, auth_session):
         # Create
@@ -149,10 +176,10 @@ class TestPatients:
 class TestVisits:
     def test_create_visit_creates_invoice(self, auth_session):
         # Pick first patient
-        patients = auth_session.get(f"{API}/patients", timeout=30).json()
+        patients = auth_session.get(f"{API}/patients", timeout=30).json()["items"]
         pid = patients[0]["patient_id"]
         before = auth_session.get(f"{API}/invoices", timeout=30).json()
-        before_count = len(before)
+        before_count = before["total"]
         r = auth_session.post(f"{API}/visits", json={
             "patient_id": pid, "symptoms": "fever", "diagnosis": "viral", "prescription": "rest", "fee": 750
         }, timeout=30)
@@ -162,11 +189,12 @@ class TestVisits:
         assert v["patient_id"] == pid
 
         after = auth_session.get(f"{API}/invoices", timeout=30).json()
-        assert len(after) == before_count + 1
-        # Find the new invoice (matching by visit_id if present, else newest by patient/amount)
-        new_inv = [i for i in after if i.get("visit_id") == v["visit_id"]]
+        assert after["total"] == before_count + 1
+        # Find the new invoice across paginated items
+        items = after["items"]
+        new_inv = [i for i in items if i.get("visit_id") == v["visit_id"]]
         if not new_inv:
-            new_inv = [i for i in after if i.get("patient_id") == pid and i.get("amount") == 750 and i.get("status") == "unpaid"]
+            new_inv = [i for i in items if i.get("patient_id") == pid and i.get("amount") == 750 and i.get("status") == "unpaid"]
         assert len(new_inv) >= 1
         assert new_inv[0]["status"] == "unpaid"
         assert new_inv[0]["amount"] == 750
@@ -190,7 +218,7 @@ class TestAppointments:
         assert len(appts) >= 3
 
     def test_create_appointment_and_conflict(self, auth_session):
-        patients = auth_session.get(f"{API}/patients", timeout=30).json()
+        patients = auth_session.get(f"{API}/patients", timeout=30).json()["items"]
         pid = patients[0]["patient_id"]
         # Use far-future date to avoid conflicts with seed
         future = (datetime.now(timezone.utc) + timedelta(days=30)).replace(microsecond=0).isoformat()
@@ -227,10 +255,27 @@ class TestInvoices:
     def test_list_invoices(self, auth_session):
         r = auth_session.get(f"{API}/invoices", timeout=30)
         assert r.status_code == 200
-        assert isinstance(r.json(), list)
+        body = r.json()
+        assert isinstance(body, dict) and "items" in body and "total" in body
+        assert body["skip"] == 0 and body["limit"] == 50
+        assert isinstance(body["items"], list)
+
+    def test_pagination_invoices(self, auth_session):
+        r = auth_session.get(f"{API}/invoices", params={"skip": 0, "limit": 2}, timeout=30)
+        assert r.status_code == 200
+        b1 = r.json()
+        assert b1["skip"] == 0 and b1["limit"] == 2 and len(b1["items"]) <= 2
+        r2 = auth_session.get(f"{API}/invoices", params={"skip": 2, "limit": 10}, timeout=30)
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["skip"] == 2 and b2["limit"] == 10
+        if b1["items"] and b2["items"]:
+            ids1 = {i["invoice_id"] for i in b1["items"]}
+            ids2 = {i["invoice_id"] for i in b2["items"]}
+            assert ids1.isdisjoint(ids2)
 
     def test_toggle_invoice_status(self, auth_session):
-        invoices = auth_session.get(f"{API}/invoices", timeout=30).json()
+        invoices = auth_session.get(f"{API}/invoices", params={"limit": 200}, timeout=30).json()["items"]
         unpaid = next((i for i in invoices if i["status"] == "unpaid"), None)
         if not unpaid:
             pytest.skip("No unpaid invoices")
@@ -250,7 +295,16 @@ class TestInvoices:
         d = r.json()
         for k in ("paid_total", "unpaid_total", "monthly", "invoice_count"):
             assert k in d
+        # numeric checks
+        assert isinstance(d["paid_total"], (int, float))
+        assert isinstance(d["unpaid_total"], (int, float))
+        assert isinstance(d["invoice_count"], int)
         assert isinstance(d["monthly"], list)
+        # monthly sorted ascending by month string
+        months = [m["month"] for m in d["monthly"]]
+        assert months == sorted(months)
+        for m in d["monthly"]:
+            assert isinstance(m["revenue"], (int, float))
 
 
 # ---- Dashboard ----
@@ -264,6 +318,8 @@ class TestDashboard:
         assert d["total_patients"] >= 5
         assert d["today_appointments_count"] >= 3
         assert isinstance(d["recent_patients"], list)
+        # revenue_total must be numeric (aggregation result)
+        assert isinstance(d["revenue_total"], (int, float))
 
 
 # ---- File Upload ----
@@ -297,7 +353,8 @@ class TestMultiTenant:
             "email": email, "password": "Pass1234", "name": "Iso", "clinic_name": "Iso Clinic"
         }, timeout=30)
         # Get a demo patient id
-        demo_patients = auth_session.get(f"{API}/patients", timeout=30).json()
+        demo_body = auth_session.get(f"{API}/patients", timeout=30).json()
+        demo_patients = demo_body["items"] if isinstance(demo_body, dict) else demo_body
         pid = demo_patients[0]["patient_id"]
         # Other clinic should 404
         r = s2.get(f"{API}/patients/{pid}", timeout=30)

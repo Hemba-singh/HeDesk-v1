@@ -451,15 +451,27 @@ async def create_patient(payload: PatientCreate, user: dict = Depends(get_curren
     return doc
 
 @api_router.get("/patients")
-async def list_patients(q: Optional[str] = None, user: dict = Depends(get_current_user)):
+async def list_patients(
+    q: Optional[str] = None,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    user: dict = Depends(get_current_user),
+):
     query = clinic_filter(user)
     if q:
         query["$or"] = [
             {"name": {"$regex": q, "$options": "i"}},
             {"phone": {"$regex": q, "$options": "i"}},
         ]
-    patients = await db.patients.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return patients
+    total = await db.patients.count_documents(query)
+    patients = await (
+        db.patients.find(query, {"_id": 0})
+        .sort("created_at", -1)
+        .skip(skip)
+        .limit(limit)
+        .to_list(limit)
+    )
+    return {"items": patients, "total": total, "skip": skip, "limit": limit}
 
 @api_router.get("/patients/{patient_id}")
 async def get_patient(patient_id: str, user: dict = Depends(get_current_user)):
@@ -696,9 +708,21 @@ async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(ge
 
 # ----------------------- Invoices -----------------------
 @api_router.get("/invoices")
-async def list_invoices(user: dict = Depends(require_admin_or_doctor)):
-    invoices = await db.invoices.find(clinic_filter(user), {"_id": 0}).sort("created_at", -1).to_list(500)
-    return invoices
+async def list_invoices(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    user: dict = Depends(require_admin_or_doctor),
+):
+    query = clinic_filter(user)
+    total = await db.invoices.count_documents(query)
+    invoices = await (
+        db.invoices.find(query, {"_id": 0})
+        .sort("created_at", -1)
+        .skip(skip)
+        .limit(limit)
+        .to_list(limit)
+    )
+    return {"items": invoices, "total": total, "skip": skip, "limit": limit}
 
 @api_router.put("/invoices/{invoice_id}/status")
 async def update_invoice_status(
@@ -720,25 +744,40 @@ async def update_invoice_status(
 
 @api_router.get("/billing/summary")
 async def billing_summary(user: dict = Depends(require_admin_or_doctor)):
-    # Monthly revenue: paid invoices grouped by year-month
-    invoices = await db.invoices.find(clinic_filter(user), {"_id": 0}).to_list(2000)
-    paid_total = sum(i["amount"] for i in invoices if i["status"] == "paid")
-    unpaid_total = sum(i["amount"] for i in invoices if i["status"] == "unpaid")
-    # Group by month
-    by_month: dict = {}
-    for inv in invoices:
-        if inv["status"] != "paid":
-            continue
-        ts = inv.get("paid_at") or inv.get("created_at")
-        if not ts:
-            continue
-        ym = ts[:7]  # YYYY-MM
-        by_month[ym] = by_month.get(ym, 0) + inv["amount"]
-    monthly = [{"month": k, "revenue": v} for k, v in sorted(by_month.items())]
+    # Single aggregation pipeline replaces fetching all invoices into memory
+    clinic_q = clinic_filter(user)
+    pipeline = [
+        {"$match": clinic_q},
+        {"$facet": {
+            "totals": [
+                {"$group": {
+                    "_id": "$status",
+                    "amount": {"$sum": "$amount"},
+                    "count": {"$sum": 1},
+                }},
+            ],
+            "monthly": [
+                {"$match": {"status": "paid"}},
+                {"$project": {
+                    "amount": 1,
+                    "month": {"$substrCP": [{"$ifNull": ["$paid_at", "$created_at"]}, 0, 7]},
+                }},
+                {"$group": {"_id": "$month", "revenue": {"$sum": "$amount"}}},
+                {"$sort": {"_id": 1}},
+            ],
+            "total_count": [{"$count": "n"}],
+        }},
+    ]
+    result = await db.invoices.aggregate(pipeline).to_list(1)
+    facet = result[0] if result else {"totals": [], "monthly": [], "total_count": []}
+    paid_total = next((t["amount"] for t in facet["totals"] if t["_id"] == "paid"), 0)
+    unpaid_total = next((t["amount"] for t in facet["totals"] if t["_id"] == "unpaid"), 0)
+    invoice_count = facet["total_count"][0]["n"] if facet["total_count"] else 0
+    monthly = [{"month": m["_id"], "revenue": m["revenue"]} for m in facet["monthly"] if m["_id"]]
     return {
         "paid_total": paid_total,
         "unpaid_total": unpaid_total,
-        "invoice_count": len(invoices),
+        "invoice_count": invoice_count,
         "monthly": monthly,
     }
 
@@ -763,8 +802,13 @@ async def dashboard_summary(user: dict = Depends(get_current_user)):
     total_patients = await db.patients.count_documents(clinic_filter(user))
     recent_patients = await db.patients.find(clinic_filter(user), {"_id": 0}).sort("created_at", -1).limit(5).to_list(5)
 
-    invoices = await db.invoices.find(clinic_filter(user), {"_id": 0}).to_list(2000)
-    paid_total = sum(i["amount"] for i in invoices if i["status"] == "paid")
+    # Aggregation: sum paid invoices only (no in-memory scan)
+    rev_pipeline = [
+        {"$match": {**clinic_filter(user), "status": "paid"}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount"}}},
+    ]
+    rev_result = await db.invoices.aggregate(rev_pipeline).to_list(1)
+    paid_total = rev_result[0]["total"] if rev_result else 0
 
     return {
         "today_appointments": today_appts,
@@ -1192,24 +1236,75 @@ async def stripe_webhook(request: Request):
 
 # ----------------------- Super Admin -----------------------
 @api_router.get("/admin/clinics")
-async def admin_list_clinics(user: dict = Depends(require_super_admin)):
-    clinics = await db.clinics.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    # Enrich with stats per clinic
+async def admin_list_clinics(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    user: dict = Depends(require_super_admin),
+):
+    total = await db.clinics.count_documents({})
+    clinics = await (
+        db.clinics.find({}, {"_id": 0})
+        .sort("created_at", -1)
+        .skip(skip)
+        .limit(limit)
+        .to_list(limit)
+    )
+    if not clinics:
+        return {"items": [], "total": total, "skip": skip, "limit": limit}
+
+    # Bulk-aggregate counts for the page of clinics in 3 queries (instead of N*3)
+    clinic_ids = [c["clinic_id"] for c in clinics]
+
+    async def _counts_by_clinic(collection):
+        pipeline = [
+            {"$match": {"clinic_id": {"$in": clinic_ids}}},
+            {"$group": {"_id": "$clinic_id", "n": {"$sum": 1}}},
+        ]
+        rows = await collection.aggregate(pipeline).to_list(len(clinic_ids))
+        return {r["_id"]: r["n"] for r in rows}
+
+    user_counts, patient_counts, appt_counts = await asyncio.gather(
+        _counts_by_clinic(db.users),
+        _counts_by_clinic(db.patients),
+        _counts_by_clinic(db.appointments),
+    )
     for c in clinics:
-        c["user_count"] = await db.users.count_documents({"clinic_id": c["clinic_id"]})
-        c["patient_count"] = await db.patients.count_documents({"clinic_id": c["clinic_id"]})
-        c["appointment_count"] = await db.appointments.count_documents({"clinic_id": c["clinic_id"]})
-    return clinics
+        c["user_count"] = user_counts.get(c["clinic_id"], 0)
+        c["patient_count"] = patient_counts.get(c["clinic_id"], 0)
+        c["appointment_count"] = appt_counts.get(c["clinic_id"], 0)
+    return {"items": clinics, "total": total, "skip": skip, "limit": limit}
 
 @api_router.get("/admin/users")
-async def admin_list_users(user: dict = Depends(require_super_admin)):
-    users = await db.users.find({}, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(1000)
-    return users
+async def admin_list_users(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    user: dict = Depends(require_super_admin),
+):
+    total = await db.users.count_documents({})
+    users = await (
+        db.users.find({}, {"_id": 0, "password_hash": 0})
+        .sort("created_at", -1)
+        .skip(skip)
+        .limit(limit)
+        .to_list(limit)
+    )
+    return {"items": users, "total": total, "skip": skip, "limit": limit}
 
 @api_router.get("/admin/transactions")
-async def admin_list_transactions(user: dict = Depends(require_super_admin)):
-    txns = await db.payment_transactions.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return txns
+async def admin_list_transactions(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    user: dict = Depends(require_super_admin),
+):
+    total = await db.payment_transactions.count_documents({})
+    txns = await (
+        db.payment_transactions.find({}, {"_id": 0})
+        .sort("created_at", -1)
+        .skip(skip)
+        .limit(limit)
+        .to_list(limit)
+    )
+    return {"items": txns, "total": total, "skip": skip, "limit": limit}
 
 @api_router.get("/admin/summary")
 async def admin_summary(user: dict = Depends(require_super_admin)):
@@ -1217,13 +1312,21 @@ async def admin_summary(user: dict = Depends(require_super_admin)):
     users_count = await db.users.count_documents({"role": {"$ne": "super_admin"}})
     patients_count = await db.patients.count_documents({})
     appointments_count = await db.appointments.count_documents({})
-    paid_txns = await db.payment_transactions.find({"payment_status": "paid"}, {"_id": 0}).to_list(1000)
-    mrr = sum(t.get("amount", 0) for t in paid_txns)
-    by_plan: dict = {}
-    pipeline_clinics = await db.clinics.find({}, {"_id": 0}).to_list(1000)
-    for c in pipeline_clinics:
-        plan = c.get("plan", "trial")
-        by_plan[plan] = by_plan.get(plan, 0) + 1
+
+    # Sum paid revenue via aggregation (replaces fetching 1000 txns)
+    rev_pipeline = [
+        {"$match": {"payment_status": "paid"}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount"}}},
+    ]
+    rev = await db.payment_transactions.aggregate(rev_pipeline).to_list(1)
+    mrr = rev[0]["total"] if rev else 0
+
+    # Plan distribution via aggregation (replaces fetching 1000 clinic docs)
+    plan_pipeline = [
+        {"$group": {"_id": {"$ifNull": ["$plan", "trial"]}, "n": {"$sum": 1}}},
+    ]
+    plan_rows = await db.clinics.aggregate(plan_pipeline).to_list(20)
+    by_plan = {r["_id"]: r["n"] for r in plan_rows}
     return {
         "clinics_count": clinics_count,
         "users_count": users_count,

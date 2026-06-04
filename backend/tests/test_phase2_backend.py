@@ -84,17 +84,35 @@ class TestSuperAdmin:
     def test_clinics(self, super_session):
         r = super_session.get(f"{API}/admin/clinics", timeout=30)
         assert r.status_code == 200
-        clinics = r.json()
+        body = r.json()
+        assert isinstance(body, dict) and "items" in body and "total" in body
+        assert body["skip"] == 0 and "limit" in body
+        clinics = body["items"]
         assert isinstance(clinics, list)
         assert len(clinics) >= 1
         c = clinics[0]
         for k in ("clinic_id", "user_count", "patient_count", "appointment_count"):
             assert k in c
+        # Verify bulk-aggregated counts match individual count_documents calls for first clinic
+        # (we can verify via /admin/users where role filter exists, but easier: use len of items)
+        # Just sanity-check non-negative integers
+        assert isinstance(c["user_count"], int) and c["user_count"] >= 0
+        assert isinstance(c["patient_count"], int) and c["patient_count"] >= 0
+        assert isinstance(c["appointment_count"], int) and c["appointment_count"] >= 0
+
+    def test_clinics_pagination(self, super_session):
+        r = super_session.get(f"{API}/admin/clinics", params={"skip": 0, "limit": 1}, timeout=30)
+        assert r.status_code == 200
+        b = r.json()
+        assert b["skip"] == 0 and b["limit"] == 1
+        assert len(b["items"]) <= 1
 
     def test_users(self, super_session):
         r = super_session.get(f"{API}/admin/users", timeout=30)
         assert r.status_code == 200
-        users = r.json()
+        body = r.json()
+        assert isinstance(body, dict) and "items" in body
+        users = body["items"]
         assert any(u["email"] == DOC_EMAIL for u in users)
         # password_hash must not leak
         for u in users:
@@ -103,19 +121,31 @@ class TestSuperAdmin:
     def test_transactions(self, super_session):
         r = super_session.get(f"{API}/admin/transactions", timeout=30)
         assert r.status_code == 200
-        assert isinstance(r.json(), list)
+        body = r.json()
+        assert isinstance(body, dict) and "items" in body and "total" in body
+        assert isinstance(body["items"], list)
 
     def test_update_plan(self, super_session):
         # Update demo clinic plan to basic then back to pro
         r = super_session.put(f"{API}/admin/clinics/clinic_demo/plan", params={"plan": "basic"}, timeout=30)
         assert r.status_code == 200
         # verify
-        cs = super_session.get(f"{API}/admin/clinics", timeout=30).json()
+        cs = super_session.get(f"{API}/admin/clinics", timeout=30).json()["items"]
         demo = next((c for c in cs if c["clinic_id"] == "clinic_demo"), None)
         assert demo and demo["plan"] == "basic"
         # restore
         r2 = super_session.put(f"{API}/admin/clinics/clinic_demo/plan", params={"plan": "pro"}, timeout=30)
         assert r2.status_code == 200
+
+    def test_admin_summary_aggregations(self, super_session):
+        r = super_session.get(f"{API}/admin/summary", timeout=30)
+        assert r.status_code == 200
+        d = r.json()
+        assert isinstance(d["total_revenue"], (int, float))
+        assert isinstance(d["by_plan"], dict)
+        assert len(d["by_plan"]) >= 1
+        for k, v in d["by_plan"].items():
+            assert isinstance(v, int) and v >= 1
 
     def test_admin_endpoints_forbid_non_super(self, doctor_session):
         for ep in ["/admin/summary", "/admin/clinics", "/admin/users", "/admin/transactions"]:

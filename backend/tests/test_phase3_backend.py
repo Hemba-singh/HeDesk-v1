@@ -188,12 +188,14 @@ class TestPatientAadhar:
 # ===================== Invoice share & PDF =====================
 class TestInvoiceShareAndPdf:
     def _get_or_create_invoice(self, doctor_session):
-        invs = doctor_session.get(f"{API}/invoices", timeout=30).json()
+        invs_body = doctor_session.get(f"{API}/invoices", timeout=30).json()
+        invs = invs_body["items"] if isinstance(invs_body, dict) else invs_body
         assert isinstance(invs, list)
         if invs:
             return invs[0]["invoice_id"]
         # create one - need patient + visit
-        patients = doctor_session.get(f"{API}/patients", timeout=30).json()
+        patients_body = doctor_session.get(f"{API}/patients", timeout=30).json()
+        patients = patients_body["items"] if isinstance(patients_body, dict) else patients_body
         assert patients, "no patients to create invoice"
         pid = patients[0]["patient_id"]
         # create visit

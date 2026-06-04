@@ -88,8 +88,8 @@ export default function Appointments() {
 
   const loadPatients = async () => {
     try {
-      const { data } = await api.get("/patients");
-      setPatients(data);
+      const { data } = await api.get("/patients", { params: { limit: 200 } });
+      setPatients(data.items || data);
     } catch (e) {
       console.error(e);
     }

@@ -61,14 +61,14 @@ export default function AdminDashboard() {
     try {
       const [s, c, u, t] = await Promise.all([
         api.get("/admin/summary"),
-        api.get("/admin/clinics"),
-        api.get("/admin/users"),
-        api.get("/admin/transactions"),
+        api.get("/admin/clinics", { params: { limit: 200 } }),
+        api.get("/admin/users", { params: { limit: 200 } }),
+        api.get("/admin/transactions", { params: { limit: 200 } }),
       ]);
       setSummary(s.data);
-      setClinics(c.data);
-      setUsers(u.data);
-      setTransactions(t.data);
+      setClinics(c.data.items || c.data);
+      setUsers(u.data.items || u.data);
+      setTransactions(t.data.items || t.data);
     } catch (e) {
       toast.error("Failed to load admin data");
     } finally {

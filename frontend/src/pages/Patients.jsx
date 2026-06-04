@@ -39,8 +39,8 @@ const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown
   const load = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get("/patients", { params: q ? { q } : {} });
-      setPatients(data);
+      const { data } = await api.get("/patients", { params: q ? { q, limit: 200 } : { limit: 200 } });
+      setPatients(data.items || data);
     } catch (e) {
       toast.error("Failed to load patients");
     } finally {

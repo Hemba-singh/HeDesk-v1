@@ -26,10 +26,10 @@ export default function Billing() {
     setLoading(true);
     try {
       const [inv, sum] = await Promise.all([
-        api.get("/invoices"),
+        api.get("/invoices", { params: { limit: 200 } }),
         api.get("/billing/summary"),
       ]);
-      setInvoices(inv.data);
+      setInvoices(inv.data.items || inv.data);
       setSummary(sum.data);
     } catch (e) {
       toast.error("Failed to load billing");
