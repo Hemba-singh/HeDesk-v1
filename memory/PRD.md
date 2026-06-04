@@ -13,7 +13,7 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **Multi-tenant**: every collection has `clinic_id`, queries filter on it
 - **Auth**: JWT email/password (httpOnly `access_token` cookie, 12h) + Emergent Google OAuth (httpOnly `session_token` cookie, 7d)
 - **Storage**: Emergent Object Storage for prescription images
-- **SMS**: Twilio stubbed (logs only — endpoint returns 200 with "integration pending" message)
+- **SMS**: MSG91 V5 Flow API (Indian DLT-compliant). Returns 503 with setup instructions when `MSG91_AUTH_KEY` / `MSG91_TEMPLATE_ID` not configured. Requires server IP whitelisted in MSG91 account.
 
 ## Implemented (2026-04-26 / 2026-05-10)
 ### Backend (`/app/backend/server.py`)

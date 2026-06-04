@@ -262,7 +262,7 @@ export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
             <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Locality, City" data-testid="patient-address-input" className="mt-1.5" />
           </div>
           <div>
-            <Label>Aadhar number (optional)</Label>
+            <Label>Aadhar number</Label>
             <Input
               value={form.aadhar_number}
               onChange={(e) => setForm({ ...form, aadhar_number: e.target.value.replace(/[^\d\s]/g, "").slice(0, 14) })}
