@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, formatApiErrorDetail, formatINR, API } from "../lib/api";
+import { useAuth } from "../contexts/AuthContext";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -15,6 +16,12 @@ import {
   DialogFooter,
 } from "../components/ui/dialog";
 import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "../components/ui/tabs";
+import {
   ArrowLeft,
   Phone,
   MapPin,
@@ -26,17 +33,26 @@ import {
   Trash2,
   Upload,
   Image as ImageIcon,
+  Pill,
+  Printer,
+  Eye,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PatientDialog } from "./Patients";
+import PrescriptionDialog from "../components/PrescriptionDialog";
+import PrescriptionView from "../components/PrescriptionView";
 
 export default function PatientDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
   const [visitOpen, setVisitOpen] = useState(false);
+  const [rxDialogOpen, setRxDialogOpen] = useState(false);
+  const [rxViewOpen, setRxViewOpen] = useState(false);
+  const [selectedRx, setSelectedRx] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -72,7 +88,23 @@ export default function PatientDetail() {
     );
   }
 
-  const { patient, visits } = data;
+  const { patient, visits, prescriptions = [] } = data;
+
+  const openRxView = (rx) => {
+    setSelectedRx(rx);
+    setRxViewOpen(true);
+  };
+
+  const deleteRx = async (id) => {
+    if (!confirm("Delete this prescription?")) return;
+    try {
+      await api.delete(`/prescriptions/${id}`);
+      toast.success("Prescription deleted");
+      load();
+    } catch (e) {
+      toast.error("Failed");
+    }
+  };
 
   return (
     <div className="p-6 lg:p-10 max-w-5xl mx-auto fade-in" data-testid="patient-detail-page">
@@ -116,63 +148,130 @@ export default function PatientDetail() {
         </CardContent>
       </Card>
 
-      {/* Visits */}
-      <div className="flex items-center justify-between mb-4">
-        <h2 className="text-xl font-semibold text-slate-900" style={{ fontFamily: "Manrope" }}>
-          Visit history
-        </h2>
-        <Button onClick={() => setVisitOpen(true)} className="bg-blue-600 hover:bg-blue-700" data-testid="add-visit-btn">
-          <Plus className="w-4 h-4 mr-2" /> New visit
-        </Button>
-      </div>
+      {/* Tabs */}
+      <Tabs defaultValue="visits" className="w-full">
+        <TabsList className="mb-4">
+          <TabsTrigger value="visits" data-testid="tab-visits">
+            <FileText className="w-4 h-4 mr-1.5" /> Visits ({visits.length})
+          </TabsTrigger>
+          <TabsTrigger value="prescriptions" data-testid="tab-prescriptions">
+            <Pill className="w-4 h-4 mr-1.5" /> Prescriptions ({prescriptions.length})
+          </TabsTrigger>
+        </TabsList>
 
-      {visits.length === 0 ? (
-        <Card className="border-dashed border-slate-300 bg-slate-50/40">
-          <CardContent className="p-10 text-center">
-            <FileText className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-            <p className="text-sm text-slate-500">No visits recorded yet.</p>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="space-y-3">
-          {visits.map((v) => (
-            <Card key={v.visit_id} className="border-slate-200" data-testid={`visit-${v.visit_id}`}>
-              <CardContent className="p-5">
-                <div className="flex items-start justify-between mb-3">
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">
-                      {new Date(v.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}
-                    </div>
-                    <div className="text-xs text-slate-500">By {v.doctor_name}</div>
-                  </div>
-                  <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
-                    {formatINR(v.fee)}
-                  </Badge>
-                </div>
-                <div className="grid sm:grid-cols-3 gap-4 text-sm">
-                  <div>
-                    <div className="text-xs uppercase text-slate-500 font-semibold mb-1">Symptoms</div>
-                    <div className="text-slate-700">{v.symptoms || "—"}</div>
-                  </div>
-                  <div>
-                    <div className="text-xs uppercase text-slate-500 font-semibold mb-1">Diagnosis</div>
-                    <div className="text-slate-700">{v.diagnosis || "—"}</div>
-                  </div>
-                  <div>
-                    <div className="text-xs uppercase text-slate-500 font-semibold mb-1">Prescription</div>
-                    <div className="text-slate-700 whitespace-pre-wrap">{v.prescription || "—"}</div>
-                  </div>
-                </div>
-                {v.prescription_image_path && (
-                  <div className="mt-3 pt-3 border-t border-slate-100">
-                    <PrescriptionImage fileId={v.prescription_image_path} />
-                  </div>
-                )}
+        <TabsContent value="visits">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-xl font-semibold text-slate-900" style={{ fontFamily: "Manrope" }}>
+              Visit history
+            </h2>
+            <Button onClick={() => setVisitOpen(true)} className="bg-blue-600 hover:bg-blue-700" data-testid="add-visit-btn">
+              <Plus className="w-4 h-4 mr-2" /> New visit
+            </Button>
+          </div>
+
+          {visits.length === 0 ? (
+            <Card className="border-dashed border-slate-300 bg-slate-50/40">
+              <CardContent className="p-10 text-center">
+                <FileText className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+                <p className="text-sm text-slate-500">No visits recorded yet.</p>
               </CardContent>
             </Card>
-          ))}
-        </div>
-      )}
+          ) : (
+            <div className="space-y-3">
+              {visits.map((v) => (
+                <Card key={v.visit_id} className="border-slate-200" data-testid={`visit-${v.visit_id}`}>
+                  <CardContent className="p-5">
+                    <div className="flex items-start justify-between mb-3">
+                      <div>
+                        <div className="text-sm font-semibold text-slate-900">
+                          {new Date(v.created_at).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}
+                        </div>
+                        <div className="text-xs text-slate-500">By {v.doctor_name}</div>
+                      </div>
+                      <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
+                        {formatINR(v.fee)}
+                      </Badge>
+                    </div>
+                    <div className="grid sm:grid-cols-3 gap-4 text-sm">
+                      <div>
+                        <div className="text-xs uppercase text-slate-500 font-semibold mb-1">Symptoms</div>
+                        <div className="text-slate-700">{v.symptoms || "—"}</div>
+                      </div>
+                      <div>
+                        <div className="text-xs uppercase text-slate-500 font-semibold mb-1">Diagnosis</div>
+                        <div className="text-slate-700">{v.diagnosis || "—"}</div>
+                      </div>
+                      <div>
+                        <div className="text-xs uppercase text-slate-500 font-semibold mb-1">Prescription</div>
+                        <div className="text-slate-700 whitespace-pre-wrap">{v.prescription || "—"}</div>
+                      </div>
+                    </div>
+                    {v.prescription_image_path && (
+                      <div className="mt-3 pt-3 border-t border-slate-100">
+                        <PrescriptionImage fileId={v.prescription_image_path} />
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="prescriptions">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-xl font-semibold text-slate-900" style={{ fontFamily: "Manrope" }}>
+              Prescriptions
+            </h2>
+            <Button onClick={() => setRxDialogOpen(true)} className="bg-blue-600 hover:bg-blue-700" data-testid="add-prescription-btn">
+              <Plus className="w-4 h-4 mr-2" /> New prescription
+            </Button>
+          </div>
+
+          {prescriptions.length === 0 ? (
+            <Card className="border-dashed border-slate-300 bg-slate-50/40">
+              <CardContent className="p-10 text-center">
+                <Pill className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+                <p className="text-sm text-slate-500">No prescriptions yet.</p>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-2">
+              {prescriptions.map((rx) => (
+                <Card
+                  key={rx.prescription_id}
+                  className="border-slate-200 cursor-pointer hover:border-blue-300 hover:shadow-sm transition-all"
+                  onClick={() => openRxView(rx)}
+                  data-testid={`prescription-${rx.prescription_id}`}
+                >
+                  <CardContent className="p-4 flex items-center justify-between gap-4 flex-wrap">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-3 mb-1">
+                        <div className="text-sm font-semibold text-slate-900">
+                          {rx.date || new Date(rx.created_at).toISOString().slice(0, 10)}
+                        </div>
+                        <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 text-xs">
+                          {rx.medicines?.length || 0} meds
+                        </Badge>
+                      </div>
+                      <div className="text-sm text-slate-700 font-medium truncate">{rx.diagnosis || "Prescription"}</div>
+                      <div className="text-xs text-slate-500 mt-0.5">By {rx.doctor_name}</div>
+                    </div>
+                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openRxView(rx)} data-testid={`view-rx-${rx.prescription_id}`} title="View & print">
+                        <Eye className="w-4 h-4" />
+                      </Button>
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => deleteRx(rx.prescription_id)} data-testid={`delete-rx-${rx.prescription_id}`} title="Delete">
+                        <Trash2 className="w-4 h-4 text-slate-400 hover:text-red-600" />
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
 
       <PatientDialog open={editOpen} onOpenChange={setEditOpen} initial={patient} onSaved={load} />
       <VisitDialog
@@ -180,6 +279,19 @@ export default function PatientDetail() {
         onOpenChange={setVisitOpen}
         patientId={patient.patient_id}
         onSaved={load}
+      />
+      <PrescriptionDialog
+        open={rxDialogOpen}
+        onOpenChange={setRxDialogOpen}
+        patientId={patient.patient_id}
+        doctorName={user?.name || ""}
+        onSaved={load}
+      />
+      <PrescriptionView
+        open={rxViewOpen}
+        onOpenChange={setRxViewOpen}
+        prescription={selectedRx}
+        patient={patient}
       />
     </div>
   );

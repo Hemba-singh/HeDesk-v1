@@ -141,14 +141,14 @@ export default function Login() {
           </form>
 
           <div className="flex items-center justify-between mt-4">
-            <button
+            {/*<button
               type="button"
               onClick={fillDemo}
               className="text-sm text-blue-600 hover:underline"
               data-testid="fill-demo-btn"
             >
               Use demo doctor
-            </button>
+            </button>*/}
             <Link
               to="/forgot-password"
               className="text-sm text-slate-600 hover:text-blue-600 hover:underline"

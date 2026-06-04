@@ -1,0 +1,39 @@
+{
+  "summary": "Phase 4 Prescriptions feature tested end-to-end. Backend: 13/13 new pytest cases pass for /api/prescriptions (CRUD + public token + 403 receptionist delete + patient-detail prescriptions[] + multi-tenant). Frontend: Prescriptions tab visible alongside Visits, dialog form validation, medicines table add/remove, frequency dropdown options, instructions datalist, save toast, list refresh, preview dialog with Rx symbol/signature/clinic header, Print button no-throw, WhatsApp share opens new window with prescription text, eye icon opens view, regression Visits tab + Edit patient still working. Regression on Phase 2/3 backend tests: 35/36 pass (only known MSG91 503 mocked test fails, pre-existing).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "PatientDetail.jsx tabs", "issue": "After saving a new prescription from the Prescriptions tab, the active tab visually switches back to Visits (the save itself succeeds and toast shows). User has to click Prescriptions again to see the new row. Minor UX bug — likely a re-mount/state reset on patient refresh.", "selector": "[role=tab]:has-text('Prescriptions')", "priority": "LOW"},
+      {"component": "Prescription card delete (trash icon)", "issue": "In Playwright run, clicking the card's trash icon did not visibly decrement the Prescriptions count badge in the same render. The dialog auto-accept may not have caught window.confirm(), OR the list state isn't refreshing after delete. Backend DELETE endpoint itself works (verified by pytest). Recommend manual confirmation or ensure list refetch in onDelete handler.", "selector": "button:has(svg.lucide-trash-2)", "priority": "MEDIUM"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase4_prescriptions.py",
+    "/app/test_reports/pytest/phase4_results.xml"
+  ],
+  "action_items": [
+    "After successful prescription save, ensure the Prescriptions tab remains the active tab (do not reset to Visits).",
+    "Verify the trash-icon delete handler on prescription cards actually triggers window.confirm() AND refetches/removes the deleted card from the list (or update local state optimistically).",
+    "Backend is solid — no action items."
+  ],
+  "critical_code_review_comments": [
+    "PrescriptionView.jsx: hard-coded inline styles are duplicated between the printable HTML in printNow() and the on-screen preview. Consider extracting a shared style constants object — large block of inline CSS hurts readability.",
+    "PrescriptionDialog.jsx: when isEdit mode keeps the original medicines array, blankRow() defaults frequency='1-0-1', duration='5 days', instructions='After food' — these auto-defaults could cause accidentally-saved unwanted values if user clears name only. Consider blanking duration/instructions defaults or making name required at row-level.",
+    "Backend PUT /api/prescriptions/{id}: when payload has medicines as list[PrescriptionMedicine], handler dumps via m.model_dump(); but exclude_unset mode returns dicts (since FastAPI already parsed). Code handles both via isinstance check — good. No issue.",
+    "Public endpoint /api/public/prescription/{token} does NOT throttle/rate-limit. share_token is 16 bytes urlsafe = 128-bit entropy, so brute-force-safe, but consider adding cache-control headers and basic rate-limit for production."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase4_prescriptions.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "~90%"},
+  "test_credentials": "doctor@demo.com/demo123 (clinic_demo, doctor), receptionist@demo.com/demo123 (receptionist 403 check)",
+  "seed_data_creation": "Tests create transient 'TEST UI Fever' / 'TEST Viral fever' prescriptions on first existing patient; backend tests clean up via DELETE.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All 13 prescription backend tests live in /app/backend/tests/test_phase4_prescriptions.py and pass. Frontend prescription UI flow works for create/view/print/whatsapp. Two minor frontend bugs noted: (1) post-save tab resets to Visits, (2) delete via trash icon may not refresh the list. Phase 2/3 regression: only known MSG91 503 mocked failure (pre-existing, not Phase 4)."
+}

@@ -263,6 +263,27 @@ class RazorpayVerifyRequest(BaseModel):
     razorpay_payment_id: str
     razorpay_signature: str
 
+class PrescriptionMedicine(BaseModel):
+    name: str
+    dosage: Optional[str] = ""
+    frequency: Optional[str] = ""
+    duration: Optional[str] = ""
+    instructions: Optional[str] = ""
+
+class PrescriptionCreate(BaseModel):
+    patient_id: str
+    appointment_id: Optional[str] = None
+    date: Optional[str] = None  # ISO date string; defaults to today
+    diagnosis: str = ""
+    medicines: List[PrescriptionMedicine] = []
+    notes: Optional[str] = ""
+
+class PrescriptionUpdate(BaseModel):
+    diagnosis: Optional[str] = None
+    medicines: Optional[List[PrescriptionMedicine]] = None
+    notes: Optional[str] = None
+    date: Optional[str] = None
+
 # ----------------------- RBAC Helpers -----------------------
 async def require_super_admin(user: dict = Depends(get_current_user)):
     if user.get("role") != "super_admin":
@@ -479,7 +500,10 @@ async def get_patient(patient_id: str, user: dict = Depends(get_current_user)):
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
     visits = await db.visits.find({"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return {"patient": p, "visits": visits}
+    prescriptions = await db.prescriptions.find(
+        {"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+    ).sort("created_at", -1).to_list(200)
+    return {"patient": p, "visits": visits, "prescriptions": prescriptions}
 
 @api_router.put("/patients/{patient_id}")
 async def update_patient(patient_id: str, payload: PatientUpdate, user: dict = Depends(get_current_user)):
@@ -537,8 +561,123 @@ async def create_visit(payload: VisitCreate, user: dict = Depends(get_current_us
     doc.pop("_id", None)
     return doc
 
-# ----------------------- Appointments -----------------------
-@api_router.post("/appointments")
+# ----------------------- Prescriptions -----------------------
+@api_router.post("/prescriptions")
+async def create_prescription(payload: PrescriptionCreate, user: dict = Depends(get_current_user)):
+    p = await db.patients.find_one(
+        {"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+    )
+    if not p:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    if payload.appointment_id:
+        apt = await db.appointments.find_one(
+            {"appointment_id": payload.appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+        )
+        if not apt:
+            raise HTTPException(status_code=404, detail="Appointment not found")
+
+    prescription_id = f"rx_{uuid.uuid4().hex[:12]}"
+    now = datetime.now(timezone.utc)
+    rx_date = payload.date or now.date().isoformat()
+
+    doc = {
+        "prescription_id": prescription_id,
+        "patient_id": payload.patient_id,
+        "patient_name": p["name"],
+        "appointment_id": payload.appointment_id,
+        "clinic_id": user["clinic_id"],
+        "doctor_id": user["user_id"],
+        "doctor_name": user["name"],
+        "date": rx_date,
+        "diagnosis": payload.diagnosis,
+        "medicines": [m.model_dump() for m in payload.medicines],
+        "notes": payload.notes or "",
+        "share_token": secrets.token_urlsafe(16),
+        "created_at": now.isoformat(),
+    }
+    await db.prescriptions.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.get("/prescriptions")
+async def list_prescriptions(
+    patient_id: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    query = clinic_filter(user)
+    if patient_id:
+        query["patient_id"] = patient_id
+    items = await (
+        db.prescriptions.find(query, {"_id": 0})
+        .sort("created_at", -1)
+        .limit(200)
+        .to_list(200)
+    )
+    return items
+
+@api_router.get("/prescriptions/{prescription_id}")
+async def get_prescription(prescription_id: str, user: dict = Depends(get_current_user)):
+    rx = await db.prescriptions.find_one(
+        {"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+    )
+    if not rx:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    return rx
+
+@api_router.put("/prescriptions/{prescription_id}")
+async def update_prescription(
+    prescription_id: str,
+    payload: PrescriptionUpdate,
+    user: dict = Depends(require_admin_or_doctor),
+):
+    updates = {}
+    raw = payload.model_dump(exclude_unset=True)
+    for k, v in raw.items():
+        if k == "medicines" and v is not None:
+            updates["medicines"] = [m if isinstance(m, dict) else m.model_dump() for m in v]
+        elif v is not None:
+            updates[k] = v
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    res = await db.prescriptions.update_one(
+        {"prescription_id": prescription_id, "clinic_id": user["clinic_id"]},
+        {"$set": updates},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    rx = await db.prescriptions.find_one({"prescription_id": prescription_id}, {"_id": 0})
+    return rx
+
+@api_router.delete("/prescriptions/{prescription_id}")
+async def delete_prescription(
+    prescription_id: str, user: dict = Depends(require_admin_or_doctor)
+):
+    res = await db.prescriptions.delete_one(
+        {"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}
+    )
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    return {"ok": True}
+
+@api_router.get("/public/prescription/{token}")
+async def public_prescription(token: str):
+    rx = await db.prescriptions.find_one({"share_token": token}, {"_id": 0})
+    if not rx:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    clinic = await db.clinics.find_one({"clinic_id": rx["clinic_id"]}, {"_id": 0}) or {}
+    return {
+        "prescription": rx,
+        "clinic": {
+            "name": clinic.get("name", "Clinic"),
+            "address": clinic.get("address", ""),
+            "phone": clinic.get("phone", ""),
+            "license_number": clinic.get("license_number", ""),
+            "logo_file_id": clinic.get("logo_file_id"),
+        },
+    }
+
+# ----------------------- Appointments -----------------------@api_router.post("/appointments")
 async def create_appointment(payload: AppointmentCreate, user: dict = Depends(get_current_user)):
     p = await db.patients.find_one({"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not p:
@@ -1710,6 +1849,8 @@ async def startup():
     await db.patients.create_index([("clinic_id", 1), ("created_at", -1)])
     await db.appointments.create_index([("clinic_id", 1), ("date_time", 1)])
     await db.invoices.create_index([("clinic_id", 1), ("created_at", -1)])
+    await db.prescriptions.create_index([("clinic_id", 1), ("patient_id", 1), ("created_at", -1)])
+    await db.prescriptions.create_index("share_token")
     await db.payment_transactions.create_index("session_id", unique=True)
     await seed_demo()
     init_storage()

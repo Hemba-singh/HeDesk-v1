@@ -91,7 +91,7 @@ export default function Landing() {
                 >
                   Start 14-day free trial <ArrowRight className="ml-2 w-4 h-4" />
                 </Button>
-                <Button
+                {/*<Button
                   size="lg"
                   variant="outline"
                   onClick={() => navigate("/login")}
@@ -99,7 +99,7 @@ export default function Landing() {
                   className="h-12 px-6 border-slate-300"
                 >
                   Try demo account
-                </Button>
+                </Button> */}
               </div>
               <div className="mt-6 flex items-center gap-6 text-sm text-slate-600">
                 <div className="flex items-center gap-2">
@@ -326,7 +326,7 @@ export default function Landing() {
               <div className="text-sm font-semibold text-slate-500 uppercase tracking-wider">Basic</div>
               <div className="mt-3 flex items-baseline gap-1">
                 <span className="text-5xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-                  ₹799
+                  ₹699
                 </span>
                 <span className="text-slate-500">/month</span>
               </div>
@@ -366,7 +366,7 @@ export default function Landing() {
               <div className="text-sm font-semibold uppercase tracking-wider text-blue-100">Pro</div>
               <div className="mt-3 flex items-baseline gap-1">
                 <span className="text-5xl font-bold" style={{ fontFamily: "Manrope" }}>
-                  ₹1,499
+                  ₹899
                 </span>
                 <span className="text-blue-100">/month</span>
               </div>
@@ -487,7 +487,7 @@ export default function Landing() {
             >
               Start free trial <ArrowRight className="ml-2 w-4 h-4" />
             </Button>
-            <Button
+            {/*<Button
               size="lg"
               variant="outline"
               onClick={() => navigate("/login")}
@@ -495,7 +495,7 @@ export default function Landing() {
               className="h-12 px-7 border-white/40 text-white hover:bg-white/10 hover:text-white bg-transparent"
             >
               Try demo account
-            </Button>
+            </Button>*/}
           </div>
           <div className="mt-6 text-sm text-blue-100/90">
             14-day trial · No credit card · Cancel anytime
