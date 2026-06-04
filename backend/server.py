@@ -871,6 +871,46 @@ async def get_public_file(file_id: str):
     return FastResponse(content=data, media_type=rec.get("content_type", ct))
 
 # ----------------------- Demo Seed -----------------------
+async def _seed_today_demo_appointments(clinic_id: str, doctor_id: str, doctor_name: str):
+    """Idempotently refresh 3 demo appointments for today so the dashboard always shows a live schedule."""
+    today = datetime.now(timezone.utc).date()
+    start_iso = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).isoformat()
+    end_iso = datetime.combine(today, datetime.max.time(), tzinfo=timezone.utc).isoformat()
+    # Wipe any previous demo-today appts for this doctor to avoid duplication
+    await db.appointments.delete_many({
+        "clinic_id": clinic_id,
+        "doctor_id": doctor_id,
+        "date_time": {"$gte": start_iso, "$lte": end_iso},
+    })
+    patients = await db.patients.find(
+        {"clinic_id": clinic_id}, {"_id": 0, "patient_id": 1, "name": 1, "phone": 1}
+    ).limit(3).to_list(3)
+    if len(patients) < 3:
+        return
+    times = [
+        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=9, minute=30),
+        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=11, minute=0),
+        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=15, minute=30),
+    ]
+    reasons = ["General checkup", "Follow-up consultation", "Fever and cold"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for i, t in enumerate(times):
+        p = patients[i]
+        await db.appointments.insert_one({
+            "appointment_id": f"apt_{uuid.uuid4().hex[:12]}",
+            "clinic_id": clinic_id,
+            "patient_id": p["patient_id"],
+            "patient_name": p["name"],
+            "patient_phone": p.get("phone", ""),
+            "doctor_id": doctor_id,
+            "doctor_name": doctor_name,
+            "date_time": t.isoformat(),
+            "duration_minutes": 30,
+            "reason": reasons[i],
+            "status": "scheduled",
+            "created_at": now_iso,
+        })
+
 async def seed_demo():
     now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -920,6 +960,8 @@ async def seed_demo():
                 {"email": "receptionist@demo.com"},
                 {"$set": {"password_hash": hash_password("demo123")}},
             )
+        # Refresh today's demo appointments so the "Today's schedule" is always populated
+        await _seed_today_demo_appointments("clinic_demo", "user_demo_doctor", "Dr. Anjali Mehta")
         return
 
     clinic_id = "clinic_demo"
