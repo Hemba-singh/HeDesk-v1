@@ -677,7 +677,8 @@ async def public_prescription(token: str):
         },
     }
 
-# ----------------------- Appointments -----------------------@api_router.post("/appointments")
+# ----------------------- Appointments -----------------------
+@api_router.post("/appointments")
 async def create_appointment(payload: AppointmentCreate, user: dict = Depends(get_current_user)):
     p = await db.patients.find_one({"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not p:
@@ -1590,7 +1591,8 @@ async def remove_team_member(member_user_id: str, user: dict = Depends(require_a
     await db.users.delete_one({"user_id": member_user_id, "clinic_id": user["clinic_id"]})
     return {"ok": True}
 
-# ----------------------- Clinic Settings -----------------------@api_router.get("/clinic/settings")
+# ----------------------- Clinic Settings -----------------------
+@api_router.get("/clinic/settings")
 async def get_clinic_settings(user: dict = Depends(get_current_user)):
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
