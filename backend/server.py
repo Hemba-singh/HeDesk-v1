@@ -58,8 +58,8 @@ if RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET:
 
 # Subscription plans (server-side defined; never trust frontend amounts)
 PLANS = {
-    "basic": {"name": "Basic", "amount": 799.0, "currency": "inr"},
-    "pro": {"name": "Pro", "amount": 1499.0, "currency": "inr"},
+    "basic": {"name": "Basic", "amount": 699.0, "currency": "inr"},
+    "pro": {"name": "Pro", "amount": 899.0, "currency": "inr"},
 }
 STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 
@@ -1529,8 +1529,68 @@ async def admin_update_plan(clinic_id: str, plan: str = Query(...), user: dict =
     await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": update})
     return {"ok": True}
 
-# ----------------------- Clinic Settings -----------------------
-@api_router.get("/clinic/settings")
+# ----------------------- Team Management (Admin/Doctor) -----------------------
+@api_router.get("/team/members")
+async def list_team_members(user: dict = Depends(require_admin_or_doctor)):
+    members = await db.users.find(
+        {"clinic_id": user["clinic_id"]},
+        {"_id": 0, "password_hash": 0},
+    ).sort("created_at", 1).to_list(500)
+    return members
+
+@api_router.post("/team/members")
+async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(require_admin_or_doctor)):
+    email = payload.email.lower().strip()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        raise HTTPException(status_code=400, detail="A user with this email already exists")
+    if len(payload.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    new_user_id = f"user_{uuid.uuid4().hex[:12]}"
+    await db.users.insert_one({
+        "user_id": new_user_id,
+        "email": email,
+        "password_hash": hash_password(payload.password),
+        "name": payload.name,
+        "role": payload.role,
+        "clinic_id": user["clinic_id"],
+        "provider": "email",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    member = await db.users.find_one({"user_id": new_user_id}, {"_id": 0, "password_hash": 0})
+    return member
+
+class TeamMemberUpdate(BaseModel):
+    name: Optional[str] = None
+    role: Optional[Literal["admin", "doctor", "receptionist"]] = None
+
+@api_router.put("/team/members/{member_user_id}")
+async def update_team_member(member_user_id: str, payload: TeamMemberUpdate, user: dict = Depends(require_admin_or_doctor)):
+    target = await db.users.find_one({"user_id": member_user_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="Team member not found")
+    if target.get("role") == "super_admin":
+        raise HTTPException(status_code=403, detail="Cannot modify super admin")
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    await db.users.update_one({"user_id": member_user_id}, {"$set": updates})
+    member = await db.users.find_one({"user_id": member_user_id}, {"_id": 0, "password_hash": 0})
+    return member
+
+@api_router.delete("/team/members/{member_user_id}")
+async def remove_team_member(member_user_id: str, user: dict = Depends(require_admin_or_doctor)):
+    if member_user_id == user["user_id"]:
+        raise HTTPException(status_code=400, detail="You cannot remove yourself")
+    target = await db.users.find_one({"user_id": member_user_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not target:
+        raise HTTPException(status_code=404, detail="Team member not found")
+    if target.get("role") == "super_admin":
+        raise HTTPException(status_code=403, detail="Cannot remove super admin")
+    await db.users.delete_one({"user_id": member_user_id, "clinic_id": user["clinic_id"]})
+    return {"ok": True}
+
+# ----------------------- Clinic Settings -----------------------@api_router.get("/clinic/settings")
 async def get_clinic_settings(user: dict = Depends(get_current_user)):
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")

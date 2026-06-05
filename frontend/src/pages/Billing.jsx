@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, formatINR } from "../lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Button } from "../components/ui/button";
@@ -11,7 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check } from "lucide-react";
+import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt } from "lucide-react";
 import { toast } from "sonner";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
@@ -174,8 +175,21 @@ export default function Billing() {
         </CardHeader>
         <CardContent className="p-0">
           {invoices.length === 0 ? (
-            <div className="text-center py-16 text-slate-500 text-sm">
-              No invoices yet. Record a visit to auto-generate one.
+            <div className="p-16 text-center" data-testid="invoices-empty-state">
+              <div className="w-16 h-16 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-4">
+                <Receipt className="w-7 h-7 text-blue-600" />
+              </div>
+              <h3 className="text-lg font-semibold text-slate-900 mb-1" style={{ fontFamily: "Manrope" }}>
+                No invoices yet
+              </h3>
+              <p className="text-sm text-slate-500 mb-5 max-w-sm mx-auto">
+                Invoices are auto-generated when you record a patient visit.
+              </p>
+              <Link to="/patients">
+                <Button variant="outline">
+                  Go to patients
+                </Button>
+              </Link>
             </div>
           ) : (
             <Table>

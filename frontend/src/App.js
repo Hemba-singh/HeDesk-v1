@@ -19,6 +19,7 @@ import AdminDashboard from "./pages/AdminDashboard";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 import Settings from "./pages/Settings";
+import Team from "./pages/Team";
 import PublicInvoice from "./pages/PublicInvoice";
 
 // Block receptionist access to billing
@@ -129,6 +130,16 @@ function AppRouter() {
           <ProtectedRoute>
             <RoleGuard allow={["admin", "doctor"]}>
               <AppLayout><BillingUpgrade /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/team"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor"]}>
+              <AppLayout><Team /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
         }

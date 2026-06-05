@@ -437,7 +437,7 @@ export default function Landing() {
               },
               {
                 q: "Is the free trial really free? Do I need a card?",
-                a: "100% free for 14 days, no credit card required. After that, pick Basic at ₹799/month or Pro at ₹1,499/month — or cancel and your account stays read-only so you don't lose history.",
+                a: "100% free for 14 days, no credit card required. After that, pick Basic at ₹699/month or Pro at ₹899/month — or cancel and your account stays read-only so you don't lose history.",
               },
               {
                 q: "What if I have multiple clinics?",

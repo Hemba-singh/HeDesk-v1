@@ -93,8 +93,21 @@ const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown
               <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
             </div>
           ) : patients.length === 0 ? (
-            <div className="text-center py-16 text-slate-500">
-              <p className="text-sm">No patients found.</p>
+            <div className="p-16 text-center" data-testid="patients-empty-state">
+              <div className="w-16 h-16 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-4">
+                <Users className="w-7 h-7 text-blue-600" />
+              </div>
+              <h3 className="text-lg font-semibold text-slate-900 mb-1" style={{ fontFamily: "Manrope" }}>
+                {q ? "No matching patients" : "No patients yet"}
+              </h3>
+              <p className="text-sm text-slate-500 mb-5 max-w-sm mx-auto">
+                {q ? "Try a different name or phone number." : "Add your first patient to get started."}
+              </p>
+              {!q && (
+                <Button onClick={() => setOpen(true)} className="bg-blue-600 hover:bg-blue-700">
+                  <Plus className="w-4 h-4 mr-2" /> Add first patient
+                </Button>
+              )}
             </div>
           ) : (
             <Table>
