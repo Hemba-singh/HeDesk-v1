@@ -1,0 +1,47 @@
+{
+  "summary": "Phase A — Doctor Appointment Management (schedules / slots / walk-in / reschedule / per-doctor reports) verified end-to-end. Backend: 24/24 pytest cases pass (/api/doctors clinic-isolated, /api/schedules/{doctor_id} default+upsert+HH:MM+slot-duration validation+RBAC 403 for receptionist+cross-clinic 404, /api/slots Mon/Sun/leave/cross-clinic-404/bad-date-400, /api/appointments/walk-in queue increments per doctor per day, /api/appointments default type=scheduled + doctor_id filter, /api/appointments/{id}/reschedule 200 sets rescheduled_from + 409 collision, /api/reports/doctors admin/doctor 200 with all 6 counter fields + 403 for receptionist + clinic isolation). Frontend (https://clinic-dashboard-83.preview.emergentagent.com): Doctor sees nav-schedules + nav-reports; /schedules page loads with schedule-doctor-select, slot-duration-select, day-row-mon, add-block-mon, leave-date-input, add-leave-btn, save-schedule-btn — save persists and shows 'Schedule saved' toast. /reports renders KPI cards (TOTAL/COMPLETED/CANCELLED/NO-SHOW/WALK-INS) and per-doctor table. /appointments → New appointment dialog shows doctor+date+patient+slot-grid (slot-* testids, booked slot line-through) and Walk-in dialog shows patient+doctor+reason. Reschedule buttons present on scheduled cards. Receptionist sidebar correctly hides Schedules/Reports and direct GET /schedules and /reports both redirect to /dashboard.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/schedules/{doctor_id}", "issue": "Doctor of one clinic editing a doctor in another clinic returns 404 (not 403). Acceptable — clinic isolation hides resource entirely. Spec said 403 'if doctor edits someone else's schedule within same clinic'; cross-clinic 404 is correct."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "WalkInDialog", "issue": "data-testid attributes for walkin-reason, walkin-submit, and walkin-dialog are missing on the rendered DOM (only walkin-patient-select and walkin-doctor-select were found). The dialog functionally works — Patient/Doctor selects, Reason (optional) textarea and 'Add to queue' button all render — but tests cannot target them by testid as listed in the spec.", "selector": "[data-testid=walkin-reason], [data-testid=walkin-submit], [data-testid=walkin-dialog]", "priority": "LOW"},
+      {"component": "Appointments list", "issue": "No walkin-badge-* elements present in current seeded data (seed has only scheduled appts). Cannot validate visual purple 'walk-in #N' badge without first creating a walk-in via UI. Backend verified queue_number increments correctly.", "selector": "[data-testid^=walkin-badge-]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/appointments (date control + Day/Week toggle)", "issues": ["Uses native HTML5 date input <input type='date'> for start/end on /reports and date on Book dialog instead of shadcn calendar component — inconsistent with rest of app design system"]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phaseA_schedules.py",
+    "/app/test_reports/pytest/phaseA_results.xml"
+  ],
+  "action_items": [
+    "Add missing data-testids to WalkInDialog: walkin-dialog (on DialogContent), walkin-reason (on textarea), walkin-submit (on 'Add to queue' button). Spec listed these but they are not on DOM.",
+    "(Optional UX) Replace native <input type='date'> in BookAppointmentDialog, RescheduleDialog and Reports page with shadcn Calendar/Popover for design consistency.",
+    "(Optional) Consider returning 403 (not 404) when a doctor tries to PUT another doctor's schedule in the SAME clinic — wording in spec implies 403. Current code only enforces 403 for same-clinic case; cross-clinic returns 404. Verify behavior on intra-clinic doctor-vs-doctor edit (we could not test because clinic_demo only has one doctor user)."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 1900+ lines — Phase A added ~250 more. Strongly recommend splitting into routers/{doctors,schedules,slots,appointments,reports}.py before Phase B.",
+    "/api/slots queries appointments with status:'scheduled' only — walk-in appointments (type='walk_in', status='scheduled') WILL be counted as 'booked' on the slot grid. Since walk-ins always use the creation timestamp as date_time (now_iso, full ISO including seconds), they will almost never match a slot's HH:MM exactly, so they silently won't show as booked. Edge case: a walk-in created at exactly HH:MM:00 could collide. Consider explicitly filtering type='scheduled' in /api/slots booked-lookup.",
+    "/api/appointments/{id}/reschedule does NOT prevent rescheduling a walk-in appointment. Spec says reschedule only applies to scheduled type — backend currently allows rescheduling a walk_in into a slot. Add a guard: if apt.type == 'walk_in' raise 400.",
+    "/api/appointments POST collision check ignores type — two scheduled at the same datetime get 409, but a scheduled + walk-in at the same datetime is allowed (acceptable, but document).",
+    "/api/reports/doctors does not include doctors with zero appointments — a doctor in the clinic with no appts is omitted from the report. Consider $lookup with users so admins can see 'Dr. X — 0 / 0 / 0'.",
+    "DoctorScheduleUpdate accepts arbitrary keys in weekly_hours map (extra fields silently dropped by pydantic dict) — at least keys are validated, but consider Pydantic model for type-safety.",
+    "Walk-in queue_number uses count_documents — race-condition possible under concurrent creations (two walk-ins could get the same number). Use $inc on a clinic_id+doctor+date counter doc, or unique index."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phaseA_schedules.py"
+  ],
+  "success_rate": {"backend": "100% (24/24)", "frontend": "~90% on tested flows — all critical UI present except 3 missing walk-in testids"},
+  "test_credentials": "doctor@demo.com/demo123, receptionist@demo.com/demo123, superadmin@hedesk.com/admin123 — all valid in seeded DB.",
+  "seed_data_creation": "Phase A pytest run created+deleted a few TEST_ walk-ins/scheduled appts (cleaned up in same test) and one transient signup clinic 'OtherClinic_*' / phaseA_*@example.com used for multi-tenant isolation (harmless test data; leave for next agent).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Phase A backend lives in /app/backend/server.py lines ~774-1086. Backend tests at /app/backend/tests/test_phaseA_schedules.py (run with REACT_APP_BACKEND_URL env). Frontend pages: /app/frontend/src/pages/Schedules.jsx and Reports.jsx, Appointments.jsx (with SlotGrid + 3 dialogs). The walk-in dialog needs walkin-dialog/walkin-reason/walkin-submit testids added. Phase B (queue/dashboard) and Phase C (reminders cron) still pending.",
+  "rca_of_the_issue": "N/A — no failing bugs blocking ship. Two LOW-priority frontend gaps (missing walk-in testids, native date pickers) and several code-review suggestions logged for main agent."
+}

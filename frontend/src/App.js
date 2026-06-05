@@ -20,6 +20,8 @@ import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 import Settings from "./pages/Settings";
 import Team from "./pages/Team";
+import Schedules from "./pages/Schedules";
+import Reports from "./pages/Reports";
 import PublicInvoice from "./pages/PublicInvoice";
 
 // Block receptionist access to billing
@@ -140,6 +142,26 @@ function AppRouter() {
           <ProtectedRoute>
             <RoleGuard allow={["admin", "doctor"]}>
               <AppLayout><Team /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/schedules"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor"]}>
+              <AppLayout><Schedules /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/reports"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor"]}>
+              <AppLayout><Reports /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
         }

@@ -219,6 +219,26 @@ class AppointmentCreate(BaseModel):
     date_time: str  # ISO format
     duration_minutes: int = 30
     reason: str = ""
+    type: Literal["scheduled", "walk_in"] = "scheduled"
+
+class WalkInCreate(BaseModel):
+    patient_id: str
+    doctor_id: Optional[str] = None
+    reason: str = ""
+
+class RescheduleRequest(BaseModel):
+    date_time: str
+    doctor_id: Optional[str] = None
+    duration_minutes: Optional[int] = None
+
+class WeeklyHourBlock(BaseModel):
+    start: str  # "HH:MM"
+    end: str    # "HH:MM"
+
+class DoctorScheduleUpdate(BaseModel):
+    slot_duration_minutes: Optional[int] = None
+    weekly_hours: Optional[dict] = None  # {mon: [{start,end},...], ...}
+    leaves: Optional[List[str]] = None    # ["YYYY-MM-DD", ...]
 
 class AppointmentStatusUpdate(BaseModel):
     status: Literal["scheduled", "completed", "cancelled", "no_show"]
@@ -709,6 +729,7 @@ async def create_appointment(payload: AppointmentCreate, user: dict = Depends(ge
         "duration_minutes": payload.duration_minutes,
         "reason": payload.reason,
         "status": "scheduled",
+        "type": payload.type,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.appointments.insert_one(doc)
@@ -719,11 +740,14 @@ async def create_appointment(payload: AppointmentCreate, user: dict = Depends(ge
 async def list_appointments(
     start: Optional[str] = None,
     end: Optional[str] = None,
+    doctor_id: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
     query = clinic_filter(user)
     if start and end:
         query["date_time"] = {"$gte": start, "$lte": end}
+    if doctor_id:
+        query["doctor_id"] = doctor_id
     appointments = await db.appointments.find(query, {"_id": 0}).sort("date_time", 1).to_list(1000)
     return appointments
 
@@ -746,6 +770,321 @@ async def update_appointment_status(
 async def delete_appointment(appointment_id: str, user: dict = Depends(get_current_user)):
     await db.appointments.delete_one({"appointment_id": appointment_id, "clinic_id": user["clinic_id"]})
     return {"ok": True}
+
+# ----------------------- Doctors / Schedules / Slots -----------------------
+DEFAULT_WEEKLY_HOURS = {
+    "mon": [{"start": "09:00", "end": "13:00"}, {"start": "14:00", "end": "18:00"}],
+    "tue": [{"start": "09:00", "end": "13:00"}, {"start": "14:00", "end": "18:00"}],
+    "wed": [{"start": "09:00", "end": "13:00"}, {"start": "14:00", "end": "18:00"}],
+    "thu": [{"start": "09:00", "end": "13:00"}, {"start": "14:00", "end": "18:00"}],
+    "fri": [{"start": "09:00", "end": "13:00"}, {"start": "14:00", "end": "18:00"}],
+    "sat": [{"start": "09:00", "end": "13:00"}],
+    "sun": [],
+}
+WEEKDAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+def _default_schedule(clinic_id: str, doctor_id: str) -> dict:
+    return {
+        "clinic_id": clinic_id,
+        "doctor_id": doctor_id,
+        "slot_duration_minutes": 30,
+        "weekly_hours": DEFAULT_WEEKLY_HOURS,
+        "leaves": [],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+@api_router.get("/doctors")
+async def list_doctors(user: dict = Depends(get_current_user)):
+    """List all admin/doctor users in the current clinic (for doctor picker)."""
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    docs = await db.users.find(
+        {"clinic_id": user["clinic_id"], "role": {"$in": ["admin", "doctor"]}},
+        {"_id": 0, "password_hash": 0},
+    ).sort("name", 1).to_list(200)
+    return docs
+
+@api_router.get("/schedules")
+async def list_schedules(user: dict = Depends(get_current_user)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    schedules = await db.doctor_schedules.find(
+        {"clinic_id": user["clinic_id"]}, {"_id": 0}
+    ).to_list(200)
+    return schedules
+
+@api_router.get("/schedules/{doctor_id}")
+async def get_schedule(doctor_id: str, user: dict = Depends(get_current_user)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    # validate doctor belongs to clinic
+    doc_user = await db.users.find_one(
+        {"user_id": doctor_id, "clinic_id": user["clinic_id"]}, {"_id": 0, "password_hash": 0}
+    )
+    if not doc_user:
+        raise HTTPException(status_code=404, detail="Doctor not found")
+    sched = await db.doctor_schedules.find_one(
+        {"clinic_id": user["clinic_id"], "doctor_id": doctor_id}, {"_id": 0}
+    )
+    if not sched:
+        sched = _default_schedule(user["clinic_id"], doctor_id)
+    return sched
+
+@api_router.put("/schedules/{doctor_id}")
+async def upsert_schedule(
+    doctor_id: str,
+    payload: DoctorScheduleUpdate,
+    user: dict = Depends(require_admin_or_doctor),
+):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    doc_user = await db.users.find_one(
+        {"user_id": doctor_id, "clinic_id": user["clinic_id"]}, {"_id": 0, "password_hash": 0}
+    )
+    if not doc_user:
+        raise HTTPException(status_code=404, detail="Doctor not found")
+    # doctors can only edit their own schedule; admin can edit anyone
+    if user["role"] == "doctor" and user["user_id"] != doctor_id:
+        raise HTTPException(status_code=403, detail="Doctors can only edit their own schedule")
+
+    # validate weekly_hours format
+    if payload.weekly_hours is not None:
+        for k, blocks in payload.weekly_hours.items():
+            if k not in WEEKDAY_KEYS:
+                raise HTTPException(status_code=400, detail=f"Invalid weekday key: {k}")
+            if not isinstance(blocks, list):
+                raise HTTPException(status_code=400, detail=f"weekly_hours[{k}] must be a list")
+            for b in blocks:
+                if not isinstance(b, dict) or "start" not in b or "end" not in b:
+                    raise HTTPException(status_code=400, detail=f"weekly_hours[{k}] block must have start/end")
+                # basic HH:MM check
+                for fld in ("start", "end"):
+                    try:
+                        h, m = b[fld].split(":")
+                        if not (0 <= int(h) <= 23 and 0 <= int(m) <= 59):
+                            raise ValueError()
+                    except Exception:
+                        raise HTTPException(status_code=400, detail=f"Invalid time '{b[fld]}' in {k}")
+
+    if payload.slot_duration_minutes is not None and payload.slot_duration_minutes not in (5, 10, 15, 20, 30, 45, 60):
+        raise HTTPException(status_code=400, detail="slot_duration_minutes must be one of 5/10/15/20/30/45/60")
+
+    updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.doctor_schedules.update_one(
+        {"clinic_id": user["clinic_id"], "doctor_id": doctor_id},
+        {"$set": updates, "$setOnInsert": {"clinic_id": user["clinic_id"], "doctor_id": doctor_id}},
+        upsert=True,
+    )
+    sched = await db.doctor_schedules.find_one(
+        {"clinic_id": user["clinic_id"], "doctor_id": doctor_id}, {"_id": 0}
+    )
+    return sched
+
+def _hhmm_to_minutes(s: str) -> int:
+    h, m = s.split(":")
+    return int(h) * 60 + int(m)
+
+def _minutes_to_hhmm(mins: int) -> str:
+    return f"{mins // 60:02d}:{mins % 60:02d}"
+
+@api_router.get("/slots")
+async def get_slots(
+    doctor_id: str = Query(...),
+    date: str = Query(..., description="YYYY-MM-DD"),
+    user: dict = Depends(get_current_user),
+):
+    """Return generated slots for a given doctor on a given date."""
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    doc_user = await db.users.find_one(
+        {"user_id": doctor_id, "clinic_id": user["clinic_id"]}, {"_id": 0, "password_hash": 0}
+    )
+    if not doc_user:
+        raise HTTPException(status_code=404, detail="Doctor not found")
+    try:
+        target = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
+
+    sched = await db.doctor_schedules.find_one(
+        {"clinic_id": user["clinic_id"], "doctor_id": doctor_id}, {"_id": 0}
+    ) or _default_schedule(user["clinic_id"], doctor_id)
+
+    # leave day?
+    if date in (sched.get("leaves") or []):
+        return {"date": date, "doctor_id": doctor_id, "on_leave": True, "slots": []}
+
+    weekday = WEEKDAY_KEYS[target.weekday()]
+    blocks = (sched.get("weekly_hours") or {}).get(weekday, [])
+    slot_dur = sched.get("slot_duration_minutes", 30)
+
+    # Build candidate slot start times (HH:MM)
+    candidates = []
+    for b in blocks:
+        start_m = _hhmm_to_minutes(b["start"])
+        end_m = _hhmm_to_minutes(b["end"])
+        cur = start_m
+        while cur + slot_dur <= end_m:
+            candidates.append(_minutes_to_hhmm(cur))
+            cur += slot_dur
+
+    # Fetch existing scheduled appointments for that doctor + date
+    day_start = f"{date}T00:00:00"
+    day_end = f"{date}T23:59:59"
+    appts = await db.appointments.find({
+        "clinic_id": user["clinic_id"],
+        "doctor_id": doctor_id,
+        "date_time": {"$gte": day_start, "$lte": day_end},
+        "status": "scheduled",
+    }, {"_id": 0}).to_list(500)
+
+    # Map HH:MM → appointment for quick lookup
+    booked = {}
+    for a in appts:
+        try:
+            t = a["date_time"][11:16]
+            booked[t] = a
+        except Exception:
+            continue
+
+    slots = []
+    for c in candidates:
+        a = booked.get(c)
+        slots.append({
+            "time": c,
+            "available": a is None,
+            "appointment_id": a["appointment_id"] if a else None,
+            "patient_name": a["patient_name"] if a else None,
+        })
+
+    return {"date": date, "doctor_id": doctor_id, "slot_duration_minutes": slot_dur, "on_leave": False, "slots": slots}
+
+@api_router.post("/appointments/walk-in")
+async def create_walk_in(payload: WalkInCreate, user: dict = Depends(get_current_user)):
+    p = await db.patients.find_one(
+        {"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+    )
+    if not p:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    doctor_id = payload.doctor_id or user["user_id"]
+    doctor = await db.users.find_one(
+        {"user_id": doctor_id, "clinic_id": user["clinic_id"]}, {"_id": 0, "password_hash": 0}
+    )
+    if not doctor:
+        raise HTTPException(status_code=404, detail="Doctor not found")
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    # Count today's walk-ins for this doctor to assign queue number
+    existing_count = await db.appointments.count_documents({
+        "clinic_id": user["clinic_id"],
+        "doctor_id": doctor_id,
+        "type": "walk_in",
+        "date_time": {"$gte": f"{today}T00:00:00", "$lte": f"{today}T23:59:59"},
+    })
+    queue_number = existing_count + 1
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    appointment_id = f"apt_{uuid.uuid4().hex[:12]}"
+    doc = {
+        "appointment_id": appointment_id,
+        "clinic_id": user["clinic_id"],
+        "patient_id": payload.patient_id,
+        "patient_name": p["name"],
+        "patient_phone": p.get("phone", ""),
+        "doctor_id": doctor_id,
+        "doctor_name": doctor.get("name") or user["name"],
+        "date_time": now_iso,
+        "duration_minutes": 15,
+        "reason": payload.reason,
+        "status": "scheduled",
+        "type": "walk_in",
+        "queue_number": queue_number,
+        "created_at": now_iso,
+    }
+    await db.appointments.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api_router.put("/appointments/{appointment_id}/reschedule")
+async def reschedule_appointment(
+    appointment_id: str,
+    payload: RescheduleRequest,
+    user: dict = Depends(get_current_user),
+):
+    apt = await db.appointments.find_one(
+        {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+    )
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+
+    new_doctor_id = payload.doctor_id or apt["doctor_id"]
+    # collision check (skip self)
+    collision = await db.appointments.find_one({
+        "clinic_id": user["clinic_id"],
+        "doctor_id": new_doctor_id,
+        "date_time": payload.date_time,
+        "status": "scheduled",
+        "appointment_id": {"$ne": appointment_id},
+    })
+    if collision:
+        raise HTTPException(status_code=409, detail="This time slot is already booked")
+
+    update = {
+        "date_time": payload.date_time,
+        "doctor_id": new_doctor_id,
+        "rescheduled_from": apt.get("rescheduled_from") or apt["date_time"],
+        "rescheduled_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if payload.duration_minutes:
+        update["duration_minutes"] = payload.duration_minutes
+    if payload.doctor_id and payload.doctor_id != apt["doctor_id"]:
+        new_doc = await db.users.find_one({"user_id": new_doctor_id}, {"_id": 0, "password_hash": 0})
+        if new_doc:
+            update["doctor_name"] = new_doc["name"]
+    await db.appointments.update_one(
+        {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]},
+        {"$set": update},
+    )
+    updated = await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
+    return updated
+
+# ----------------------- Doctor Reports -----------------------
+@api_router.get("/reports/doctors")
+async def doctor_reports(
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+    user: dict = Depends(require_admin_or_doctor),
+):
+    """Per-doctor counts: total, completed, cancelled, no_show, walk_ins."""
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    match = {"clinic_id": user["clinic_id"]}
+    if start and end:
+        match["date_time"] = {"$gte": start, "$lte": end}
+
+    pipeline = [
+        {"$match": match},
+        {"$group": {
+            "_id": "$doctor_id",
+            "doctor_name": {"$first": "$doctor_name"},
+            "total": {"$sum": 1},
+            "completed": {"$sum": {"$cond": [{"$eq": ["$status", "completed"]}, 1, 0]}},
+            "cancelled": {"$sum": {"$cond": [{"$eq": ["$status", "cancelled"]}, 1, 0]}},
+            "no_show": {"$sum": {"$cond": [{"$eq": ["$status", "no_show"]}, 1, 0]}},
+            "scheduled": {"$sum": {"$cond": [{"$eq": ["$status", "scheduled"]}, 1, 0]}},
+            "walk_ins": {"$sum": {"$cond": [{"$eq": ["$type", "walk_in"]}, 1, 0]}},
+        }},
+        {"$project": {
+            "_id": 0,
+            "doctor_id": "$_id",
+            "doctor_name": 1, "total": 1, "completed": 1, "cancelled": 1,
+            "no_show": 1, "scheduled": 1, "walk_ins": 1,
+        }},
+        {"$sort": {"total": -1}},
+    ]
+    return await db.appointments.aggregate(pipeline).to_list(200)
+
 
 def _format_msg91_mobile(phone: str) -> str:
     """Convert '+91 98765 43210' / '+919876543210' / '9876543210' → '919876543210' (12 digits, no plus)."""

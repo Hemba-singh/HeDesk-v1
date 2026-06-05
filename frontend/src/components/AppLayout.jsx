@@ -13,6 +13,8 @@ import {
   CreditCard,
   Settings as SettingsIcon,
   UsersRound,
+  Clock,
+  BarChart3,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -20,6 +22,8 @@ const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
   { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist"] },
   { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor"] },
+  { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor"] },
   { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor"] },
   { to: "/team", label: "Team", icon: UsersRound, testid: "nav-team", roles: ["admin", "doctor"] },
   { to: "/billing/upgrade", label: "Subscription", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor"] },
