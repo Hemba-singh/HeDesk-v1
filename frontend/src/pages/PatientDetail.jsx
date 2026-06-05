@@ -53,6 +53,7 @@ export default function PatientDetail() {
   const [rxDialogOpen, setRxDialogOpen] = useState(false);
   const [rxViewOpen, setRxViewOpen] = useState(false);
   const [selectedRx, setSelectedRx] = useState(null);
+  const [activeTab, setActiveTab] = useState("visits");
 
   const load = async () => {
     setLoading(true);
@@ -97,12 +98,14 @@ export default function PatientDetail() {
 
   const deleteRx = async (id) => {
     if (!confirm("Delete this prescription?")) return;
+    // Optimistic update — remove immediately from local state so card disappears
+    setData((prev) => prev ? { ...prev, prescriptions: prev.prescriptions.filter((r) => r.prescription_id !== id) } : prev);
     try {
       await api.delete(`/prescriptions/${id}`);
       toast.success("Prescription deleted");
-      load();
     } catch (e) {
       toast.error("Failed");
+      load(); // refetch on error to restore
     }
   };
 
@@ -149,7 +152,7 @@ export default function PatientDetail() {
       </Card>
 
       {/* Tabs */}
-      <Tabs defaultValue="visits" className="w-full">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList className="mb-4">
           <TabsTrigger value="visits" data-testid="tab-visits">
             <FileText className="w-4 h-4 mr-1.5" /> Visits ({visits.length})
@@ -285,7 +288,7 @@ export default function PatientDetail() {
         onOpenChange={setRxDialogOpen}
         patientId={patient.patient_id}
         doctorName={user?.name || ""}
-        onSaved={load}
+        onSaved={() => { setActiveTab("prescriptions"); load(); }}
       />
       <PrescriptionView
         open={rxViewOpen}

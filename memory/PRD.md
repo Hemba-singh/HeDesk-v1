@@ -35,6 +35,8 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ### Frontend (`/app/frontend/src/`)
 - Routes: `/`, `/login`, `/signup`, `/forgot-password`, `/reset-password`, `/dashboard`, `/appointments`, `/patients`, `/patients/:id`, `/billing`, `/billing/upgrade`, `/settings`, `/admin`, `/invoice/:token`
+- **Patient Detail page** with Tabs: Visits + Prescriptions
+- **Prescription feature**: medicines table (name, dosage, frequency dropdown 1-0-1 etc., duration, instructions w/ datalist), diagnosis, notes, print-friendly preview (Rx symbol, clinic header, signature, footer), WhatsApp share link, optimistic delete, active-tab persistence
 - Role-based sidebar (receptionist sees no Billing/Subscription/Settings)
 - **Patient form** with Aadhar field + 12-digit validation
 - **Settings page** with profile, GSTIN, license, logo upload
