@@ -15,7 +15,17 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **Storage**: Emergent Object Storage for prescription images
 - **SMS**: MSG91 V5 Flow API (Indian DLT-compliant). Returns 503 with setup instructions when `MSG91_AUTH_KEY` / `MSG91_TEMPLATE_ID` not configured. Requires server IP whitelisted in MSG91 account.
 
-## Implemented (2026-04-26 / 2026-05-10)
+## Implemented (2026-04-26 / 2026-05-10 / 2026-06-05)
+
+### Phase 5 (2026-06-05)
+- **Multi-tenant RBAC** — Admin, Doctor, Receptionist roles enforced on API (`require_admin_or_doctor`) and sidebar nav
+- **Team Management** — `GET/POST/PUT/DELETE /api/team/members` with multi-tenant isolation, duplicate-email guard, min-6 password, cannot remove self / super_admin
+- **Team UI** — `/app/frontend/src/pages/Team.jsx` with add/edit/remove dialog, sidebar entry (admin+doctor only)
+- **Empty states** — Patients, Appointments, Billing show friendly empty-state UI for fresh clinics
+- **Pricing update** — Basic ₹699/mo, Pro ₹899/mo (backend + Landing)
+- **DialogDescription** added to Team dialog (a11y warning fix)
+- Verified end-to-end via `testing_agent_v3_fork` iteration_6 (Backend 18/18, Frontend 100%)
+
 ### Backend (`/app/backend/server.py`)
 - Auth: `/api/auth/{signup,login,logout,me,google/session,forgot-password,reset-password}`
 - Patients: CRUD + search at `/api/patients` (now with `aadhar_number` field)

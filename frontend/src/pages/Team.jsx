@@ -11,6 +11,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
   DialogFooter,
 } from "../components/ui/dialog";
 import {
@@ -233,6 +234,9 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved }) {
             <ShieldCheck className="w-5 h-5 text-blue-600" />
             {isEdit ? "Edit team member" : "Add team member"}
           </DialogTitle>
+          <DialogDescription>
+            {isEdit ? "Update name or role. Email cannot be changed." : "Invite a new admin, doctor, or receptionist to your clinic."}
+          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
