@@ -517,7 +517,7 @@ function WalkInDialog({ open, onOpenChange, patients, doctors, onCreated }) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="walk-in-dialog">
+      <DialogContent data-testid="walkin-dialog">
         <DialogHeader>
           <DialogTitle style={{ fontFamily: "Manrope" }} className="flex items-center gap-2">
             <UserPlus className="w-5 h-5 text-blue-600" /> Add walk-in patient
@@ -545,12 +545,12 @@ function WalkInDialog({ open, onOpenChange, patients, doctors, onCreated }) {
           </div>
           <div>
             <Label>Reason (optional)</Label>
-            <Input value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} className="mt-1.5 h-10" data-testid="walkin-reason-input" />
+            <Input value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} className="mt-1.5 h-10" data-testid="walkin-reason" />
           </div>
           {error && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm" data-testid="walkin-error">{error}</div>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={submitting || !form.patient_id || !form.doctor_id} className="bg-blue-600 hover:bg-blue-700" data-testid="walkin-submit-btn">
+            <Button type="submit" disabled={submitting || !form.patient_id || !form.doctor_id} className="bg-blue-600 hover:bg-blue-700" data-testid="walkin-submit">
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : "Add to queue"}
             </Button>
           </DialogFooter>

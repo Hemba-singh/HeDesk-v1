@@ -17,6 +17,17 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ## Implemented (2026-04-26 / 2026-05-10 / 2026-06-05)
 
+### Phase A: Doctor Appointment Management (2026-06-05)
+- **Doctor schedules** — `db.doctor_schedules` collection per (clinic, doctor); weekly hours per weekday with multiple blocks/day, configurable slot duration (5–60 min), leave dates
+- **Endpoints** — `GET/PUT /api/schedules/{doctor_id}`, `GET /api/schedules`, `GET /api/doctors`, `GET /api/slots?doctor_id=&date=`, `POST /api/appointments/walk-in`, `PUT /api/appointments/{id}/reschedule`, `GET /api/reports/doctors`
+- **Slot grid booking** — `/appointments` "New appointment" dialog with visual slot grid; booked slots line-through
+- **Walk-in flow** — Walk-in dialog assigns daily per-doctor queue token; purple `walk-in #N` badge on card. Walk-ins excluded from slot grid; rescheduling walk-ins blocked (400)
+- **Reschedule** — collision-checked time/doctor change; `rescheduled_from` field preserved
+- **Multi-doctor** — Doctor picker in booking & toolbar filter; Schedules page lets admins edit any doctor, doctors edit only themselves
+- **Doctor Reports** — `/reports` page with KPI cards (total/completed/cancelled/no-show/walk-ins) + per-doctor table with completion rate
+- **RBAC enforced** — `/schedules` and `/reports` admin+doctor only; receptionist hidden + redirected
+- **Verified** — `testing_agent_v3_fork` iteration_7: Backend 24/24, Frontend ~90% (3 LOW issues fixed post-test)
+
 ### Phase 5 (2026-06-05)
 - **Multi-tenant RBAC** — Admin, Doctor, Receptionist roles enforced on API (`require_admin_or_doctor`) and sidebar nav
 - **Team Management** — `GET/POST/PUT/DELETE /api/team/members` with multi-tenant isolation, duplicate-email guard, min-6 password, cannot remove self / super_admin
@@ -25,6 +36,10 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **Pricing update** — Basic ₹699/mo, Pro ₹899/mo (backend + Landing)
 - **DialogDescription** added to Team dialog (a11y warning fix)
 - Verified end-to-end via `testing_agent_v3_fork` iteration_6 (Backend 18/18, Frontend 100%)
+
+### Bug Fix (2026-06-05)
+- **POST /api/appointments 405 Method Not Allowed** — Two `@api_router` decorators were glued to comment lines; split onto own lines. Also fixed `GET /api/clinic/settings`.
+
 
 ### Backend (`/app/backend/server.py`)
 - Auth: `/api/auth/{signup,login,logout,me,google/session,forgot-password,reset-password}`

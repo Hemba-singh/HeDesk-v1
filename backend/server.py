@@ -1017,6 +1017,8 @@ async def reschedule_appointment(
     )
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")
+    if apt.get("type") == "walk_in":
+        raise HTTPException(status_code=400, detail="Walk-in appointments cannot be rescheduled")
 
     new_doctor_id = payload.doctor_id or apt["doctor_id"]
     # collision check (skip self)
