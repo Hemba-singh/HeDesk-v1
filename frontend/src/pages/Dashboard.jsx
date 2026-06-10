@@ -14,6 +14,10 @@ import {
   Stethoscope,
   Bell,
   Loader2,
+  PhoneCall,
+  PlayCircle,
+  Hash,
+  ListOrdered,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -56,6 +60,7 @@ function formatTime(iso) {
 export default function Dashboard() {
   const { user } = useAuth();
   const [data, setData] = useState(null);
+  const [queue, setQueue] = useState(null);
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
@@ -70,8 +75,18 @@ export default function Dashboard() {
     }
   };
 
+  const loadQueue = async () => {
+    try {
+      const params = user?.role === "doctor" ? { doctor_id: user.user_id } : {};
+      const { data } = await api.get("/queue/today", { params });
+      setQueue(data);
+    } catch (e) { /* ignore */ }
+  };
+
   useEffect(() => {
     load();
+    loadQueue();
+    // eslint-disable-next-line
   }, []);
 
   const sendReminder = async (appointment_id) => {
@@ -162,6 +177,52 @@ export default function Dashboard() {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Today's queue widget */}
+        {queue && (queue.now_serving || (queue.counts?.waiting || 0) > 0) && (
+          <Card className="lg:col-span-3 border-blue-200 bg-gradient-to-r from-blue-50 to-white" data-testid="queue-widget">
+            <CardContent className="p-5">
+              <div className="flex items-center justify-between flex-wrap gap-4">
+                <div className="flex items-center gap-4 flex-wrap">
+                  <div className="w-12 h-12 rounded-full bg-blue-600 text-white flex items-center justify-center">
+                    <PlayCircle className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <div className="text-xs uppercase tracking-[0.18em] font-semibold text-blue-600">Now serving</div>
+                    {queue.now_serving ? (
+                      <div className="text-xl font-bold text-slate-900 flex items-center gap-2 flex-wrap" style={{ fontFamily: "Manrope" }}>
+                        {queue.now_serving.patient_name}
+                        {queue.now_serving.type === "walk_in" && (
+                          <Badge variant="outline" className="bg-purple-50 border-purple-200 text-purple-700 gap-1 text-xs">
+                            <Hash className="w-3 h-3" /> #{queue.now_serving.queue_number}
+                          </Badge>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-lg font-semibold text-slate-700">Queue ready</div>
+                    )}
+                  </div>
+                  <div className="ml-2 flex items-center gap-4 text-sm">
+                    <div className="flex items-center gap-1.5">
+                      <ListOrdered className="w-4 h-4 text-blue-500" />
+                      <span className="font-semibold text-slate-900" data-testid="dashboard-waiting-count">{queue.counts?.waiting || 0}</span>
+                      <span className="text-slate-500">waiting</span>
+                    </div>
+                    <div className="hidden sm:flex items-center gap-1.5">
+                      <span className="font-semibold text-slate-900">{queue.counts?.done || 0}</span>
+                      <span className="text-slate-500">done</span>
+                    </div>
+                  </div>
+                </div>
+                <Link to="/queue">
+                  <Button className="bg-blue-600 hover:bg-blue-700" data-testid="open-queue-btn">
+                    <PhoneCall className="w-4 h-4 mr-2" /> Open queue
+                  </Button>
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
         {/* Today's appointments */}
         <Card className="lg:col-span-2 border-slate-200" data-testid="today-appointments-card">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">

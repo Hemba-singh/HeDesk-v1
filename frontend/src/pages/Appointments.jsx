@@ -33,6 +33,7 @@ import {
   UserPlus,
   RotateCcw,
   Hash,
+  UserCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -147,6 +148,16 @@ export default function Appointments() {
       } else {
         toast.error(typeof detail === "string" ? detail : "Failed");
       }
+    }
+  };
+
+  const checkIn = async (id) => {
+    try {
+      await api.put(`/appointments/${id}/check-in`);
+      toast.success("Checked in — added to queue");
+      load();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Failed to check in");
     }
   };
 
@@ -288,6 +299,16 @@ export default function Appointments() {
                         <Button size="sm" variant="outline" onClick={() => updateStatus(a.appointment_id, "no_show")} className="h-7 text-xs" data-testid={`status-noshow-${a.appointment_id}`}>
                           <AlertCircle className="w-3 h-3 mr-1" /> No-show
                         </Button>
+                        {a.type !== "walk_in" && a.status === "scheduled" && !a.queue_status && (
+                          <Button size="sm" variant="outline" onClick={() => checkIn(a.appointment_id)} className="h-7 text-xs" data-testid={`checkin-${a.appointment_id}`}>
+                            <UserCheck className="w-3 h-3 mr-1" /> Check in
+                          </Button>
+                        )}
+                        {a.queue_status && (
+                          <Badge variant="outline" className="bg-emerald-50 border-emerald-200 text-emerald-700 text-xs" data-testid={`queued-${a.appointment_id}`}>
+                            In queue · {a.queue_status.replace("_", " ")}
+                          </Badge>
+                        )}
                         {a.type !== "walk_in" && a.status === "scheduled" && (
                           <Button size="sm" variant="outline" onClick={() => setRescheduleTarget(a)} className="h-7 text-xs" data-testid={`reschedule-${a.appointment_id}`}>
                             <RotateCcw className="w-3 h-3 mr-1" /> Reschedule

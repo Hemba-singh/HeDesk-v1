@@ -1,0 +1,43 @@
+{
+  "summary": "Phase B — Queue Management validated end-to-end. Backend pytest 14/14 PASS covering /api/queue/today (structure + counts + multi-tenant isolation), /api/appointments/walk-in (queue_status='waiting' regression + queue_number still increments), /api/appointments/{id}/check-in (200 sets waiting+checked_in_at, 400 when not scheduled, 404 cross-clinic), /api/appointments/{id}/queue-status (done sets status=completed+completed_at, in_progress sets serving_started_at, invalid value 422), /api/queue/call-next (walk-ins prioritized by queue_number, promotes waiting→in_progress, returns previous_done, empty queue returns now_serving:null), and Phase A regression smoke (/doctors, /schedules/{id}, /slots, /reports/doctors all 200). Frontend (preview URL): doctor login → nav-queue visible, sidebar logo <img> renders (IMG_COUNT=1) with 'Practice Manager' subtitle, /queue page loads, walk-in creation shows 'Walk-in added · Queue #N' toast and adds rows to waiting-list with Walk-in #1/#2 badges, count-waiting=2 initially. Click call-next-btn → toast 'Now serving: ...', now-serving-card shows patient + Walk-in #1 badge + Mark done button, count-waiting→1, count-inprogress→1. Click mark-done-btn → moves to done, count-done→1. Dashboard /dashboard queue-widget visible when waiting>0 + open-queue-btn present. /appointments page shows checkin-{id} buttons (3 found). Receptionist login also sees nav-queue. No console pageerrors observed after 16s auto-refresh.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Queue.jsx waiting/done/skipped list rows", "issue": "TokenBadge shown for each row does NOT carry a walkin-badge-{id} or similar data-testid. The Appointments page has walkin-badge-{id} but the Queue page badges only use semantic classes. Visually correct (Walk-in #1, Walk-in #2 render in purple) but lacks a targetable testid for badge-level assertions.", "selector": "[data-testid=walkin-badge-*] inside [data-testid=waiting-list]", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Sidebar brand", "issues": ["Logo image src points to externally-hosted https://customer-assets.emergentagent.com/.../logo.jpeg — fine for preview, but consider self-hosting via /public to avoid 3rd-party dependency for production hedesk.help"]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phaseB_queue.py",
+    "/app/test_reports/pytest/phaseB_results.xml"
+  ],
+  "action_items": [
+    "(Optional / LOW) Add data-testid=`walkin-badge-${id}` to TokenBadge in Queue.jsx so queue waiting-row badges can be asserted from tests, matching the convention used on Appointments page.",
+    "(Optional) Self-host the brand logo asset under /app/frontend/public/logo.jpeg instead of referencing customer-assets.emergentagent.com to make the build self-contained."
+  ],
+  "critical_code_review_comments": [
+    "Queue.jsx callNext button label switches to 'Done + Call next' when nowServing exists — clear UX, but be aware this fires call-next which finishes current AND promotes next in one click. If a doctor wants to finish without auto-calling-next, they must use Mark done. Consider documenting.",
+    "/api/queue/call-next: walk-in selection uses queue_number but date_time comparison is on the date_time field which for walk-ins is the creation timestamp (full ISO with seconds). This means scheduled appointments earlier in the day than the walk-in creation moment will sort BEFORE walk-ins in the date_time secondary tier — but the spec asks walk-ins to come FIRST. Current code handles this correctly via the (0, queue_number) vs (1, date_time) tuple, but only walk-ins-then-scheduled global ordering is enforced; within scheduled, earliest date_time wins. Good.",
+    "/api/queue/today doctor_id is Optional but no doctor_id means all doctors in the clinic — when there are multiple doctors in_progress simultaneously (one per doctor), now_serving picks the FIRST one only (via next(...)). Consider returning a list of now_serving entries (one per doctor) when doctor_id is not provided, or document that callers must always pass doctor_id.",
+    "PUT /appointments/{id}/queue-status does not validate state transitions (e.g., from 'done' back to 'in_progress' is silently allowed). Consider adding a state machine guard.",
+    "Auto-refresh interval is hard-coded to 15000ms in Queue.jsx — fine, but no AbortController on the in-flight axios call means stale responses could overwrite fresher state if network is slow. Low risk for now.",
+    "server.py is now ~2440 lines — Phase B added ~140 lines. Splitting into /app/backend/routers/queue.py becomes a priority before Phase C.",
+    "Walk-in queue_number still uses count_documents (race-prone under concurrent walk-in creation) — same comment from iteration_7, not fixed in Phase B."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phaseB_queue.py (new)"
+  ],
+  "success_rate": {"backend": "100% (14/14)", "frontend": "~95% — all critical flows pass on retest with proper waits; one minor missing testid"},
+  "test_credentials": "doctor@demo.com/demo123, receptionist@demo.com/demo123, superadmin@hedesk.com/admin123 — valid in seeded DB. Patient pat_6d98a4c60961 valid in clinic_demo.",
+  "seed_data_creation": "pytest created a handful of TEST_ walk-ins + 1 cancelled scheduled appt in clinic_demo (all linked to PATIENT_ID); they are auto-deleted via teardown_module DELETE /api/appointments/{id}. Also created a transient signup clinic OtherClinicB_*/ phaseB_*@example.com for cross-clinic isolation tests (left in DB, harmless). Frontend test left 3 done walk-ins + 1 waiting walk-in on doctor@demo's queue for today.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Phase B backend routes live in /app/backend/server.py ~lines 1058-1198 ('Queue Management'). Backend tests at /app/backend/tests/test_phaseB_queue.py (14 tests, all pass — run with REACT_APP_BACKEND_URL set). Frontend page /app/frontend/src/pages/Queue.jsx (290 lines) + Dashboard.jsx widget (lines ~180-230) + Appointments.jsx checkin button (line 303). Auto-refresh interval 15s. Phase A regression still green. Phase C (reminders cron) pending. NOTE: on the Queue page the TokenBadge in waiting/done/skipped rows does NOT have walkin-badge-{id} testid (only the Appointments page badges do) — so use waiting-row-{id} selector when targeting rows in the queue.",
+  "rca_of_the_issue": "N/A — no blocking bugs. First playwright pass appeared to show 'call-next did nothing' but that was a test-script timing issue (insufficient wait_for_timeout after navigation post-login). On retest with 2.5s settle waits between navigation+action, all transitions (call-next → in_progress → mark-done → done) verified correct via both UI counts and toasts."
+}

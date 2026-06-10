@@ -15,12 +15,14 @@ import {
   UsersRound,
   Clock,
   BarChart3,
+  ListOrdered,
 } from "lucide-react";
 import { useState } from "react";
 
 const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
   { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/queue", label: "Queue", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist"] },
   { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist"] },
   { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor"] },
   { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor"] },
@@ -48,17 +50,16 @@ export default function AppLayout({ children }) {
       data-testid="app-sidebar"
     >
       <div className="px-6 py-6 border-b border-slate-200 flex items-center gap-2.5" data-testid="sidebar-brand">
-        <div
-          className="w-9 h-9 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-base"
-          style={{ fontFamily: "Manrope" }}
-        >
-          H
-        </div>
+        <img
+          src="https://customer-assets.emergentagent.com/job_clinic-dashboard-83/artifacts/jmgjroba_logo.jpeg"
+          alt="HeDesk"
+          className="w-10 h-10 rounded-lg object-cover"
+        />
         <div>
           <div className="font-bold text-slate-900 text-lg leading-tight tracking-tight" style={{ fontFamily: "Manrope" }}>
             HeDesk
           </div>
-          <div className="text-xs text-slate-500">Patient Manager</div>
+          <div className="text-xs text-slate-500">Practice Manager</div>
         </div>
       </div>
 

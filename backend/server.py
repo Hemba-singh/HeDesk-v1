@@ -226,6 +226,9 @@ class WalkInCreate(BaseModel):
     doctor_id: Optional[str] = None
     reason: str = ""
 
+class QueueStatusUpdate(BaseModel):
+    queue_status: Literal["waiting", "in_progress", "done", "skipped"]
+
 class RescheduleRequest(BaseModel):
     date_time: str
     doctor_id: Optional[str] = None
@@ -1000,6 +1003,7 @@ async def create_walk_in(payload: WalkInCreate, user: dict = Depends(get_current
         "status": "scheduled",
         "type": "walk_in",
         "queue_number": queue_number,
+        "queue_status": "waiting",
         "created_at": now_iso,
     }
     await db.appointments.insert_one(doc)
@@ -1050,6 +1054,148 @@ async def reschedule_appointment(
     )
     updated = await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
     return updated
+
+# ----------------------- Queue Management -----------------------
+def _today_iso_bounds():
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return f"{today}T00:00:00", f"{today}T23:59:59", today
+
+@api_router.get("/queue/today")
+async def get_today_queue(
+    doctor_id: Optional[str] = None,
+    user: dict = Depends(get_current_user),
+):
+    """Today's queue for a doctor (or all doctors in clinic if not specified)."""
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    start, end, _today = _today_iso_bounds()
+    query = {
+        "clinic_id": user["clinic_id"],
+        "date_time": {"$gte": start, "$lte": end},
+        "queue_status": {"$exists": True, "$ne": None},
+    }
+    if doctor_id:
+        query["doctor_id"] = doctor_id
+
+    appts = await db.appointments.find(query, {"_id": 0}).to_list(500)
+
+    # Order: in_progress first, then waiting (by queue_number for walk-ins; by date_time for scheduled),
+    # then skipped, then done (newest first)
+    def sort_key(a):
+        st = a.get("queue_status", "waiting")
+        rank = {"in_progress": 0, "waiting": 1, "skipped": 2, "done": 3}.get(st, 4)
+        if a.get("type") == "walk_in":
+            secondary = (0, a.get("queue_number") or 0)
+        else:
+            secondary = (1, a.get("date_time") or "")
+        return (rank, secondary)
+    appts.sort(key=sort_key)
+
+    now_serving = next((a for a in appts if a.get("queue_status") == "in_progress"), None)
+    waiting = [a for a in appts if a.get("queue_status") == "waiting"]
+    skipped = [a for a in appts if a.get("queue_status") == "skipped"]
+    done = [a for a in appts if a.get("queue_status") == "done"]
+    return {
+        "doctor_id": doctor_id,
+        "now_serving": now_serving,
+        "waiting": waiting,
+        "skipped": skipped,
+        "done": done,
+        "counts": {
+            "waiting": len(waiting),
+            "in_progress": 1 if now_serving else 0,
+            "skipped": len(skipped),
+            "done": len(done),
+        },
+    }
+
+@api_router.put("/appointments/{appointment_id}/check-in")
+async def check_in_appointment(appointment_id: str, user: dict = Depends(get_current_user)):
+    """Mark a scheduled appointment as checked-in (joins the queue as 'waiting')."""
+    apt = await db.appointments.find_one(
+        {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+    )
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if apt.get("status") != "scheduled":
+        raise HTTPException(status_code=400, detail="Only scheduled appointments can be checked in")
+    await db.appointments.update_one(
+        {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]},
+        {"$set": {"queue_status": "waiting", "checked_in_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
+
+@api_router.put("/appointments/{appointment_id}/queue-status")
+async def set_queue_status(
+    appointment_id: str,
+    payload: QueueStatusUpdate,
+    user: dict = Depends(get_current_user),
+):
+    apt = await db.appointments.find_one(
+        {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+    )
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    updates = {"queue_status": payload.queue_status}
+    # When marking 'done', also flip status to 'completed' for analytics consistency
+    if payload.queue_status == "done":
+        updates["status"] = "completed"
+        updates["completed_at"] = datetime.now(timezone.utc).isoformat()
+    elif payload.queue_status == "in_progress":
+        updates["serving_started_at"] = datetime.now(timezone.utc).isoformat()
+    await db.appointments.update_one(
+        {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]},
+        {"$set": updates},
+    )
+    return await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
+
+@api_router.post("/queue/call-next")
+async def call_next_in_queue(
+    doctor_id: str = Query(...),
+    user: dict = Depends(get_current_user),
+):
+    """Move current in_progress → done, then promote the next 'waiting' → 'in_progress'.
+    Returns the new now_serving appointment (or null if queue empty)."""
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    start, end, _today = _today_iso_bounds()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # 1) Finish current in_progress (if any)
+    current = await db.appointments.find_one({
+        "clinic_id": user["clinic_id"],
+        "doctor_id": doctor_id,
+        "date_time": {"$gte": start, "$lte": end},
+        "queue_status": "in_progress",
+    }, {"_id": 0})
+    if current:
+        await db.appointments.update_one(
+            {"appointment_id": current["appointment_id"]},
+            {"$set": {"queue_status": "done", "status": "completed", "completed_at": now_iso}},
+        )
+
+    # 2) Find next 'waiting' — walk-ins first by queue_number, else by earliest date_time
+    waiting = await db.appointments.find({
+        "clinic_id": user["clinic_id"],
+        "doctor_id": doctor_id,
+        "date_time": {"$gte": start, "$lte": end},
+        "queue_status": "waiting",
+    }, {"_id": 0}).to_list(500)
+    if not waiting:
+        return {"now_serving": None, "previous_done": current}
+
+    def sort_key(a):
+        if a.get("type") == "walk_in":
+            return (0, a.get("queue_number") or 0)
+        return (1, a.get("date_time") or "")
+    waiting.sort(key=sort_key)
+    nxt = waiting[0]
+    await db.appointments.update_one(
+        {"appointment_id": nxt["appointment_id"]},
+        {"$set": {"queue_status": "in_progress", "serving_started_at": now_iso}},
+    )
+    nxt = await db.appointments.find_one({"appointment_id": nxt["appointment_id"]}, {"_id": 0})
+    return {"now_serving": nxt, "previous_done": current}
 
 # ----------------------- Doctor Reports -----------------------
 @api_router.get("/reports/doctors")

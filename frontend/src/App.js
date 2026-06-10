@@ -22,6 +22,7 @@ import Settings from "./pages/Settings";
 import Team from "./pages/Team";
 import Schedules from "./pages/Schedules";
 import Reports from "./pages/Reports";
+import Queue from "./pages/Queue";
 import PublicInvoice from "./pages/PublicInvoice";
 
 // Block receptionist access to billing
@@ -162,6 +163,16 @@ function AppRouter() {
           <ProtectedRoute>
             <RoleGuard allow={["admin", "doctor"]}>
               <AppLayout><Reports /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/queue"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+              <AppLayout><Queue /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
         }
