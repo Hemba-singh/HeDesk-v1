@@ -277,6 +277,16 @@ class ClinicSettingsUpdate(BaseModel):
     license_number: Optional[str] = None
     default_consultation_fee: Optional[float] = None
     logo_file_id: Optional[str] = None
+    banner_file_id: Optional[str] = None
+    primary_color: Optional[str] = None  # hex string like "#2563EB"
+    tagline: Optional[str] = None
+    pdf_theme: Optional[Literal["classic", "modern", "bold"]] = None
+
+class ClinicStatusUpdate(BaseModel):
+    status: Literal["open", "closed", "holiday", "emergency"]
+    status_message: Optional[str] = ""
+    status_until: Optional[str] = None  # ISO date string
+    notify_patients: bool = False
 
 class RazorpayOrderRequest(BaseModel):
     plan_id: Literal["basic", "pro"]
@@ -2130,6 +2140,147 @@ async def upload_clinic_logo(file: UploadFile = File(...), user: dict = Depends(
     )
     return {"file_id": file_id}
 
+@api_router.post("/clinic/banner")
+async def upload_clinic_banner(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "png"
+    if ext not in ("png", "jpg", "jpeg", "webp"):
+        raise HTTPException(status_code=400, detail="Banner must be png/jpg/webp")
+    file_id = uuid.uuid4().hex
+    path = f"{APP_NAME}/banners/{user['clinic_id']}/{file_id}.{ext}"
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Banner too large (max 10MB)")
+    content_type = file.content_type or "image/png"
+    result = put_object(path, data, content_type)
+    await db.files.insert_one({
+        "file_id": file_id,
+        "clinic_id": user["clinic_id"],
+        "storage_path": result["path"],
+        "original_filename": file.filename,
+        "content_type": content_type,
+        "size": result.get("size", len(data)),
+        "is_deleted": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await db.clinics.update_one(
+        {"clinic_id": user["clinic_id"]},
+        {"$set": {"banner_file_id": file_id}},
+    )
+    return {"file_id": file_id}
+
+# ----------------------- Clinic Status -----------------------
+@api_router.put("/clinic/status")
+async def update_clinic_status(payload: ClinicStatusUpdate, user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    update = {
+        "status": payload.status,
+        "status_message": payload.status_message or "",
+        "status_until": payload.status_until or None,
+        "status_changed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.clinics.update_one({"clinic_id": user["clinic_id"]}, {"$set": update})
+
+    notified = 0
+    failed = 0
+    if payload.notify_patients and payload.status != "open":
+        # Find scheduled appointments in the closure window (today → status_until, or next 7 days)
+        start = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00")
+        if payload.status_until:
+            end = f"{payload.status_until}T23:59:59"
+        else:
+            end = (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%dT23:59:59")
+        affected = await db.appointments.find({
+            "clinic_id": user["clinic_id"],
+            "status": "scheduled",
+            "date_time": {"$gte": start, "$lte": end},
+        }, {"_id": 0}).to_list(1000)
+
+        clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+        if not (MSG91_AUTH_KEY and MSG91_TEMPLATE_ID):
+            # mark as queued but unable to send
+            return {"ok": True, "status": payload.status, "affected_count": len(affected),
+                    "notified": 0, "failed": 0,
+                    "warning": "MSG91 not configured — affected patients NOT notified. Configure MSG91_AUTH_KEY/TEMPLATE_ID in backend .env."}
+
+        for apt in affected:
+            mobile = _format_msg91_mobile(apt.get("patient_phone", ""))
+            if len(mobile) != 12:
+                failed += 1
+                continue
+            short_msg = payload.status_message or f"Clinic {payload.status} until {payload.status_until or 'further notice'}"
+            try:
+                _send_msg91_sms_sync(mobile, {
+                    "patient_name": apt.get("patient_name", "Patient")[:30],
+                    "clinic_name": clinic.get("name", "Clinic")[:30],
+                    "message": short_msg[:120],
+                })
+                notified += 1
+            except Exception:
+                failed += 1
+
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
+    return {"ok": True, "status": payload.status, "clinic": clinic, "notified": notified, "failed": failed}
+
+# ----------------------- Global Search -----------------------
+def _safe_regex(q: str) -> str:
+    # Escape mongo regex special chars
+    import re as _re
+    return _re.escape(q)
+
+@api_router.get("/search")
+async def global_search(
+    q: str = Query(..., min_length=1),
+    limit: int = Query(5, ge=1, le=20),
+    user: dict = Depends(get_current_user),
+):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    pattern = _safe_regex(q.strip())
+    if not pattern:
+        return {"q": q, "results": {}}
+    rx = {"$regex": pattern, "$options": "i"}
+    clinic = {"clinic_id": user["clinic_id"]}
+
+    proj_patient = {"_id": 0, "patient_id": 1, "name": 1, "phone": 1, "age": 1, "gender": 1}
+    proj_user = {"_id": 0, "user_id": 1, "name": 1, "email": 1, "role": 1}
+    proj_appt = {"_id": 0, "appointment_id": 1, "patient_name": 1, "doctor_name": 1, "date_time": 1, "status": 1, "type": 1}
+    proj_presc = {"_id": 0, "prescription_id": 1, "patient_name": 1, "diagnosis": 1, "date": 1}
+    proj_inv = {"_id": 0, "invoice_id": 1, "patient_name": 1, "amount": 1, "status": 1, "created_at": 1}
+    proj_tx = {"_id": 0, "payment_session_id": 1, "amount": 1, "status": 1, "created_at": 1, "plan_id": 1}
+
+    patients = await db.patients.find({**clinic, "$or": [{"name": rx}, {"phone": rx}, {"aadhar_number": rx}]}, proj_patient).limit(limit).to_list(limit)
+    doctors = await db.users.find({**clinic, "role": {"$in": ["admin", "doctor"]}, "$or": [{"name": rx}, {"email": rx}]}, proj_user).limit(limit).to_list(limit)
+    staff = await db.users.find({**clinic, "$or": [{"name": rx}, {"email": rx}]}, proj_user).limit(limit).to_list(limit)
+    appointments = await db.appointments.find({**clinic, "$or": [{"patient_name": rx}, {"doctor_name": rx}, {"reason": rx}]}, proj_appt).limit(limit).to_list(limit)
+    prescriptions = await db.prescriptions.find({**clinic, "$or": [{"patient_name": rx}, {"diagnosis": rx}, {"notes": rx}]}, proj_presc).limit(limit).to_list(limit)
+    invoices = await db.invoices.find({**clinic, "$or": [{"patient_name": rx}, {"invoice_id": rx}]}, proj_inv).limit(limit).to_list(limit)
+    payments = await db.payment_transactions.find({**clinic, "$or": [{"payment_session_id": rx}, {"plan_id": rx}, {"status": rx}]}, proj_tx).limit(limit).to_list(limit)
+
+    return {
+        "q": q,
+        "results": {
+            "patients": patients,
+            "doctors": doctors,
+            "staff": staff,
+            "appointments": appointments,
+            "prescriptions": prescriptions,
+            "invoices": invoices,
+            "payments": payments,
+        },
+        "counts": {
+            "patients": len(patients),
+            "doctors": len(doctors),
+            "staff": len(staff),
+            "appointments": len(appointments),
+            "prescriptions": len(prescriptions),
+            "invoices": len(invoices),
+            "payments": len(payments),
+        },
+    }
+
 # ----------------------- Invoice Share & PDF -----------------------
 async def _ensure_invoice_share_token(invoice_id: str) -> str:
     inv = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
@@ -2178,26 +2329,60 @@ async def public_invoice(token: str):
         "visit": visit,
     }
 
+def _theme_for(clinic: dict):
+    """Returns (primary_hex, accent_hex, theme_name) honoring clinic branding."""
+    primary = clinic.get("primary_color") or "#2563EB"
+    theme = clinic.get("pdf_theme") or "classic"
+    # Map themes to a secondary/footer accent
+    if theme == "modern":
+        accent = "#0F172A"  # deep navy footer
+    elif theme == "bold":
+        accent = primary   # solid bold band
+    else:  # classic
+        accent = "#F1F5F9"  # subtle gray
+    return primary, accent, theme
+
 def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visit: Optional[dict]) -> bytes:
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
     from reportlab.lib import colors
     from reportlab.lib.units import mm
 
+    primary, accent, theme = _theme_for(clinic)
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     width, height = A4
 
-    # Header
-    c.setFillColor(colors.HexColor("#2563EB"))
-    c.rect(0, height - 30 * mm, width, 30 * mm, fill=1, stroke=0)
-    c.setFillColor(colors.white)
-    c.setFont("Helvetica-Bold", 22)
-    c.drawString(20 * mm, height - 18 * mm, clinic.get("name", "Clinic"))
-    c.setFont("Helvetica", 10)
-    line_y = height - 24 * mm
+    # Header band — varies by theme
+    if theme == "modern":
+        # thin colored strip on the left
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, 0, 8 * mm, height, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#0F172A"))
+        c.setFont("Helvetica-Bold", 24)
+        c.drawString(20 * mm, height - 22 * mm, clinic.get("name", "Clinic"))
+        c.setFillColor(colors.HexColor("#64748B"))
+        c.setFont("Helvetica", 10)
+        line_y = height - 28 * mm
+    elif theme == "bold":
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, height - 38 * mm, width, 38 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 26)
+        c.drawString(20 * mm, height - 22 * mm, clinic.get("name", "Clinic"))
+        c.setFont("Helvetica", 10)
+        line_y = height - 28 * mm
+    else:  # classic
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, height - 30 * mm, width, 30 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 22)
+        c.drawString(20 * mm, height - 18 * mm, clinic.get("name", "Clinic"))
+        c.setFont("Helvetica", 10)
+        line_y = height - 24 * mm
+
     if clinic.get("address"):
-        c.drawString(20 * mm, line_y, clinic["address"])
+        c.drawString(20 * mm, line_y, clinic["address"][:80])
         line_y -= 4 * mm
     info_parts = []
     if clinic.get("phone"):
@@ -2210,21 +2395,20 @@ def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visi
     # Invoice title block
     c.setFillColor(colors.black)
     c.setFont("Helvetica-Bold", 18)
-    c.drawString(20 * mm, height - 50 * mm, "INVOICE")
+    c.drawString(20 * mm, height - 55 * mm, "INVOICE")
     c.setFont("Helvetica", 10)
-    c.drawString(20 * mm, height - 56 * mm, f"Invoice #: {invoice['invoice_id'][-12:].upper()}")
+    c.drawString(20 * mm, height - 61 * mm, f"Invoice #: {invoice['invoice_id'][-12:].upper()}")
     created = invoice.get("created_at", "")
     if created:
-        date_str = created[:10]
-        c.drawString(20 * mm, height - 61 * mm, f"Date: {date_str}")
+        c.drawString(20 * mm, height - 66 * mm, f"Date: {created[:10]}")
     status = invoice.get("status", "unpaid").upper()
     c.setFillColor(colors.HexColor("#10B981" if status == "PAID" else "#F59E0B"))
     c.setFont("Helvetica-Bold", 11)
-    c.drawRightString(width - 20 * mm, height - 50 * mm, status)
+    c.drawRightString(width - 20 * mm, height - 55 * mm, status)
     c.setFillColor(colors.black)
 
     # Bill To
-    y = height - 80 * mm
+    y = height - 85 * mm
     c.setFont("Helvetica-Bold", 11)
     c.drawString(20 * mm, y, "Bill To")
     c.setFont("Helvetica", 10)
@@ -2233,7 +2417,7 @@ def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visi
         c.drawString(20 * mm, y - 10 * mm, patient["phone"])
 
     # Items table
-    y = height - 110 * mm
+    y = height - 115 * mm
     c.setFillColor(colors.HexColor("#F1F5F9"))
     c.rect(20 * mm, y - 2 * mm, width - 40 * mm, 8 * mm, fill=1, stroke=0)
     c.setFillColor(colors.black)
@@ -2245,7 +2429,7 @@ def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visi
     c.setFont("Helvetica", 10)
     desc = "Consultation"
     if visit and visit.get("diagnosis"):
-        desc = f"Consultation — {visit['diagnosis'][:60]}"
+        desc = f"Consultation - {visit['diagnosis'][:60]}"
     c.drawString(22 * mm, y, desc)
     c.drawRightString(width - 22 * mm, y, f"Rs {invoice['amount']:.2f}")
 
@@ -2255,7 +2439,9 @@ def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visi
     c.line(20 * mm, y + 8 * mm, width - 20 * mm, y + 8 * mm)
     c.setFont("Helvetica-Bold", 14)
     c.drawString(22 * mm, y, "Total")
+    c.setFillColor(colors.HexColor(primary))
     c.drawRightString(width - 22 * mm, y, f"Rs {invoice['amount']:.2f}")
+    c.setFillColor(colors.black)
 
     # Footer
     c.setFont("Helvetica-Oblique", 9)
@@ -2263,12 +2449,148 @@ def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visi
     c.drawString(20 * mm, 20 * mm, f"Generated by HeDesk - {clinic.get('name', '')}")
     if clinic.get("license_number"):
         c.drawString(20 * mm, 16 * mm, f"License: {clinic['license_number']}")
-    c.drawRightString(width - 20 * mm, 20 * mm, "Thank you for choosing us!")
+    if clinic.get("tagline"):
+        c.drawRightString(width - 20 * mm, 20 * mm, clinic["tagline"][:60])
+    else:
+        c.drawRightString(width - 20 * mm, 20 * mm, "Thank you for choosing us!")
 
     c.showPage()
     c.save()
     buf.seek(0)
     return buf.read()
+
+def _generate_prescription_pdf_bytes(presc: dict, clinic: dict, patient: dict, doctor: Optional[dict]) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from reportlab.lib import colors
+    from reportlab.lib.units import mm
+
+    primary, accent, theme = _theme_for(clinic)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+
+    # Header
+    if theme == "modern":
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, 0, 8 * mm, height, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#0F172A"))
+        c.setFont("Helvetica-Bold", 22)
+        c.drawString(20 * mm, height - 22 * mm, clinic.get("name", "Clinic"))
+    else:
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, height - 30 * mm, width, 30 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 22)
+        c.drawString(20 * mm, height - 18 * mm, clinic.get("name", "Clinic"))
+
+    c.setFont("Helvetica", 9)
+    c.drawString(20 * mm, height - 24 * mm, (clinic.get("address") or "")[:80])
+
+    # Rx symbol
+    c.setFillColor(colors.HexColor(primary))
+    c.setFont("Helvetica-Bold", 36)
+    c.drawString(20 * mm, height - 50 * mm, "Rx")
+
+    # Patient block
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 11)
+    y = height - 60 * mm
+    c.drawString(40 * mm, y, f"Patient: {patient.get('name', '')}")
+    c.setFont("Helvetica", 10)
+    bits = []
+    if patient.get("age"):
+        bits.append(f"{patient['age']} yrs")
+    if patient.get("gender"):
+        bits.append(str(patient["gender"]).capitalize())
+    if patient.get("phone"):
+        bits.append(patient["phone"])
+    c.drawString(40 * mm, y - 5 * mm, " | ".join(bits))
+    c.drawRightString(width - 20 * mm, y, f"Date: {(presc.get('date') or '')[:10]}")
+
+    # Diagnosis
+    y -= 18 * mm
+    if presc.get("diagnosis"):
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(20 * mm, y, "Diagnosis:")
+        c.setFont("Helvetica", 10)
+        c.drawString(45 * mm, y, presc["diagnosis"][:80])
+        y -= 8 * mm
+
+    # Medicines table
+    c.setFillColor(colors.HexColor("#F1F5F9"))
+    c.rect(20 * mm, y - 2 * mm, width - 40 * mm, 8 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(22 * mm, y + 1 * mm, "Medicine")
+    c.drawString(75 * mm, y + 1 * mm, "Dosage")
+    c.drawString(110 * mm, y + 1 * mm, "Frequency")
+    c.drawString(150 * mm, y + 1 * mm, "Duration")
+    y -= 10 * mm
+
+    c.setFont("Helvetica", 10)
+    for med in (presc.get("medicines") or [])[:18]:
+        c.drawString(22 * mm, y, (med.get("name") or "")[:35])
+        c.drawString(75 * mm, y, (med.get("dosage") or "")[:20])
+        c.drawString(110 * mm, y, (med.get("frequency") or "")[:18])
+        c.drawString(150 * mm, y, (med.get("duration") or "")[:20])
+        y -= 6 * mm
+        if (med.get("instructions") or "").strip():
+            c.setFillColor(colors.HexColor("#64748B"))
+            c.setFont("Helvetica-Oblique", 9)
+            c.drawString(24 * mm, y, f"- {med['instructions'][:90]}")
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica", 10)
+            y -= 5 * mm
+        if y < 50 * mm:
+            break
+
+    # Notes
+    if presc.get("notes"):
+        y -= 4 * mm
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(20 * mm, y, "Notes:")
+        c.setFont("Helvetica", 9)
+        y -= 5 * mm
+        c.drawString(20 * mm, y, (presc["notes"] or "")[:120])
+
+    # Signature
+    c.setStrokeColor(colors.HexColor("#CBD5E1"))
+    c.line(width - 70 * mm, 35 * mm, width - 20 * mm, 35 * mm)
+    c.setFont("Helvetica", 9)
+    c.setFillColor(colors.HexColor("#64748B"))
+    sig_name = (doctor or {}).get("name") or presc.get("doctor_name") or "Doctor"
+    c.drawString(width - 70 * mm, 32 * mm, f"Dr. {sig_name}" if not sig_name.lower().startswith("dr") else sig_name)
+    if clinic.get("license_number"):
+        c.drawString(width - 70 * mm, 28 * mm, f"License: {clinic['license_number']}")
+
+    # Footer
+    c.setFont("Helvetica-Oblique", 9)
+    c.drawString(20 * mm, 20 * mm, f"Generated by HeDesk - {clinic.get('name', '')}")
+    if clinic.get("tagline"):
+        c.drawRightString(width - 20 * mm, 20 * mm, clinic["tagline"][:60])
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.read()
+
+@api_router.get("/prescriptions/{prescription_id}/pdf")
+async def download_prescription_pdf(prescription_id: str, user: dict = Depends(get_current_user)):
+    presc = await db.prescriptions.find_one({"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not presc:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    patient = await db.patients.find_one({"patient_id": presc.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    doctor = None
+    if presc.get("doctor_id"):
+        doctor = await db.users.find_one({"user_id": presc["doctor_id"]}, {"_id": 0, "password_hash": 0})
+    pdf_bytes = _generate_prescription_pdf_bytes(presc, clinic, patient, doctor)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
+    )
 
 @api_router.get("/invoices/{invoice_id}/pdf")
 async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):

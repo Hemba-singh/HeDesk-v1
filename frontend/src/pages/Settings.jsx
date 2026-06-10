@@ -6,11 +6,28 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
-import { Loader2, Upload, Save, Building2, Crown, MessageSquare, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { Loader2, Upload, Save, Building2, Crown, MessageSquare, AlertTriangle, CheckCircle2, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "../components/ui/select";
+import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+
+const THEME_PRESETS = [
+  { key: "classic", label: "Classic", desc: "Solid header band with clinic name. Safe, professional." },
+  { key: "modern", label: "Modern", desc: "Minimal left accent strip. Best for clean, design-led clinics." },
+  { key: "bold", label: "Bold", desc: "Large coloured banner. Eye-catching for branded handouts." },
+];
+
+const STATUS_OPTIONS = [
+  { key: "open", label: "Open", icon: DoorOpen, color: "text-emerald-600 bg-emerald-50 border-emerald-200" },
+  { key: "closed", label: "Closed", icon: DoorClosed, color: "text-slate-600 bg-slate-50 border-slate-200" },
+  { key: "holiday", label: "Holiday", icon: Sun, color: "text-amber-600 bg-amber-50 border-amber-200" },
+  { key: "emergency", label: "Emergency closure", icon: Siren, color: "text-red-600 bg-red-50 border-red-200" },
+];
 
 export default function Settings() {
   const [form, setForm] = useState({
@@ -20,8 +37,19 @@ export default function Settings() {
     gstin: "",
     license_number: "",
     default_consultation_fee: "",
+    primary_color: "#2563EB",
+    tagline: "",
+    pdf_theme: "classic",
   });
   const [logoFileId, setLogoFileId] = useState(null);
+  const [bannerFileId, setBannerFileId] = useState(null);
+  const [statusForm, setStatusForm] = useState({
+    status: "open",
+    status_message: "",
+    status_until: "",
+    notify_patients: false,
+  });
+  const [savingStatus, setSavingStatus] = useState(false);
   const [plan, setPlan] = useState(null);
   const [planExpiresAt, setPlanExpiresAt] = useState(null);
   const [integrations, setIntegrations] = useState(null);
@@ -29,6 +57,7 @@ export default function Settings() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const fileRef = useRef(null);
+  const bannerRef = useRef(null);
 
   const load = async () => {
     setLoading(true);
@@ -45,8 +74,18 @@ export default function Settings() {
         gstin: data.gstin || "",
         license_number: data.license_number || "",
         default_consultation_fee: data.default_consultation_fee != null ? String(data.default_consultation_fee) : "",
+        primary_color: data.primary_color || "#2563EB",
+        tagline: data.tagline || "",
+        pdf_theme: data.pdf_theme || "classic",
       });
       setLogoFileId(data.logo_file_id || null);
+      setBannerFileId(data.banner_file_id || null);
+      setStatusForm({
+        status: data.status || "open",
+        status_message: data.status_message || "",
+        status_until: data.status_until ? String(data.status_until).slice(0,10) : "",
+        notify_patients: false,
+      });
       setPlan(data.current_plan || data.plan);
       setPlanExpiresAt(data.plan_expires_at);
       setIntegrations(intRes.data);
@@ -93,6 +132,45 @@ export default function Settings() {
       toast.success("Logo uploaded");
     } catch (e2) {
       toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Upload failed");
+    }
+  };
+
+  const handleBannerUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const { data } = await api.post("/clinic/banner", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setBannerFileId(data.file_id);
+      toast.success("Banner uploaded");
+    } catch (e2) {
+      toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Upload failed");
+    }
+  };
+
+  const handleStatusSave = async () => {
+    setSavingStatus(true);
+    try {
+      const { data } = await api.put("/clinic/status", {
+        status: statusForm.status,
+        status_message: statusForm.status_message,
+        status_until: statusForm.status_until || null,
+        notify_patients: statusForm.notify_patients,
+      });
+      if (data.warning) toast.warning(data.warning);
+      else if (statusForm.notify_patients && statusForm.status !== "open") {
+        toast.success(`Status updated. Notified ${data.notified || 0} patient(s).`);
+      } else {
+        toast.success("Clinic status updated");
+      }
+      setStatusForm((s) => ({ ...s, notify_patients: false }));
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Failed");
+    } finally {
+      setSavingStatus(false);
     }
   };
 
@@ -247,6 +325,119 @@ export default function Settings() {
                 </Button>
                 <p className="text-xs text-slate-400 mt-2">PNG, JPG, WebP, or SVG. Max 5MB. Appears on invoices and shared links.</p>
               </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200 mb-6" data-testid="branding-card">
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
+              <Palette className="w-5 h-5 text-slate-500" /> Branding
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            {/* Banner */}
+            <div>
+              <Label>Banner image (for microsite hero)</Label>
+              <div className="mt-1.5 flex items-center gap-4 flex-wrap">
+                <div className="w-48 h-24 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden">
+                  {bannerFileId ? (
+                    <img src={`${BACKEND_URL}/api/public/files/${bannerFileId}`} alt="Banner" className="w-full h-full object-cover" data-testid="settings-banner-preview" />
+                  ) : (
+                    <span className="text-xs text-slate-400">No banner</span>
+                  )}
+                </div>
+                <div>
+                  <input ref={bannerRef} type="file" accept="image/png,image/jpeg,image/webp" onChange={handleBannerUpload} className="hidden" data-testid="settings-banner-input" />
+                  <Button type="button" variant="outline" onClick={() => bannerRef.current?.click()} data-testid="settings-banner-upload-btn">
+                    <Upload className="w-4 h-4 mr-2" /> {bannerFileId ? "Replace banner" : "Upload banner"}
+                  </Button>
+                  <p className="text-xs text-slate-400 mt-2">Wide image. Max 10MB. Used on public microsite (coming).</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Color + Tagline */}
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <Label>Primary color</Label>
+                <div className="mt-1.5 flex items-center gap-3">
+                  <input
+                    type="color"
+                    value={form.primary_color}
+                    onChange={(e) => setForm({ ...form, primary_color: e.target.value.toUpperCase() })}
+                    className="h-11 w-14 rounded-md cursor-pointer border border-slate-200"
+                    data-testid="settings-color-input"
+                  />
+                  <Input
+                    value={form.primary_color}
+                    onChange={(e) => setForm({ ...form, primary_color: e.target.value.toUpperCase() })}
+                    maxLength={7}
+                    className="h-11 font-mono uppercase"
+                  />
+                </div>
+                <p className="text-xs text-slate-400 mt-1.5">Applied to PDFs, microsite, and key UI accents.</p>
+              </div>
+              <div>
+                <Label>Tagline (optional)</Label>
+                <Input
+                  value={form.tagline}
+                  onChange={(e) => setForm({ ...form, tagline: e.target.value })}
+                  placeholder="Quality care, close to home."
+                  maxLength={60}
+                  className="mt-1.5 h-11"
+                  data-testid="settings-tagline-input"
+                />
+                <p className="text-xs text-slate-400 mt-1.5">Shown on PDFs and microsite header.</p>
+              </div>
+            </div>
+
+            {/* PDF Theme presets */}
+            <div>
+              <Label className="flex items-center gap-2 mb-2"><FileText className="w-4 h-4 text-slate-500" /> PDF template</Label>
+              <RadioGroup value={form.pdf_theme} onValueChange={(v) => setForm({ ...form, pdf_theme: v })} className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-2" data-testid="theme-radio-group">
+                {THEME_PRESETS.map((t) => (
+                  <label
+                    key={t.key}
+                    htmlFor={`theme-${t.key}`}
+                    className={`relative cursor-pointer rounded-xl border-2 p-4 transition-all ${form.pdf_theme === t.key ? "border-blue-600 bg-blue-50/40" : "border-slate-200 hover:border-slate-300"}`}
+                    data-testid={`theme-${t.key}`}
+                  >
+                    <RadioGroupItem value={t.key} id={`theme-${t.key}`} className="sr-only" />
+                    {/* Mini preview */}
+                    <div className="w-full h-14 rounded-md mb-3 overflow-hidden border border-slate-100 relative">
+                      {t.key === "classic" && (
+                        <>
+                          <div className="absolute top-0 left-0 right-0 h-6" style={{ backgroundColor: form.primary_color }} />
+                          <div className="absolute top-7 left-2 right-2 space-y-1">
+                            <div className="h-1 bg-slate-200 rounded w-2/3" />
+                            <div className="h-1 bg-slate-100 rounded w-1/3" />
+                          </div>
+                        </>
+                      )}
+                      {t.key === "modern" && (
+                        <>
+                          <div className="absolute top-0 bottom-0 left-0 w-1.5" style={{ backgroundColor: form.primary_color }} />
+                          <div className="absolute top-2 left-4 right-2 space-y-1">
+                            <div className="h-1.5 rounded w-1/2" style={{ backgroundColor: form.primary_color, opacity: .85 }} />
+                            <div className="h-1 bg-slate-200 rounded w-2/3" />
+                            <div className="h-1 bg-slate-100 rounded w-1/3" />
+                          </div>
+                        </>
+                      )}
+                      {t.key === "bold" && (
+                        <>
+                          <div className="absolute top-0 left-0 right-0 h-10" style={{ backgroundColor: form.primary_color }} />
+                          <div className="absolute top-2 left-2 h-1.5 w-1/2 bg-white/80 rounded" />
+                          <div className="absolute top-11 left-2 right-2 h-1 bg-slate-200 rounded w-1/2" />
+                        </>
+                      )}
+                    </div>
+                    <div className="font-semibold text-sm text-slate-900">{t.label}</div>
+                    <div className="text-xs text-slate-500 mt-0.5 leading-snug">{t.desc}</div>
+                  </label>
+                ))}
+              </RadioGroup>
             </div>
           </CardContent>
         </Card>
