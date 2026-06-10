@@ -17,6 +17,15 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ## Implemented (2026-04-26 / 2026-05-10 / 2026-06-05)
 
+### Branding Suite — Run 1 (2026-06-10)
+- **Branding** — extended `ClinicSettingsUpdate` with `banner_file_id`, `primary_color` (hex), `tagline`, `pdf_theme` (classic | modern | bold). New `POST /api/clinic/banner` upload (10MB max, PNG/JPG/WebP).
+- **Custom PDF templates** — invoice + prescription PDFs honor `primary_color` and 3 layout presets (classic = solid header, modern = left accent strip, bold = oversized banner). Tagline rendered in footer. NEW `GET /api/prescriptions/{id}/pdf` returns ReportLab-rendered prescription with Rx symbol, medicines table, doctor signature.
+- **Global search** — `GET /api/search?q=` substring across patients / doctors / staff (receptionists only — disjoint from doctors) / appointments / prescriptions / invoices / payments. Regex-escaped, clinic-isolated, returns grouped results + counts.
+- **Clinic status** — `PUT /api/clinic/status` with `open | closed | holiday | emergency` + message + `status_until`. Optional MSG91 SMS broadcast to patients with scheduled appointments in the closure window (returns warning when MSG91 not configured).
+- **Search palette UI** — `Cmd/Ctrl+K` opens modal, 220ms-debounced query, grouped results with icons, click navigates.
+- **Settings UI** — new Branding card (banner upload, color picker + hex, tagline, theme presets with live mini-previews) + Clinic Status card (4 status pills, message, until-date, notify checkbox).
+- **Verified** — `testing_agent_v3` iteration_9: Backend 26/26, Frontend 100%.
+
 ### Phase B: Queue Management (2026-06-10)
 - **Queue data model** — `queue_status` field on appointments (`waiting` / `in_progress` / `done` / `skipped`); walk-ins auto-start as `waiting`
 - **Endpoints** — `GET /api/queue/today?doctor_id=`, `PUT /api/appointments/{id}/check-in`, `PUT /api/appointments/{id}/queue-status`, `POST /api/queue/call-next?doctor_id=`

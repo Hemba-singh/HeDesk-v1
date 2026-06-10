@@ -2200,8 +2200,8 @@ async def update_clinic_status(payload: ClinicStatusUpdate, user: dict = Depends
 
         clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
         if not (MSG91_AUTH_KEY and MSG91_TEMPLATE_ID):
-            # mark as queued but unable to send
-            return {"ok": True, "status": payload.status, "affected_count": len(affected),
+            clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
+            return {"ok": True, "status": payload.status, "clinic": clinic, "affected_count": len(affected),
                     "notified": 0, "failed": 0,
                     "warning": "MSG91 not configured — affected patients NOT notified. Configure MSG91_AUTH_KEY/TEMPLATE_ID in backend .env."}
 
@@ -2253,7 +2253,7 @@ async def global_search(
 
     patients = await db.patients.find({**clinic, "$or": [{"name": rx}, {"phone": rx}, {"aadhar_number": rx}]}, proj_patient).limit(limit).to_list(limit)
     doctors = await db.users.find({**clinic, "role": {"$in": ["admin", "doctor"]}, "$or": [{"name": rx}, {"email": rx}]}, proj_user).limit(limit).to_list(limit)
-    staff = await db.users.find({**clinic, "$or": [{"name": rx}, {"email": rx}]}, proj_user).limit(limit).to_list(limit)
+    staff = await db.users.find({**clinic, "role": "receptionist", "$or": [{"name": rx}, {"email": rx}]}, proj_user).limit(limit).to_list(limit)
     appointments = await db.appointments.find({**clinic, "$or": [{"patient_name": rx}, {"doctor_name": rx}, {"reason": rx}]}, proj_appt).limit(limit).to_list(limit)
     prescriptions = await db.prescriptions.find({**clinic, "$or": [{"patient_name": rx}, {"diagnosis": rx}, {"notes": rx}]}, proj_presc).limit(limit).to_list(limit)
     invoices = await db.invoices.find({**clinic, "$or": [{"patient_name": rx}, {"invoice_id": rx}]}, proj_inv).limit(limit).to_list(limit)
