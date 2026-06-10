@@ -16,8 +16,10 @@ import {
   Clock,
   BarChart3,
   ListOrdered,
+  Search,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import SearchPalette from "./SearchPalette";
 
 const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
@@ -36,6 +38,7 @@ export default function AppLayout({ children }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   const navItems = ALL_NAV.filter((n) => !user?.role || n.roles.includes(user.role));
 
@@ -43,6 +46,19 @@ export default function AppLayout({ children }) {
     await logout();
     navigate("/login");
   };
+
+  // Global Cmd/Ctrl+K shortcut to open search
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+      if (e.key === "Escape") setSearchOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const Sidebar = (
     <aside
@@ -64,6 +80,17 @@ export default function AppLayout({ children }) {
       </div>
 
       <nav className="flex-1 px-3 py-4 space-y-1">
+        {/* Global search trigger */}
+        <button
+          type="button"
+          onClick={() => setSearchOpen(true)}
+          className="w-full flex items-center gap-3 px-3 py-2 mb-2 rounded-lg text-sm text-slate-500 bg-slate-50 hover:bg-slate-100 transition-colors border border-slate-200"
+          data-testid="global-search-trigger"
+        >
+          <Search className="w-4 h-4" />
+          <span className="flex-1 text-left">Search…</span>
+          <kbd className="hidden lg:inline-flex items-center gap-0.5 text-[10px] font-mono text-slate-400 border border-slate-200 rounded px-1 py-0.5 bg-white">⌘K</kbd>
+        </button>
         {navItems.map((item) => (
           <NavLink
             key={item.to}
@@ -144,6 +171,8 @@ export default function AppLayout({ children }) {
 
       {/* Main content */}
       <main className="flex-1 min-w-0 md:pt-0 pt-16">{children}</main>
+
+      <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
     </div>
   );
 }

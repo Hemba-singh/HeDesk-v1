@@ -1,0 +1,40 @@
+{
+  "summary": "Run 1 — Branding Suite validated end-to-end. Backend pytest 26/26 PASS covering: PUT /api/clinic/settings (primary_color, tagline, pdf_theme classic|modern|bold persisted; invalid theme 'neon' → 422); POST /api/clinic/banner (PNG OK 200, .pdf rejected 400, 11MB rejected 413); GET /api/invoices/{id}/pdf for ALL THREE themes returns valid PDF bytes (b'%PDF' prefix, >500B) with primary_color honored; GET /api/prescriptions/{id}/pdf NEW endpoint returns PDF (cross-clinic returns 404 verified via fresh signup); GET /api/search returns dict with all 7 keys (patients/doctors/staff/appointments/prescriptions/invoices/payments) + 'counts', case-insensitive, escapes regex (q='.*' → ~0 hits), cross-clinic isolation verified (new clinic cannot find clinic_demo patient by name), empty q → 422; PUT /api/clinic/status: closed+notify=false persists status_message/status_until/status_changed_at + notified=0; status='open' bypasses notify path; status='holiday'+notify=true unconfigured MSG91 returns 200 with 'warning' field + 'affected_count' (correct mocked path); receptionist→403; invalid status→422. Phase A+B regression: /doctors, /schedules/{id}, /slots, /queue/today, /reports/doctors all 200. Frontend (preview URL): doctor login → sidebar global-search-trigger button present and clickable → search-palette dialog opens with search-input auto-focused → type 'anjali' (700ms wait covers 220ms debounce) → group-doctors/group-staff/group-appointments rendered (matches backend counts {doctors:1, staff:1, appointments:5}) → click first doctor result closes palette and navigates to /team. Ctrl+K opens palette, Escape closes. /settings page: status-opt-open/closed/holiday/emergency all present; clicking 'closed' reveals status-message-input + status-until-input. Branding card has all expected testids (settings-banner-upload-btn, settings-color-input, settings-tagline-input, theme-classic/modern/bold). Selecting theme-modern adds border-blue-600 class. Color input updates live. Save changes button (data-testid=settings-save-btn) → toast appears, reload confirms primary_color=#0EA5E9, tagline='Run1 E2E Persisted', theme-bold remains highlighted (persistence confirmed). Clinic status + branding reset to 'open' / '#2563EB' / 'classic' / blank tagline after testing.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/settings Clinic profile", "issues": ["Clinic name field shows 'Sanathoi' (seed clinic_name) — not branded 'Sunrise Clinic Mumbai' as referenced in test_credentials.md. Cosmetic — does not affect functionality."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_run1_branding.py",
+    "/app/test_reports/pytest/run1_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "SearchPalette.jsx debounce is 220ms but spec says 250ms — trivial. Min query length is 2 chars (UI guard), but backend allows q.min_length=1. Acceptable defensive UX.",
+    "/api/search staff group OVERLAPS with doctors group (doctors are a subset of staff because $or matches role:admin|doctor in 'doctors' query but 'staff' query has no role filter so it returns the same docs). When q='anjali' both group-doctors=1 and group-staff=1 contain the SAME user. Consider excluding doctor/admin roles from the staff query (add role:'receptionist') to avoid duplicate rows in palette.",
+    "/api/clinic/status notify_patients=True with MSG91 unconfigured returns early WITHOUT a final 'clinic' object (the success path below it returns the refreshed clinic; the warning path does not). Inconsistent response shape — UI that expects data.clinic will get undefined on warning. Consider always returning clinic doc.",
+    "/api/clinic/status: status_until is stored as a string with no date-format validation. A malformed string like 'tomorrow' would be silently stored and then concatenated as 'tomorrowT23:59:59' for the appointment window query — yielding empty results. Add Pydantic regex or date parsing.",
+    "/api/clinic/banner accepts ext='pdf' check by filename extension only — content-type is not verified. A renamed file.png.pdf would still be rejected by extension, fine, but a malicious .png file with PDF content passes. Low risk.",
+    "/api/clinic/settings PUT validates only known fields (Pydantic), but model_dump(exclude_none) means a client cannot CLEAR tagline by passing '' (empty string IS not None and passes — verified OK).",
+    "server.py now 2761 lines. Splitting into routers/{clinic,search,pdf}.py is overdue.",
+    "SearchPalette debounce setTimeout has no minimum query length check inside the timer — typing fast 'a','an','anj' triggers up to 3 fetches in a row. Acceptable for SSR, but consider AbortController for safety.",
+    "_safe_regex uses re.escape — good. But the regex pattern is then passed to MongoDB with $options:'i' without anchoring, so a single-char q='a' returns all documents containing 'a'. With min_length=1 on backend, an attacker can DoS by querying short strings. Consider min_length=2 server-side too."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_run1_branding.py (new)"
+  ],
+  "success_rate": {"backend": "100% (26/26)", "frontend": "100% — every critical interaction verified including persistence after reload"},
+  "test_credentials": "doctor@demo.com/demo123, receptionist@demo.com/demo123 — both valid. Patient pat_6d98a4c60961 valid.",
+  "seed_data_creation": "Run 1 tests created: (a) banner upload (1 file_id in clinic_demo files collection — small ~3KB PNG), (b) 2 transient signup clinics (Run1Clinic_*, IsoClinic_*) for cross-clinic isolation tests with throwaway admins (harmless), (c) possibly 1 prescription if seed prescription didn't exist for pat_6d98a4c60961 (named TEST_Branding Run1). Clinic status reset back to 'open' + branding reset to classic/#2563EB/blank tagline at the END of testing as instructed.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Run 1 backend lives in /app/backend/server.py: ClinicSettingsUpdate (l.272), ClinicStatusUpdate (l.285), /clinic/banner (l.2143), /clinic/status (l.2174), /search (l.2233), _theme_for (l.2332), prescription PDF route (l.2578). Frontend: SearchPalette.jsx (139 lines), AppLayout.jsx has global-search-trigger + Ctrl+K listener, Settings.jsx has Clinic status card + Branding card with theme cards. Save button testid = settings-save-btn. Run 2 (patient import + microsite + online booking) and Run 3 (subdomain + DOCX) are next. NOTE: /api/search staff overlaps doctors group — flagged for main agent but not blocking.",
+  "rca_of_the_issue": "N/A — no blocking bugs. All spec requirements green. Two non-blocking improvements (staff/doctor overlap in search, missing clinic obj in status warning path) logged for main agent."
+}

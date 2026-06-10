@@ -263,6 +263,85 @@ export default function Settings() {
         </Card>
       )}
 
+      {/* Clinic status card (separate from main form — has own save) */}
+      <Card className="border-slate-200 mb-6" data-testid="status-card">
+        <CardHeader>
+          <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
+            <DoorOpen className="w-5 h-5 text-slate-500" /> Clinic status
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {STATUS_OPTIONS.map((opt) => {
+              const active = statusForm.status === opt.key;
+              const Icon = opt.icon;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setStatusForm((s) => ({ ...s, status: opt.key }))}
+                  className={`rounded-xl border-2 p-3 flex flex-col items-center gap-2 transition-all ${active ? "border-blue-600 bg-blue-50/40" : "border-slate-200 hover:border-slate-300"}`}
+                  data-testid={`status-opt-${opt.key}`}
+                >
+                  <div className={`w-9 h-9 rounded-full flex items-center justify-center border ${opt.color}`}>
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <span className="text-sm font-medium text-slate-800">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {statusForm.status !== "open" && (
+            <>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <Label>Status until (optional)</Label>
+                  <Input
+                    type="date"
+                    value={statusForm.status_until}
+                    onChange={(e) => setStatusForm((s) => ({ ...s, status_until: e.target.value }))}
+                    className="mt-1.5 h-11"
+                    data-testid="status-until-input"
+                  />
+                  <p className="text-xs text-slate-400 mt-1.5">Used to identify affected appointments. Leave blank for next 7 days.</p>
+                </div>
+                <div>
+                  <Label>Message to patients</Label>
+                  <Input
+                    value={statusForm.status_message}
+                    onChange={(e) => setStatusForm((s) => ({ ...s, status_message: e.target.value }))}
+                    maxLength={120}
+                    placeholder="e.g. Closed for Diwali — reopens Nov 5"
+                    className="mt-1.5 h-11"
+                    data-testid="status-message-input"
+                  />
+                </div>
+              </div>
+              <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/60 cursor-pointer hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={statusForm.notify_patients}
+                  onChange={(e) => setStatusForm((s) => ({ ...s, notify_patients: e.target.checked }))}
+                  className="mt-1 w-4 h-4"
+                  data-testid="status-notify-checkbox"
+                />
+                <div>
+                  <div className="text-sm font-medium text-slate-900">Notify affected patients via SMS</div>
+                  <div className="text-xs text-slate-500">Sends MSG91 SMS to patients with scheduled appointments in the closure window. Requires MSG91 configured.</div>
+                </div>
+              </label>
+            </>
+          )}
+          <div className="flex justify-end">
+            <Button type="button" onClick={handleStatusSave} disabled={savingStatus} className="bg-blue-600 hover:bg-blue-700" data-testid="status-save-btn">
+              {savingStatus ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}
+              Save status
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
       <form onSubmit={handleSave}>
         <Card className="border-slate-200 mb-6">
           <CardHeader>
