@@ -21,13 +21,13 @@ function fmtTime(iso) {
 function TokenBadge({ apt }) {
   if (apt?.type === "walk_in") {
     return (
-      <Badge variant="outline" className="bg-purple-50 border-purple-200 text-purple-700 gap-1">
+      <Badge variant="outline" className="bg-purple-50 border-purple-200 text-purple-700 gap-1" data-testid={`walkin-badge-${apt.appointment_id}`}>
         <Hash className="w-3 h-3" /> Walk-in #{apt.queue_number}
       </Badge>
     );
   }
   return (
-    <Badge variant="outline" className="bg-blue-50 border-blue-200 text-blue-700 gap-1">
+    <Badge variant="outline" className="bg-blue-50 border-blue-200 text-blue-700 gap-1" data-testid={`scheduled-badge-${apt.appointment_id}`}>
       <Clock className="w-3 h-3" /> {fmtTime(apt.date_time)}
     </Badge>
   );

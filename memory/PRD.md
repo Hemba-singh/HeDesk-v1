@@ -17,6 +17,16 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ## Implemented (2026-04-26 / 2026-05-10 / 2026-06-05)
 
+### Phase B: Queue Management (2026-06-10)
+- **Queue data model** — `queue_status` field on appointments (`waiting` / `in_progress` / `done` / `skipped`); walk-ins auto-start as `waiting`
+- **Endpoints** — `GET /api/queue/today?doctor_id=`, `PUT /api/appointments/{id}/check-in`, `PUT /api/appointments/{id}/queue-status`, `POST /api/queue/call-next?doctor_id=`
+- **Queue page (`/queue`)** — Live "Now Serving" big card, KPI counts (waiting / in-consultation / done / skipped), Waiting list with rank numbers + skip, Completed list, Re-queue from skipped, auto-refresh every 15s
+- **One-tap workflow** — `Call next` button atomically marks current `in_progress` as `done` + promotes next `waiting` (walk-ins prioritized by queue_number, scheduled by time)
+- **Check-in on /appointments** — `Check in` button on scheduled cards adds them to queue; "In queue · waiting" badge shown
+- **Dashboard widget** — "Now serving" + waiting count + Open queue button (only when queue non-empty)
+- **Branding** — New HeDesk logo image, subtitle changed to "Practice Manager"
+- **Verified** — `testing_agent_v3` iteration_8: Backend 14/14, Frontend ~95% (1 LOW testid added post-test)
+
 ### Phase A: Doctor Appointment Management (2026-06-05)
 - **Doctor schedules** — `db.doctor_schedules` collection per (clinic, doctor); weekly hours per weekday with multiple blocks/day, configurable slot duration (5–60 min), leave dates
 - **Endpoints** — `GET/PUT /api/schedules/{doctor_id}`, `GET /api/schedules`, `GET /api/doctors`, `GET /api/slots?doctor_id=&date=`, `POST /api/appointments/walk-in`, `PUT /api/appointments/{id}/reschedule`, `GET /api/reports/doctors`
