@@ -1,0 +1,43 @@
+{
+  "summary": "Run 3 Branding Suite (DOCX + subdomain microsite + clinic-status affected_count): 15/15 backend tests PASSED; frontend integration verified (invoice docx-{id} & rx pdf-rx-{id}/docx-rx-{id} all trigger correct downloads; path-based microsite navigation preserves /c/sanathoi basePath). detectMicrositeSlug logic verified via static review.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "PatientDetail Prescriptions card", "issues": [".docx button uses tiny 10px text without an icon — looks a bit awkward next to the icon buttons; consider a FileText icon for visual parity with PDF."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_run3_docx_subdomain.py",
+    "/app/test_reports/pytest/run3_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py now 3361 lines — well past the 700-line guideline. Splitting into routers (auth, patients, appointments, invoices, prescriptions, microsite, csv, clinic, branding/docx) is overdue.",
+    "_generate_invoice_docx_bytes & _generate_prescription_docx_bytes have ~80% duplicated header/footer block (clinic name, primary color, address, license). Extract _docx_header(doc, clinic) helper to honor DRY.",
+    "In update_clinic_status (line ~2269-2272), the MSG91-unconfigured branch re-fetches the clinic AFTER already loading it one line above; the duplicate find_one is wasteful (minor).",
+    "downloadDocx in Billing.jsx & downloadRxFile in PatientDetail.jsx both reimplement the same fetch-blob-anchor-click pattern; extract a useFileDownload hook (or util) to dedupe (will also help with error handling consistency).",
+    "Invoice DOCX route is dependency-guarded by require_admin_or_doctor while Rx DOCX uses get_current_user — confirmed intentional per spec, but worth documenting on the endpoints as a docstring so future changes don't silently widen access.",
+    "detectMicrositeSlug regex `/^([a-z0-9-]+)\\.(hedesk\\.(in|help))$/i` is case-insensitive in match but lowercases candidate before exclusion check — correct. However, it does NOT handle `hedesk.in` apex itself (no subdomain) which is the intended landing — fine. No issue, just noting for completeness."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_run3_docx_subdomain.py"
+  ],
+  "success_rate": {"backend": "100% (15/15)", "frontend": "100% (all DOCX/PDF integration buttons verified end-to-end)"},
+  "test_credentials": "doctor@demo.com/demo123, receptionist@demo.com/demo123, superadmin@hedesk.com/admin123. Demo slug='sanathoi'. Existing invoice/prescription IDs pulled at test time via GET /api/invoices?limit=1 and /api/prescriptions?limit=1.",
+  "seed_data_creation": "Tests mutate clinic primary_color to #A1B2C3 then #7E22CE (final value left as #7E22CE on demo clinic). Clinic status is toggled closed→open during affected_count test and restored to open at end. No new patients or invoices created.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Run 3 features fully verified: (1) /api/invoices/{id}/docx returns valid DOCX (PK + [Content_Types].xml + correct MIME); receptionist=403, super_admin=404 cross-clinic. (2) /api/prescriptions/{id}/docx works for doctor & receptionist (uses get_current_user). (3) Primary color from PUT /api/clinic/settings shows up as w:color w:val=\"<HEX>\" inside word/document.xml. (4) PUT /api/clinic/status always returns affected_count — even when MSG91 unconfigured (notified:0 + warning) and on the success path. (5) Frontend: Billing has docx-{invoice_id} buttons triggering DOCX downloads; PatientDetail prescriptions tab has both pdf-rx-{id} and docx-rx-{id} buttons working. (6) Path-based microsite /c/sanathoi still works; Doctors nav goes to /c/sanathoi/doctors (basePath preserved). (7) Subdomain routing logic in detectMicrositeSlug() reviewed statically: returns 'sanathoi' for sanathoi.hedesk.in, null for www.hedesk.in / app.hedesk.help / clinic-dashboard-83.preview.emergentagent.com — correct.",
+  "subdomain_static_review": {
+    "function": "detectMicrositeSlug @ /app/frontend/src/App.js:53-62",
+    "checks": [
+      "sanathoi.hedesk.in -> regex match group=sanathoi; not in exclusion list -> returns 'sanathoi' ✓",
+      "www.hedesk.in -> match group=www; in exclusion list -> returns null ✓",
+      "app.hedesk.help -> match group=app; in exclusion list -> returns null ✓",
+      "clinic-dashboard-83.preview.emergentagent.com -> regex does NOT match (suffix mismatch) -> returns null ✓"
+    ],
+    "verdict": "Logic correct. AppRouter mounts microsite at root only when slug detected; otherwise normal app routes are served."
+  }
+}

@@ -67,7 +67,6 @@ export default function Billing() {
 
   const downloadPdf = (invoice_id) => {
     const url = `${BACKEND_URL}/api/invoices/${invoice_id}/pdf`;
-    // Use fetch with credentials so cookie auth works, then download
     fetch(url, { credentials: "include" })
       .then((r) => r.blob())
       .then((blob) => {
@@ -79,6 +78,21 @@ export default function Billing() {
         URL.revokeObjectURL(u);
       })
       .catch(() => toast.error("PDF download failed"));
+  };
+
+  const downloadDocx = (invoice_id) => {
+    const url = `${BACKEND_URL}/api/invoices/${invoice_id}/docx`;
+    fetch(url, { credentials: "include" })
+      .then((r) => r.blob())
+      .then((blob) => {
+        const u = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = u;
+        a.download = `invoice-${invoice_id.slice(-8)}.docx`;
+        a.click();
+        URL.revokeObjectURL(u);
+      })
+      .catch(() => toast.error("DOCX download failed"));
   };
 
   if (loading || !summary) {
@@ -242,6 +256,16 @@ export default function Billing() {
                           className="h-8 w-8 p-0"
                         >
                           <Download className="w-4 h-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => downloadDocx(inv.invoice_id)}
+                          title="Download DOCX"
+                          data-testid={`docx-${inv.invoice_id}`}
+                          className="h-8 px-2 text-xs font-semibold text-slate-500"
+                        >
+                          .docx
                         </Button>
                         <Button
                           size="sm"

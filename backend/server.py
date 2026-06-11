@@ -2251,6 +2251,7 @@ async def update_clinic_status(payload: ClinicStatusUpdate, user: dict = Depends
 
     notified = 0
     failed = 0
+    affected_count = 0
     if payload.notify_patients and payload.status != "open":
         # Find scheduled appointments in the closure window (today → status_until, or next 7 days)
         start = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00")
@@ -2263,11 +2264,12 @@ async def update_clinic_status(payload: ClinicStatusUpdate, user: dict = Depends
             "status": "scheduled",
             "date_time": {"$gte": start, "$lte": end},
         }, {"_id": 0}).to_list(1000)
+        affected_count = len(affected)
 
         clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
         if not (MSG91_AUTH_KEY and MSG91_TEMPLATE_ID):
             clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
-            return {"ok": True, "status": payload.status, "clinic": clinic, "affected_count": len(affected),
+            return {"ok": True, "status": payload.status, "clinic": clinic, "affected_count": affected_count,
                     "notified": 0, "failed": 0,
                     "warning": "MSG91 not configured — affected patients NOT notified. Configure MSG91_AUTH_KEY/TEMPLATE_ID in backend .env."}
 
@@ -2288,7 +2290,8 @@ async def update_clinic_status(payload: ClinicStatusUpdate, user: dict = Depends
                 failed += 1
 
     clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
-    return {"ok": True, "status": payload.status, "clinic": clinic, "notified": notified, "failed": failed}
+    return {"ok": True, "status": payload.status, "clinic": clinic,
+            "affected_count": affected_count, "notified": notified, "failed": failed}
 
 # ----------------------- Global Search -----------------------
 def _safe_regex(q: str) -> str:
@@ -2993,6 +2996,214 @@ async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_adm
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename=invoice-{invoice_id[-8:]}.pdf'},
+    )
+
+# ----------------------- DOCX Exports -----------------------
+def _hex_to_rgb(hex_str: str):
+    h = (hex_str or "#2563EB").lstrip("#")
+    if len(h) != 6:
+        h = "2563EB"
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+def _generate_invoice_docx_bytes(invoice: dict, clinic: dict, patient: dict, visit: Optional[dict]) -> bytes:
+    from docx import Document
+    from docx.shared import Pt, RGBColor, Cm
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    primary_hex = clinic.get("primary_color") or "#2563EB"
+    r, g, b = _hex_to_rgb(primary_hex)
+    doc = Document()
+    for sec in doc.sections:
+        sec.top_margin = Cm(1.5); sec.bottom_margin = Cm(1.5)
+        sec.left_margin = Cm(2); sec.right_margin = Cm(2)
+
+    # Clinic name heading
+    title = doc.add_paragraph()
+    run = title.add_run(clinic.get("name", "Clinic"))
+    run.bold = True; run.font.size = Pt(22)
+    run.font.color.rgb = RGBColor(r, g, b)
+
+    if clinic.get("address"):
+        p = doc.add_paragraph(); p.add_run(clinic["address"]).font.size = Pt(9)
+    meta_bits = []
+    if clinic.get("phone"): meta_bits.append(f"Phone: {clinic['phone']}")
+    if clinic.get("gstin"): meta_bits.append(f"GSTIN: {clinic['gstin']}")
+    if meta_bits:
+        p = doc.add_paragraph(); p.add_run(" | ".join(meta_bits)).font.size = Pt(9)
+
+    doc.add_paragraph()
+
+    # Invoice header row
+    hdr = doc.add_paragraph()
+    hdr_run = hdr.add_run("INVOICE")
+    hdr_run.bold = True; hdr_run.font.size = Pt(18)
+    info = doc.add_paragraph()
+    info.add_run(f"Invoice #: {invoice['invoice_id'][-12:].upper()}\n").font.size = Pt(10)
+    if invoice.get("created_at"):
+        info.add_run(f"Date: {invoice['created_at'][:10]}\n").font.size = Pt(10)
+    status_run = info.add_run(f"Status: {invoice.get('status','unpaid').upper()}")
+    status_run.bold = True; status_run.font.size = Pt(11)
+    status_run.font.color.rgb = RGBColor(0x10, 0xB9, 0x81) if invoice.get("status") == "paid" else RGBColor(0xF5, 0x9E, 0x0B)
+
+    # Bill to
+    doc.add_paragraph()
+    p = doc.add_paragraph(); p.add_run("Bill To").bold = True
+    doc.add_paragraph(patient.get("name", "Patient"))
+    if patient.get("phone"):
+        doc.add_paragraph(patient["phone"])
+
+    # Items table
+    doc.add_paragraph()
+    table = doc.add_table(rows=2, cols=2)
+    table.style = "Light Grid"
+    hdr_cells = table.rows[0].cells
+    hdr_cells[0].text = "Description"
+    hdr_cells[1].text = "Amount (INR)"
+    for cell in hdr_cells:
+        for p in cell.paragraphs:
+            for run in p.runs:
+                run.bold = True
+    desc = "Consultation"
+    if visit and visit.get("diagnosis"):
+        desc = f"Consultation - {visit['diagnosis'][:80]}"
+    row = table.rows[1].cells
+    row[0].text = desc
+    row[1].text = f"Rs {invoice['amount']:.2f}"
+
+    # Total
+    doc.add_paragraph()
+    total = doc.add_paragraph()
+    tr1 = total.add_run("Total: "); tr1.bold = True; tr1.font.size = Pt(14)
+    tr2 = total.add_run(f"Rs {invoice['amount']:.2f}")
+    tr2.bold = True; tr2.font.size = Pt(14)
+    tr2.font.color.rgb = RGBColor(r, g, b)
+
+    # Footer
+    doc.add_paragraph()
+    foot = doc.add_paragraph()
+    foot_run = foot.add_run(f"Generated by HeDesk - {clinic.get('name', '')}")
+    foot_run.italic = True; foot_run.font.size = Pt(9)
+    foot_run.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+    if clinic.get("license_number"):
+        p = doc.add_paragraph(); r2 = p.add_run(f"License: {clinic['license_number']}")
+        r2.italic = True; r2.font.size = Pt(9); r2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+    if clinic.get("tagline"):
+        p = doc.add_paragraph(); r2 = p.add_run(clinic["tagline"])
+        r2.italic = True; r2.font.size = Pt(9); r2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+
+    buf = io.BytesIO(); doc.save(buf); buf.seek(0); return buf.read()
+
+def _generate_prescription_docx_bytes(presc: dict, clinic: dict, patient: dict, doctor: Optional[dict]) -> bytes:
+    from docx import Document
+    from docx.shared import Pt, RGBColor, Cm
+    primary_hex = clinic.get("primary_color") or "#2563EB"
+    r, g, b = _hex_to_rgb(primary_hex)
+    doc = Document()
+    for sec in doc.sections:
+        sec.top_margin = Cm(1.5); sec.bottom_margin = Cm(1.5)
+        sec.left_margin = Cm(2); sec.right_margin = Cm(2)
+
+    title = doc.add_paragraph()
+    run = title.add_run(clinic.get("name", "Clinic"))
+    run.bold = True; run.font.size = Pt(22)
+    run.font.color.rgb = RGBColor(r, g, b)
+    if clinic.get("address"):
+        p = doc.add_paragraph(); p.add_run(clinic["address"]).font.size = Pt(9)
+    doc.add_paragraph()
+
+    rx = doc.add_paragraph()
+    rx_run = rx.add_run("Rx")
+    rx_run.bold = True; rx_run.font.size = Pt(36); rx_run.font.color.rgb = RGBColor(r, g, b)
+
+    # Patient block
+    info = doc.add_paragraph()
+    info.add_run(f"Patient: {patient.get('name', '')}\n").bold = True
+    bits = []
+    if patient.get("age"): bits.append(f"{patient['age']} yrs")
+    if patient.get("gender"): bits.append(str(patient["gender"]).capitalize())
+    if patient.get("phone"): bits.append(patient["phone"])
+    info.add_run(" | ".join(bits) + "\n").font.size = Pt(10)
+    info.add_run(f"Date: {(presc.get('date') or '')[:10]}").font.size = Pt(10)
+
+    if presc.get("diagnosis"):
+        p = doc.add_paragraph()
+        p.add_run("Diagnosis: ").bold = True
+        p.add_run(presc["diagnosis"])
+
+    # Medicines table
+    meds = presc.get("medicines") or []
+    if meds:
+        doc.add_paragraph()
+        table = doc.add_table(rows=1 + len(meds), cols=4)
+        table.style = "Light Grid"
+        hdr = table.rows[0].cells
+        for i, h in enumerate(["Medicine", "Dosage", "Frequency", "Duration"]):
+            hdr[i].text = h
+            for p in hdr[i].paragraphs:
+                for run in p.runs:
+                    run.bold = True
+        for idx, m in enumerate(meds):
+            row = table.rows[idx + 1].cells
+            row[0].text = (m.get("name") or "")
+            row[1].text = (m.get("dosage") or "")
+            row[2].text = (m.get("frequency") or "")
+            row[3].text = (m.get("duration") or "")
+        # Instructions notes after table
+        for m in meds:
+            if (m.get("instructions") or "").strip():
+                p = doc.add_paragraph()
+                r2 = p.add_run(f"- {m.get('name', '')}: {m['instructions']}")
+                r2.italic = True; r2.font.size = Pt(9)
+                r2.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
+    if presc.get("notes"):
+        doc.add_paragraph()
+        p = doc.add_paragraph()
+        p.add_run("Notes: ").bold = True
+        p.add_run(presc["notes"])
+
+    # Signature
+    doc.add_paragraph()
+    doc.add_paragraph()
+    sig = doc.add_paragraph()
+    sig_name = (doctor or {}).get("name") or presc.get("doctor_name") or "Doctor"
+    sig.add_run("_" * 30 + "\n").font.size = Pt(9)
+    sig_run = sig.add_run(f"Dr. {sig_name}" if not sig_name.lower().startswith("dr") else sig_name)
+    sig_run.font.size = Pt(10); sig_run.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+    if clinic.get("license_number"):
+        sig.add_run(f"\nLicense: {clinic['license_number']}").font.size = Pt(9)
+
+    buf = io.BytesIO(); doc.save(buf); buf.seek(0); return buf.read()
+
+@api_router.get("/invoices/{invoice_id}/docx")
+async def download_invoice_docx(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
+    visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
+    data = _generate_invoice_docx_bytes(inv, clinic, patient, visit)
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename=invoice-{invoice_id[-8:]}.docx'},
+    )
+
+@api_router.get("/prescriptions/{prescription_id}/docx")
+async def download_prescription_docx(prescription_id: str, user: dict = Depends(get_current_user)):
+    presc = await db.prescriptions.find_one({"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not presc:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    patient = await db.patients.find_one({"patient_id": presc.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    doctor = None
+    if presc.get("doctor_id"):
+        doctor = await db.users.find_one({"user_id": presc["doctor_id"]}, {"_id": 0, "password_hash": 0})
+    data = _generate_prescription_docx_bytes(presc, clinic, patient, doctor)
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.docx'},
     )
 
 @api_router.get("/public/invoice/{token}/pdf")

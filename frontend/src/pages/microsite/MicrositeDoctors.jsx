@@ -5,7 +5,7 @@ import { Card, CardContent } from "../../components/ui/card";
 import { Stethoscope, Loader2 } from "lucide-react";
 
 export default function MicrositeDoctors() {
-  const { clinic, slug } = useMicrositeContext();
+  const { clinic, slug, basePath } = useMicrositeContext();
   const [doctors, setDoctors] = useState([]);
   const [loading, setLoading] = useState(true);
   const primary = clinic.primary_color || "#2563EB";
@@ -33,7 +33,7 @@ export default function MicrositeDoctors() {
                 <div className="font-semibold text-slate-900 text-lg" style={{ fontFamily: "Manrope" }}>{d.name}</div>
                 <div className="text-xs uppercase tracking-wide text-slate-400 mt-1 mb-4">{d.role}</div>
                 <Link
-                  to={`/c/${slug}/book?doctor=${d.user_id}`}
+                  to={`${basePath}/book?doctor=${d.user_id}`}
                   className="inline-flex items-center gap-2 text-sm font-medium hover:underline"
                   style={{ color: primary }}
                   data-testid={`microsite-doctor-book-${d.user_id}`}

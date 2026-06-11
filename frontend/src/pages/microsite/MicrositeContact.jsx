@@ -5,7 +5,7 @@ import { Card, CardContent } from "../../components/ui/card";
 import { MapPin, Phone, Calendar } from "lucide-react";
 
 export default function MicrositeContact() {
-  const { clinic, slug } = useMicrositeContext();
+  const { clinic, slug, basePath } = useMicrositeContext();
   const primary = clinic.primary_color || "#2563EB";
   return (
     <div data-testid="microsite-contact">
@@ -37,7 +37,7 @@ export default function MicrositeContact() {
           )}
           <div className="pt-4 border-t border-slate-100">
             <Link
-              to={`/c/${slug}/book`}
+              to={`${basePath}/book`}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-white font-medium"
               style={{ backgroundColor: primary }}
             >

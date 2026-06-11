@@ -7,7 +7,7 @@ import { Calendar, ShieldCheck, Clock, Heart, ArrowRight } from "lucide-react";
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
 export default function MicrositeHome() {
-  const { clinic, slug } = useMicrositeContext();
+  const { clinic, slug, basePath } = useMicrositeContext();
   const primary = clinic.primary_color || "#2563EB";
   return (
     <div className="space-y-12" data-testid="microsite-home">
@@ -33,7 +33,7 @@ export default function MicrositeHome() {
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
             <Link
-              to={`/c/${slug}/book`}
+              to={`${basePath}/book`}
               className="inline-flex items-center gap-2 px-5 py-3 rounded-lg text-white font-semibold shadow-sm hover:shadow transition-shadow"
               style={{ backgroundColor: primary }}
               data-testid="hero-book-btn"
@@ -41,7 +41,7 @@ export default function MicrositeHome() {
               <Calendar className="w-4 h-4" /> Book an appointment <ArrowRight className="w-4 h-4" />
             </Link>
             <Link
-              to={`/c/${slug}/doctors`}
+              to={`${basePath}/doctors`}
               className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-white border border-slate-200 text-slate-700 font-medium hover:border-slate-300"
             >
               Meet our doctors

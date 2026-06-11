@@ -49,10 +49,40 @@ function PostLoginRedirect() {
   return <Navigate to="/dashboard" replace />;
 }
 
+// Subdomain microsite detection — if host is <slug>.hedesk.in render microsite at root
+function detectMicrositeSlug() {
+  if (typeof window === "undefined") return null;
+  const host = window.location.hostname;
+  // Match {slug}.hedesk.in or {slug}.hedesk.help (any future apex), but NOT www/app/admin
+  const m = host.match(/^([a-z0-9-]+)\.(hedesk\.(in|help))$/i);
+  if (!m) return null;
+  const candidate = m[1].toLowerCase();
+  if (["www", "app", "admin", "api", "dashboard"].includes(candidate)) return null;
+  return candidate;
+}
+
 function AppRouter() {
   const location = useLocation();
   if (location.hash?.includes("session_id=")) {
     return <AuthCallback />;
+  }
+  const micrositeSlug = detectMicrositeSlug();
+  if (micrositeSlug) {
+    // Strip leading slash from path so microsite sub-routes work via base path = /
+    const sub = location.pathname.replace(/^\/+/, "");
+    return (
+      <Routes>
+        <Route path="/" element={<MicrositeLayout subdomainSlug={micrositeSlug} />}>
+          <Route index element={<MicrositeHome />} />
+          <Route path="about" element={<MicrositeAbout />} />
+          <Route path="doctors" element={<MicrositeDoctors />} />
+          <Route path="services" element={<MicrositeServices />} />
+          <Route path="contact" element={<MicrositeContact />} />
+          <Route path="book" element={<MicrositeBook />} />
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    );
   }
 
   return (

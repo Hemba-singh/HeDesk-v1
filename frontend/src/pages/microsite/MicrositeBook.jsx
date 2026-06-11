@@ -13,7 +13,7 @@ import { CheckCircle2, Loader2, AlertCircle, ArrowLeft, Calendar as CalIcon, Use
 const today = () => new Date().toISOString().slice(0, 10);
 
 export default function MicrositeBook() {
-  const { clinic, slug } = useMicrositeContext();
+  const { clinic, slug, basePath } = useMicrositeContext();
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const initialDoctor = search.get("doctor") || "";
@@ -103,7 +103,7 @@ export default function MicrositeBook() {
               <Row label="Booking ID" value={apt.appointment_id.slice(-8).toUpperCase()} mono />
             </div>
             <div className="mt-6 flex gap-2 justify-center">
-              <Button variant="outline" onClick={() => navigate(`/c/${slug}`)}>Back to home</Button>
+              <Button variant="outline" onClick={() => navigate(basePath || "/")}>Back to home</Button>
               <Button onClick={() => { setResult(null); setPicked(""); }} style={{ backgroundColor: primary, color: "white" }}>
                 Book another
               </Button>
@@ -116,7 +116,7 @@ export default function MicrositeBook() {
 
   return (
     <div className="max-w-3xl mx-auto" data-testid="microsite-book">
-      <button onClick={() => navigate(`/c/${slug}`)} className="text-sm text-slate-500 hover:text-slate-900 flex items-center gap-1 mb-4" data-testid="back-link">
+      <button onClick={() => navigate(basePath || "/")} className="text-sm text-slate-500 hover:text-slate-900 flex items-center gap-1 mb-4" data-testid="back-link">
         <ArrowLeft className="w-4 h-4" /> Back
       </button>
       <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 mb-1" style={{ fontFamily: "Manrope" }}>Book an appointment</h1>

@@ -36,10 +36,13 @@ import {
   Pill,
   Printer,
   Eye,
+  Download,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PatientDialog } from "./Patients";
 import PrescriptionDialog from "../components/PrescriptionDialog";
+
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 import PrescriptionView from "../components/PrescriptionView";
 
 export default function PatientDetail() {
@@ -107,6 +110,21 @@ export default function PatientDetail() {
       toast.error("Failed");
       load(); // refetch on error to restore
     }
+  };
+
+  const downloadRxFile = (id, fmt) => {
+    const url = `${BACKEND_URL}/api/prescriptions/${id}/${fmt}`;
+    fetch(url, { credentials: "include" })
+      .then((r) => { if (!r.ok) throw new Error(); return r.blob(); })
+      .then((blob) => {
+        const u = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = u;
+        a.download = `rx-${id.slice(-8)}.${fmt}`;
+        a.click();
+        URL.revokeObjectURL(u);
+      })
+      .catch(() => toast.error(`${fmt.toUpperCase()} download failed`));
   };
 
   return (
@@ -263,6 +281,12 @@ export default function PatientDetail() {
                     <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                       <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openRxView(rx)} data-testid={`view-rx-${rx.prescription_id}`} title="View & print">
                         <Eye className="w-4 h-4" />
+                      </Button>
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => downloadRxFile(rx.prescription_id, "pdf")} data-testid={`pdf-rx-${rx.prescription_id}`} title="Download PDF">
+                        <Download className="w-4 h-4" />
+                      </Button>
+                      <Button variant="ghost" size="sm" className="h-8 px-2 text-[10px] font-semibold text-slate-500" onClick={() => downloadRxFile(rx.prescription_id, "docx")} data-testid={`docx-rx-${rx.prescription_id}`} title="Download DOCX">
+                        .docx
                       </Button>
                       <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => deleteRx(rx.prescription_id)} data-testid={`delete-rx-${rx.prescription_id}`} title="Delete">
                         <Trash2 className="w-4 h-4 text-slate-400 hover:text-red-600" />

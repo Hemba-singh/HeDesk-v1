@@ -18,13 +18,18 @@ const NAV = [
 export const useMicrositeContext = () => React.useContext(MicrositeCtx);
 const MicrositeCtx = React.createContext({ clinic: null, slug: "" });
 
-export default function MicrositeLayout() {
-  const { slug } = useParams();
+export default function MicrositeLayout({ subdomainSlug }) {
+  const params = useParams();
+  const slug = subdomainSlug || params.slug;
   const location = useLocation();
   const navigate = useNavigate();
   const [clinic, setClinic] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  // When rendered from subdomain, base path is "/" not "/c/<slug>"
+  const basePath = subdomainSlug ? "" : `/c/${slug}`;
+  const homePath = basePath || "/";
 
   useEffect(() => {
     setLoading(true);
@@ -50,15 +55,15 @@ export default function MicrositeLayout() {
   }
 
   const primary = clinic.primary_color || "#2563EB";
-  const sub = location.pathname.replace(`/c/${slug}`, "").replace(/^\//, "") || "";
+  const sub = location.pathname.replace(homePath === "/" ? "" : homePath, "").replace(/^\//, "") || "";
 
   return (
-    <MicrositeCtx.Provider value={{ clinic, slug }}>
+    <MicrositeCtx.Provider value={{ clinic, slug, basePath, homePath }}>
       <div className="min-h-screen bg-slate-50" data-testid="microsite-root" style={{ "--primary": primary }}>
         {/* Top bar */}
         <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
           <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
-            <Link to={`/c/${slug}`} className="flex items-center gap-3" data-testid="microsite-home-link">
+            <Link to={homePath} className="flex items-center gap-3" data-testid="microsite-home-link">
               {clinic.logo_file_id ? (
                 <img
                   src={`${BACKEND_URL}/api/public/files/${clinic.logo_file_id}`}
@@ -81,7 +86,7 @@ export default function MicrositeLayout() {
                 return (
                   <Link
                     key={n.to || "home"}
-                    to={`/c/${slug}${n.to ? "/" + n.to : ""}`}
+                    to={`${basePath}${n.to ? "/" + n.to : "/"}`.replace(/\/+$/, basePath ? "" : "/")}
                     className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${active ? "text-white" : "text-slate-600 hover:text-slate-900"}`}
                     style={active ? { backgroundColor: primary } : {}}
                     data-testid={`microsite-nav-${n.to || "home"}`}
@@ -92,7 +97,7 @@ export default function MicrositeLayout() {
               })}
             </nav>
             <button
-              onClick={() => navigate(`/c/${slug}/book`)}
+              onClick={() => navigate(`${basePath}/book`)}
               className="text-white text-sm font-semibold px-4 py-2 rounded-lg shadow-sm hover:shadow transition-shadow"
               style={{ backgroundColor: primary }}
               data-testid="microsite-book-cta"
@@ -108,7 +113,7 @@ export default function MicrositeLayout() {
                 return (
                   <Link
                     key={n.to || "home"}
-                    to={`/c/${slug}${n.to ? "/" + n.to : ""}`}
+                    to={`${basePath}${n.to ? "/" + n.to : "/"}`.replace(/\/+$/, basePath ? "" : "/")}
                     className={`px-2.5 py-1 rounded text-xs font-medium ${active ? "text-white" : "text-slate-600"}`}
                     style={active ? { backgroundColor: primary } : {}}
                   >
