@@ -37,6 +37,7 @@ import {
   Printer,
   Eye,
   Download,
+  FileText,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PatientDialog } from "./Patients";
@@ -285,8 +286,8 @@ export default function PatientDetail() {
                       <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => downloadRxFile(rx.prescription_id, "pdf")} data-testid={`pdf-rx-${rx.prescription_id}`} title="Download PDF">
                         <Download className="w-4 h-4" />
                       </Button>
-                      <Button variant="ghost" size="sm" className="h-8 px-2 text-[10px] font-semibold text-slate-500" onClick={() => downloadRxFile(rx.prescription_id, "docx")} data-testid={`docx-rx-${rx.prescription_id}`} title="Download DOCX">
-                        .docx
+                      <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => downloadRxFile(rx.prescription_id, "docx")} data-testid={`docx-rx-${rx.prescription_id}`} title="Download DOCX">
+                        <FileText className="w-4 h-4 text-slate-500" />
                       </Button>
                       <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => deleteRx(rx.prescription_id)} data-testid={`delete-rx-${rx.prescription_id}`} title="Delete">
                         <Trash2 className="w-4 h-4 text-slate-400 hover:text-red-600" />

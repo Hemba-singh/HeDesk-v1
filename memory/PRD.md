@@ -17,6 +17,13 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ## Implemented (2026-04-26 / 2026-05-10 / 2026-06-05)
 
+### Branding Suite — Run 3 (2026-06-11)
+- **DOCX export** — `python-docx` integrated. New endpoints: `GET /api/invoices/{id}/docx` (admin/doctor) and `GET /api/prescriptions/{id}/docx` (all roles). DOCX honors clinic `primary_color` + tagline + license + medicines table for Rx.
+- **Subdomain microsite** — `detectMicrositeSlug()` in `App.js` matches `<slug>.hedesk.in` / `<slug>.hedesk.help` (excluding www/app/admin/api/dashboard). When detected, microsite mounts at root path. `MicrositeLayout` accepts `subdomainSlug` prop and exposes `basePath` via context; child pages use `basePath` for navigation. Path-based `/c/<slug>` continues to work unchanged.
+- **Closure broadcast polish** — `PUT /api/clinic/status` now always returns `affected_count` (both configured + unconfigured paths) for consistent UI handling.
+- **UI polish** — DOCX download buttons added next to existing PDF buttons in Billing (`docx-{id}`) and PatientDetail Rx tab (`docx-rx-{id}`).
+- **Verified** — `testing_agent_v3` iteration_11: Backend 15/15, Frontend 100%. Static review of subdomain regex confirmed correct.
+
 ### Branding Suite — Run 2 (2026-06-11)
 - **Clinic slug** — auto-generated on signup from clinic name, unique, editable via `PUT /api/clinic/slug` (admin/doctor, 409 on collision). Legacy clinics get slugs backfilled on first settings read.
 - **Public microsite** — `/c/<slug>` routes outside auth: Home (hero + features), About (location + status), Doctors (with per-doctor book deep-link), Services, Contact, Book. Branded with clinic primary_color, logo, banner, tagline.
