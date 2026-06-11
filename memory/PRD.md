@@ -17,6 +17,15 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ## Implemented (2026-04-26 / 2026-05-10 / 2026-06-05)
 
+### Branding Suite — Run 2 (2026-06-11)
+- **Clinic slug** — auto-generated on signup from clinic name, unique, editable via `PUT /api/clinic/slug` (admin/doctor, 409 on collision). Legacy clinics get slugs backfilled on first settings read.
+- **Public microsite** — `/c/<slug>` routes outside auth: Home (hero + features), About (location + status), Doctors (with per-doctor book deep-link), Services, Contact, Book. Branded with clinic primary_color, logo, banner, tagline.
+- **Public booking endpoints** — `GET /api/public/clinic/{slug}` (profile), `/doctors`, `/slots`, `POST /book`. No login. Auto-creates patient if phone is new; collision-checks slot; 409 when clinic.status != open.
+- **Booking confirmation SMS** — uses existing MSG91 helper. When unconfigured returns `sms_sent: false` instead of erroring.
+- **Patient CSV import** — `POST /api/patients/import/preview` (multipart) returns parsed rows with duplicate flags (by phone last-10) + summary KPIs. `POST /api/patients/import?skip_duplicates=true` commits. Max 5MB / 5000 rows. Receptionist 403. UI: import dialog with file picker → preview table with status (Ready / Duplicate / Error) → commit → result card.
+- **Settings UI** — new "Public microsite" card with editable slug input, Save / Copy / Open link.
+- **Verified** — `testing_agent_v3` iteration_10: Backend 20/20, Frontend 100%.
+
 ### Branding Suite — Run 1 (2026-06-10)
 - **Branding** — extended `ClinicSettingsUpdate` with `banner_file_id`, `primary_color` (hex), `tagline`, `pdf_theme` (classic | modern | bold). New `POST /api/clinic/banner` upload (10MB max, PNG/JPG/WebP).
 - **Custom PDF templates** — invoice + prescription PDFs honor `primary_color` and 3 layout presets (classic = solid header, modern = left accent strip, bold = oversized banner). Tagline rendered in footer. NEW `GET /api/prescriptions/{id}/pdf` returns ReportLab-rendered prescription with Rx symbol, medicines table, doctor signature.
