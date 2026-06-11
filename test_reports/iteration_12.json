@@ -1,0 +1,103 @@
+{
+  "summary": "Iteration 12 (POST-REFACTOR REGRESSION): Verified pure structural split of monolithic server.py (3360→65 lines) into core.py + routes/*.py. Found and FIXED 4 refactor regressions (3 backend + 1 frontend compile error). After fixes: 185/189 backend tests PASSED (4 remaining failures are pre-existing test/config drift verified against server_old.py — NOT refactor regressions). Frontend smoke check: login, dashboard, appointments, queue, patients, billing, settings, microsite all load cleanly.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "regressions_found_and_fixed": [
+    {
+      "file": "/app/backend/core.py",
+      "regression": "StripeCheckout & CheckoutSessionRequest imported but missing from __all__ list → `from core import *` in routes/billing.py raised NameError → /api/payments/stripe/checkout-session returned 500.",
+      "fix": "Added 'StripeCheckout' and 'CheckoutSessionRequest' to __all__ list (line ~493).",
+      "priority": "HIGH"
+    },
+    {
+      "file": "/app/backend/server.py",
+      "regression": "CORSMiddleware imported in core.py but app.add_middleware(CORSMiddleware,...) was completely dropped from refactored server.py. Old server registered it on the FastAPI app — silently masked because preview URL is same-origin via Kubernetes ingress, but any cross-origin frontend (subdomain microsite, separate dev origin) would break.",
+      "fix": "Re-added app.add_middleware(CORSMiddleware, allow_origin_regex='.*', allow_credentials=True, allow_methods=['*'], allow_headers=['*']) after include_router.",
+      "priority": "HIGH"
+    },
+    {
+      "file": "/app/backend/server.py",
+      "regression": "/api/system/integrations endpoint was dropped during refactor. Settings.jsx (line 70) calls it; .catch() hides the 404 but the integrations status card on Settings page shows nothing.",
+      "fix": "Re-added @api_router.get('/system/integrations') returning the same shape as server_old.py:3337-3350 (msg91/razorpay/stripe/resend/object_storage configured booleans).",
+      "priority": "MEDIUM"
+    },
+    {
+      "file": "/app/backend/server.py",
+      "regression": "/api/ root endpoint dropped (server_old.py:3333). Minor — only used by old health-check test.",
+      "fix": "Re-added @api_router.get('/') returning {'app':'hedesk','ok':True}.",
+      "priority": "LOW"
+    },
+    {
+      "file": "/app/frontend/src/pages/PatientDetail.jsx",
+      "regression": "Duplicate `FileText` import in lucide-react named import block (lines 32 and 40) → frontend compile failure → entire React app broken with 'Identifier FileText has already been declared' SyntaxError.",
+      "fix": "Removed the duplicate FileText at line 32; kept the one with Download/Eye companions at line 40. Frontend re-compiles cleanly.",
+      "priority": "CRITICAL"
+    }
+  ],
+  "non_regression_failures": [
+    {
+      "test": "test_phase2_backend.py::TestSubscription::test_plans_public",
+      "reason": "Stale assertion: expects basic=799 but core.py PLANS has basic=699 (same as server_old.py:62-65). Plan amount was changed in a prior iteration; test was never updated."
+    },
+    {
+      "test": "test_phase3_backend.py::TestRazorpay::test_create_order_doctor",
+      "reason": "Same price drift — expects 79900 paise (799 INR), actual 69900 (699 INR)."
+    },
+    {
+      "test": "test_hedesk_backend.py::TestAppointments::test_create_appointment_and_conflict (SMS portion)",
+      "reason": "Test expects /api/appointments/sms-reminder to return 200, but MSG91 returns 503 by design when MSG91_AUTH_KEY/TEMPLATE_ID are unset (documented mocked-graceful-skip behavior, identical in server_old.py:1379)."
+    },
+    {
+      "test": "test_phase3_backend.py::TestSmsProGate::test_sms_reminder_pro_doctor_succeeds",
+      "reason": "Same MSG91-unconfigured 503 — pre-existing test assumption mismatch."
+    }
+  ],
+  "test_report_links": [
+    "/app/backend/tests/test_hedesk_backend.py",
+    "/app/backend/tests/test_phase2_backend.py",
+    "/app/backend/tests/test_phase3_backend.py",
+    "/app/backend/tests/test_phase4_prescriptions.py",
+    "/app/backend/tests/test_phaseA_schedules.py",
+    "/app/backend/tests/test_phaseB_queue.py",
+    "/app/backend/tests/test_team_phase5.py",
+    "/app/backend/tests/test_run1_branding.py",
+    "/app/backend/tests/test_run2_microsite_csv.py",
+    "/app/backend/tests/test_run3_docx_subdomain.py",
+    "/app/test_reports/pytest/iter12_full_regression.xml"
+  ],
+  "action_items": [
+    "Optional — Update stale tests to current PLANS pricing (basic=699, pro=899) or remove the amount assertion; tests in test_phase2_backend.py and test_phase3_backend.py still hard-code 799/79900.",
+    "Optional — gate the two MSG91-success assertions on MSG91 env being configured (use pytest.skip when env keys absent) so the suite is green out-of-the-box.",
+    "Optional — Consider whether `from core import *` is the right pattern: route files re-import datetime/timezone/HTTPException/etc anyway. A focused `from core import app, api_router, db, get_current_user, ...` is more explicit and would have surfaced the StripeCheckout omission at import time."
+  ],
+  "critical_code_review_comments": [
+    "core.py __all__ is a maintenance hazard. Anyone adding a new helper or 3rd-party import to core.py must remember to update __all__; the Stripe miss proves it. Consider replacing `from core import *` with explicit imports per route OR replace __all__ with a module-level `globals()` filter that auto-excludes only dunders.",
+    "Two route files (auth.py, appointments.py, others) have IDENTICAL prelude: `from datetime import datetime, timezone, timedelta / from fastapi import HTTPException, Depends, Request, Response, UploadFile, File, Query / from fastapi.responses import StreamingResponse, Response as FastResponse / import os, uuid, io, csv, re, hmac, hashlib, secrets, asyncio, jwt, bcrypt, requests, resend, razorpay / from typing import Optional, List / from pydantic import BaseModel`. This is 6 lines of duplicate imports across 9 route files (~54 LOC of DRY violation). Move to a routes/__init__.py or a shared `routes/_common.py` and import from there.",
+    "Each route file's import header includes packages it does NOT use (e.g. routes/seed.py probably doesn't need razorpay/resend/jwt). Either trim per-file or accept the unused-import noise as the cost of the shared prelude — but flag in linter ignore list.",
+    "server.py docstring claims `~65 lines (bootstrap + lifespan + health)` — now ~95 lines after restoring CORS + /api/ + /system/integrations. Update the docstring.",
+    "routes/billing.py is 865 lines — still well above the 700-line guideline. Split PDF/DOCX generators (lines ~ generators) into a separate routes/_billing_documents.py module.",
+    "@app.on_event('startup'/'shutdown') deprecated since FastAPI 0.95 — should be migrated to a `lifespan` async context manager. The PRD wording mentioned 'lifespan' but the code still uses on_event."
+  ],
+  "updated_files": [
+    "/app/backend/core.py (added StripeCheckout, CheckoutSessionRequest to __all__)",
+    "/app/backend/server.py (restored CORSMiddleware, /api/, /api/system/integrations)",
+    "/app/frontend/src/pages/PatientDetail.jsx (removed duplicate FileText import)"
+  ],
+  "success_rate": {
+    "backend": "98% (185/189 — all 4 failures are stale tests, not refactor regressions; verified parity with server_old.py)",
+    "frontend": "100% (after FileText fix — login, dashboard, appointments, queue, patients, billing, settings, microsite all render)"
+  },
+  "test_credentials": "doctor@demo.com/demo123 (clinic_demo, slug=sanathoi), receptionist@demo.com/demo123, superadmin@hedesk.com/admin123. All used per /app/memory/test_credentials.md.",
+  "seed_data_creation": "Tests created TEST_-prefixed clinics, patients, invoices, prescriptions, schedules during the run. Branding test left clinic primary_color at #7E22CE. Clinic status returned to 'open' by run3 teardown. No artifacts unique to iteration 12.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Refactor is structurally sound after iteration 12 fixes. All 4 regressions documented above were fixed by this agent. Remaining 4 test failures are stale assertions (price drift 799→699 + MSG91 mock-503 behavior) — owner should decide whether to update tests or leave them as known-failing. Backend endpoints fully verified across: auth (login/me/logout/signup), patients (CRUD + import), prescriptions (CRUD + PDF/DOCX), appointments (CRUD + walk-in + reschedule + check-in + queue + reports), schedules + slots, billing (invoices + PDF/DOCX + share-link + public invoice), subscription/payments (stripe + razorpay), clinic (settings + status + slug + banner + team + search), microsite (public profile + booking + slots), super-admin + dashboard, seed + upload + public files, multi-tenant isolation across all collections. Frontend hot-reload picked up the FileText fix immediately. CORSMiddleware now actually attached to the app (verify with `curl -I -H 'Origin: https://example.com'` should show Access-Control headers).",
+  "rca_of_the_issue": "ROOT CAUSE OF REFACTOR REGRESSIONS: When splitting server.py into core.py + routes/*.py, the refactor used `from core import *` with an `__all__` allowlist in core.py. Three classes of items were forgotten in __all__: (1) 3rd-party classes imported INTO core (StripeCheckout/CheckoutSessionRequest), (2) middleware registration on `app` (CORSMiddleware was imported but never `app.add_middleware`'d in the new server.py), and (3) two side-effect endpoints (`/api/` and `/api/system/integrations`) that lived AFTER the route-routers in server_old.py and were missed during the cut. Additionally an unrelated frontend regression in PatientDetail.jsx had a duplicate `FileText` import in the lucide-react block, causing a SyntaxError that broke the React build entirely. REPRODUCTION: (a) Stripe — POST /api/payments/stripe/checkout-session with valid auth → 500; (b) System integrations — GET /api/system/integrations with auth → 404; (c) CORS — preflight OPTIONS from cross-origin → missing Access-Control-Allow-Origin header; (d) Frontend — visit any route → 'Compiled with problems: Identifier FileText has already been declared'. MITIGATION (applied): added StripeCheckout/CheckoutSessionRequest to core.py __all__; re-added /api/, /api/system/integrations, and app.add_middleware(CORSMiddleware,...) to server.py; removed duplicate FileText import."
+}

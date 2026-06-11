@@ -1,0 +1,865 @@
+"""Auto-generated from server.py refactor — DO NOT manually copy code from server_old.py."""
+from core import *
+from datetime import datetime, timezone, timedelta
+from fastapi import HTTPException, Depends, Request, Response, UploadFile, File, Query
+from fastapi.responses import StreamingResponse, Response as FastResponse
+import os, uuid, io, csv, re, hmac, hashlib, secrets, asyncio, jwt, bcrypt, requests, resend, razorpay
+from typing import Optional, List
+from pydantic import BaseModel
+
+# ----------------------- Invoices -----------------------
+@api_router.get("/invoices")
+async def list_invoices(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    user: dict = Depends(require_admin_or_doctor),
+):
+    query = clinic_filter(user)
+    total = await db.invoices.count_documents(query)
+    invoices = await (
+        db.invoices.find(query, {"_id": 0})
+        .sort("created_at", -1)
+        .skip(skip)
+        .limit(limit)
+        .to_list(limit)
+    )
+    return {"items": invoices, "total": total, "skip": skip, "limit": limit}
+
+@api_router.put("/invoices/{invoice_id}/status")
+async def update_invoice_status(
+    invoice_id: str,
+    payload: InvoiceUpdate,
+    user: dict = Depends(require_admin_or_doctor),
+):
+    update_doc = {"status": payload.status}
+    if payload.status == "paid":
+        update_doc["paid_at"] = datetime.now(timezone.utc).isoformat()
+    res = await db.invoices.update_one(
+        {"invoice_id": invoice_id, "clinic_id": user["clinic_id"]},
+        {"$set": update_doc},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    inv = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
+    return inv
+
+@api_router.get("/billing/summary")
+async def billing_summary(user: dict = Depends(require_admin_or_doctor)):
+    # Single aggregation pipeline replaces fetching all invoices into memory
+    clinic_q = clinic_filter(user)
+    pipeline = [
+        {"$match": clinic_q},
+        {"$facet": {
+            "totals": [
+                {"$group": {
+                    "_id": "$status",
+                    "amount": {"$sum": "$amount"},
+                    "count": {"$sum": 1},
+                }},
+            ],
+            "monthly": [
+                {"$match": {"status": "paid"}},
+                {"$project": {
+                    "amount": 1,
+                    "month": {"$substrCP": [{"$ifNull": ["$paid_at", "$created_at"]}, 0, 7]},
+                }},
+                {"$group": {"_id": "$month", "revenue": {"$sum": "$amount"}}},
+                {"$sort": {"_id": 1}},
+            ],
+            "total_count": [{"$count": "n"}],
+        }},
+    ]
+    result = await db.invoices.aggregate(pipeline).to_list(1)
+    facet = result[0] if result else {"totals": [], "monthly": [], "total_count": []}
+    paid_total = next((t["amount"] for t in facet["totals"] if t["_id"] == "paid"), 0)
+    unpaid_total = next((t["amount"] for t in facet["totals"] if t["_id"] == "unpaid"), 0)
+    invoice_count = facet["total_count"][0]["n"] if facet["total_count"] else 0
+    monthly = [{"month": m["_id"], "revenue": m["revenue"]} for m in facet["monthly"] if m["_id"]]
+    return {
+        "paid_total": paid_total,
+        "unpaid_total": unpaid_total,
+        "invoice_count": invoice_count,
+        "monthly": monthly,
+    }
+
+
+# ----------------------- Subscription / Stripe -----------------------
+def _make_stripe(http_request: Request):
+    host = str(http_request.base_url).rstrip("/")
+    webhook_url = f"{host}/api/webhook/stripe"
+    return StripeCheckout(api_key=STRIPE_API_KEY, webhook_url=webhook_url)
+
+@api_router.get("/subscription/plans")
+async def list_plans():
+    return [
+        {"plan_id": k, "name": v["name"], "amount": v["amount"], "currency": v["currency"]}
+        for k, v in PLANS.items()
+    ]
+
+@api_router.get("/subscription/status")
+async def subscription_status(user: dict = Depends(get_current_user)):
+    if user["clinic_id"] == "super":
+        return {"plan": "platform", "expires_at": None, "active": True}
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not clinic:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+    expires_at = clinic.get("plan_expires_at")
+    active = False
+    if expires_at:
+        dt = datetime.fromisoformat(expires_at) if isinstance(expires_at, str) else expires_at
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        active = dt > datetime.now(timezone.utc)
+    return {
+        "plan": clinic.get("plan", "trial"),
+        "expires_at": expires_at,
+        "active": active,
+        "clinic_name": clinic.get("name"),
+    }
+
+@api_router.post("/payments/checkout")
+async def create_checkout(payload: CheckoutRequest, http_request: Request, user: dict = Depends(require_admin_or_doctor)):
+    plan = PLANS.get(payload.plan_id)
+    if not plan:
+        raise HTTPException(status_code=400, detail="Invalid plan")
+    stripe_checkout = _make_stripe(http_request)
+    origin = payload.origin_url.rstrip("/")
+    success_url = f"{origin}/billing/upgrade?session_id={{CHECKOUT_SESSION_ID}}"
+    cancel_url = f"{origin}/billing/upgrade?cancelled=1"
+    metadata = {
+        "user_id": user["user_id"],
+        "clinic_id": user["clinic_id"],
+        "plan_id": payload.plan_id,
+        "email": user["email"],
+    }
+    req = CheckoutSessionRequest(
+        amount=float(plan["amount"]),
+        currency=plan["currency"],
+        success_url=success_url,
+        cancel_url=cancel_url,
+        metadata=metadata,
+    )
+    session = await stripe_checkout.create_checkout_session(req)
+    # Persist transaction record (BEFORE redirect)
+    await db.payment_transactions.insert_one({
+        "session_id": session.session_id,
+        "user_id": user["user_id"],
+        "user_email": user["email"],
+        "clinic_id": user["clinic_id"],
+        "plan_id": payload.plan_id,
+        "amount": plan["amount"],
+        "currency": plan["currency"],
+        "metadata": metadata,
+        "payment_status": "initiated",
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {"url": session.url, "session_id": session.session_id}
+
+@api_router.get("/payments/status/{session_id}")
+async def payment_status(session_id: str, http_request: Request, user: dict = Depends(get_current_user)):
+    txn = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+    # Idempotency: if already paid+activated, return cached
+    if txn.get("status") == "complete" and txn.get("payment_status") == "paid":
+        return {"status": txn["status"], "payment_status": txn["payment_status"], "plan_id": txn.get("plan_id")}
+
+    stripe_checkout = _make_stripe(http_request)
+    try:
+        status_resp = await stripe_checkout.get_checkout_status(session_id)
+    except Exception as e:
+        # Session may not have propagated yet (Stripe ~1-2s delay) — return pending
+        logger.info(f"Stripe status poll pending for {session_id}: {e}")
+        return {"status": "open", "payment_status": "pending", "plan_id": txn.get("plan_id")}
+    new_status = status_resp.status
+    new_pay_status = status_resp.payment_status
+    update_doc = {
+        "status": new_status,
+        "payment_status": new_pay_status,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.payment_transactions.update_one({"session_id": session_id}, {"$set": update_doc})
+
+    # On success, activate clinic plan (only once)
+    if new_pay_status == "paid" and txn.get("payment_status") != "paid":
+        plan_id = txn.get("plan_id")
+        clinic_id = txn.get("clinic_id")
+        new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
+        await db.clinics.update_one(
+            {"clinic_id": clinic_id},
+            {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
+        )
+        logger.info(f"Clinic {clinic_id} upgraded to {plan_id}")
+
+    return {"status": new_status, "payment_status": new_pay_status, "plan_id": txn.get("plan_id")}
+
+@api_router.post("/webhook/stripe")
+async def stripe_webhook(request: Request):
+    try:
+        body = await request.body()
+        signature = request.headers.get("Stripe-Signature", "")
+        stripe_checkout = _make_stripe(request)
+        webhook_response = await stripe_checkout.handle_webhook(body, signature)
+        # Mirror activation logic on webhook
+        session_id = webhook_response.session_id
+        if webhook_response.payment_status == "paid":
+            txn = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+            if txn and txn.get("payment_status") != "paid":
+                await db.payment_transactions.update_one(
+                    {"session_id": session_id},
+                    {"$set": {"payment_status": "paid", "status": "complete"}},
+                )
+                clinic_id = txn.get("clinic_id")
+                plan_id = txn.get("plan_id")
+                new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
+                await db.clinics.update_one(
+                    {"clinic_id": clinic_id},
+                    {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
+                )
+        return {"received": True}
+    except Exception as e:
+        logger.error(f"Webhook error: {e}")
+        return {"received": False}
+
+
+# ----------------------- Invoice Share & PDF -----------------------
+async def _ensure_invoice_share_token(invoice_id: str) -> str:
+    inv = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    token = inv.get("share_token")
+    if not token:
+        token = secrets.token_urlsafe(16)
+        await db.invoices.update_one(
+            {"invoice_id": invoice_id},
+            {"$set": {"share_token": token}},
+        )
+    return token
+
+@api_router.get("/invoices/{invoice_id}/share")
+async def get_invoice_share(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    token = await _ensure_invoice_share_token(invoice_id)
+    return {"share_token": token, "share_path": f"/invoice/{token}"}
+
+@api_router.get("/public/invoice/{token}")
+async def public_invoice(token: str):
+    inv = await db.invoices.find_one({"share_token": token}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    visit = None
+    if inv.get("visit_id"):
+        visit = await db.visits.find_one({"visit_id": inv["visit_id"]}, {"_id": 0})
+    patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0})
+    return {
+        "invoice": inv,
+        "clinic": {
+            "name": clinic.get("name", "Clinic"),
+            "address": clinic.get("address", ""),
+            "phone": clinic.get("phone", ""),
+            "gstin": clinic.get("gstin", ""),
+            "license_number": clinic.get("license_number", ""),
+        },
+        "patient": {
+            "name": patient.get("name", "") if patient else inv.get("patient_name", ""),
+            "phone": patient.get("phone", "") if patient else "",
+        },
+        "visit": visit,
+    }
+
+def _theme_for(clinic: dict):
+    """Returns (primary_hex, accent_hex, theme_name) honoring clinic branding."""
+    primary = clinic.get("primary_color") or "#2563EB"
+    theme = clinic.get("pdf_theme") or "classic"
+    # Map themes to a secondary/footer accent
+    if theme == "modern":
+        accent = "#0F172A"  # deep navy footer
+    elif theme == "bold":
+        accent = primary   # solid bold band
+    else:  # classic
+        accent = "#F1F5F9"  # subtle gray
+    return primary, accent, theme
+
+def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visit: Optional[dict]) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from reportlab.lib import colors
+    from reportlab.lib.units import mm
+
+    primary, accent, theme = _theme_for(clinic)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+
+    # Header band — varies by theme
+    if theme == "modern":
+        # thin colored strip on the left
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, 0, 8 * mm, height, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#0F172A"))
+        c.setFont("Helvetica-Bold", 24)
+        c.drawString(20 * mm, height - 22 * mm, clinic.get("name", "Clinic"))
+        c.setFillColor(colors.HexColor("#64748B"))
+        c.setFont("Helvetica", 10)
+        line_y = height - 28 * mm
+    elif theme == "bold":
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, height - 38 * mm, width, 38 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 26)
+        c.drawString(20 * mm, height - 22 * mm, clinic.get("name", "Clinic"))
+        c.setFont("Helvetica", 10)
+        line_y = height - 28 * mm
+    else:  # classic
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, height - 30 * mm, width, 30 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 22)
+        c.drawString(20 * mm, height - 18 * mm, clinic.get("name", "Clinic"))
+        c.setFont("Helvetica", 10)
+        line_y = height - 24 * mm
+
+    if clinic.get("address"):
+        c.drawString(20 * mm, line_y, clinic["address"][:80])
+        line_y -= 4 * mm
+    info_parts = []
+    if clinic.get("phone"):
+        info_parts.append(f"Phone: {clinic['phone']}")
+    if clinic.get("gstin"):
+        info_parts.append(f"GSTIN: {clinic['gstin']}")
+    if info_parts:
+        c.drawString(20 * mm, line_y, " | ".join(info_parts))
+
+    # Invoice title block
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 18)
+    c.drawString(20 * mm, height - 55 * mm, "INVOICE")
+    c.setFont("Helvetica", 10)
+    c.drawString(20 * mm, height - 61 * mm, f"Invoice #: {invoice['invoice_id'][-12:].upper()}")
+    created = invoice.get("created_at", "")
+    if created:
+        c.drawString(20 * mm, height - 66 * mm, f"Date: {created[:10]}")
+    status = invoice.get("status", "unpaid").upper()
+    c.setFillColor(colors.HexColor("#10B981" if status == "PAID" else "#F59E0B"))
+    c.setFont("Helvetica-Bold", 11)
+    c.drawRightString(width - 20 * mm, height - 55 * mm, status)
+    c.setFillColor(colors.black)
+
+    # Bill To
+    y = height - 85 * mm
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(20 * mm, y, "Bill To")
+    c.setFont("Helvetica", 10)
+    c.drawString(20 * mm, y - 5 * mm, patient.get("name", "Patient"))
+    if patient.get("phone"):
+        c.drawString(20 * mm, y - 10 * mm, patient["phone"])
+
+    # Items table
+    y = height - 115 * mm
+    c.setFillColor(colors.HexColor("#F1F5F9"))
+    c.rect(20 * mm, y - 2 * mm, width - 40 * mm, 8 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(22 * mm, y + 1 * mm, "Description")
+    c.drawRightString(width - 22 * mm, y + 1 * mm, "Amount (INR)")
+
+    y -= 12 * mm
+    c.setFont("Helvetica", 10)
+    desc = "Consultation"
+    if visit and visit.get("diagnosis"):
+        desc = f"Consultation - {visit['diagnosis'][:60]}"
+    c.drawString(22 * mm, y, desc)
+    c.drawRightString(width - 22 * mm, y, f"Rs {invoice['amount']:.2f}")
+
+    # Total
+    y -= 18 * mm
+    c.setStrokeColor(colors.HexColor("#E2E8F0"))
+    c.line(20 * mm, y + 8 * mm, width - 20 * mm, y + 8 * mm)
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(22 * mm, y, "Total")
+    c.setFillColor(colors.HexColor(primary))
+    c.drawRightString(width - 22 * mm, y, f"Rs {invoice['amount']:.2f}")
+    c.setFillColor(colors.black)
+
+    # Footer
+    c.setFont("Helvetica-Oblique", 9)
+    c.setFillColor(colors.HexColor("#94A3B8"))
+    c.drawString(20 * mm, 20 * mm, f"Generated by HeDesk - {clinic.get('name', '')}")
+    if clinic.get("license_number"):
+        c.drawString(20 * mm, 16 * mm, f"License: {clinic['license_number']}")
+    if clinic.get("tagline"):
+        c.drawRightString(width - 20 * mm, 20 * mm, clinic["tagline"][:60])
+    else:
+        c.drawRightString(width - 20 * mm, 20 * mm, "Thank you for choosing us!")
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.read()
+
+def _generate_prescription_pdf_bytes(presc: dict, clinic: dict, patient: dict, doctor: Optional[dict]) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+    from reportlab.lib import colors
+    from reportlab.lib.units import mm
+
+    primary, accent, theme = _theme_for(clinic)
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+
+    # Header
+    if theme == "modern":
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, 0, 8 * mm, height, fill=1, stroke=0)
+        c.setFillColor(colors.HexColor("#0F172A"))
+        c.setFont("Helvetica-Bold", 22)
+        c.drawString(20 * mm, height - 22 * mm, clinic.get("name", "Clinic"))
+    else:
+        c.setFillColor(colors.HexColor(primary))
+        c.rect(0, height - 30 * mm, width, 30 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 22)
+        c.drawString(20 * mm, height - 18 * mm, clinic.get("name", "Clinic"))
+
+    c.setFont("Helvetica", 9)
+    c.drawString(20 * mm, height - 24 * mm, (clinic.get("address") or "")[:80])
+
+    # Rx symbol
+    c.setFillColor(colors.HexColor(primary))
+    c.setFont("Helvetica-Bold", 36)
+    c.drawString(20 * mm, height - 50 * mm, "Rx")
+
+    # Patient block
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 11)
+    y = height - 60 * mm
+    c.drawString(40 * mm, y, f"Patient: {patient.get('name', '')}")
+    c.setFont("Helvetica", 10)
+    bits = []
+    if patient.get("age"):
+        bits.append(f"{patient['age']} yrs")
+    if patient.get("gender"):
+        bits.append(str(patient["gender"]).capitalize())
+    if patient.get("phone"):
+        bits.append(patient["phone"])
+    c.drawString(40 * mm, y - 5 * mm, " | ".join(bits))
+    c.drawRightString(width - 20 * mm, y, f"Date: {(presc.get('date') or '')[:10]}")
+
+    # Diagnosis
+    y -= 18 * mm
+    if presc.get("diagnosis"):
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(20 * mm, y, "Diagnosis:")
+        c.setFont("Helvetica", 10)
+        c.drawString(45 * mm, y, presc["diagnosis"][:80])
+        y -= 8 * mm
+
+    # Medicines table
+    c.setFillColor(colors.HexColor("#F1F5F9"))
+    c.rect(20 * mm, y - 2 * mm, width - 40 * mm, 8 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 10)
+    c.drawString(22 * mm, y + 1 * mm, "Medicine")
+    c.drawString(75 * mm, y + 1 * mm, "Dosage")
+    c.drawString(110 * mm, y + 1 * mm, "Frequency")
+    c.drawString(150 * mm, y + 1 * mm, "Duration")
+    y -= 10 * mm
+
+    c.setFont("Helvetica", 10)
+    for med in (presc.get("medicines") or [])[:18]:
+        c.drawString(22 * mm, y, (med.get("name") or "")[:35])
+        c.drawString(75 * mm, y, (med.get("dosage") or "")[:20])
+        c.drawString(110 * mm, y, (med.get("frequency") or "")[:18])
+        c.drawString(150 * mm, y, (med.get("duration") or "")[:20])
+        y -= 6 * mm
+        if (med.get("instructions") or "").strip():
+            c.setFillColor(colors.HexColor("#64748B"))
+            c.setFont("Helvetica-Oblique", 9)
+            c.drawString(24 * mm, y, f"- {med['instructions'][:90]}")
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica", 10)
+            y -= 5 * mm
+        if y < 50 * mm:
+            break
+
+    # Notes
+    if presc.get("notes"):
+        y -= 4 * mm
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(20 * mm, y, "Notes:")
+        c.setFont("Helvetica", 9)
+        y -= 5 * mm
+        c.drawString(20 * mm, y, (presc["notes"] or "")[:120])
+
+    # Signature
+    c.setStrokeColor(colors.HexColor("#CBD5E1"))
+    c.line(width - 70 * mm, 35 * mm, width - 20 * mm, 35 * mm)
+    c.setFont("Helvetica", 9)
+    c.setFillColor(colors.HexColor("#64748B"))
+    sig_name = (doctor or {}).get("name") or presc.get("doctor_name") or "Doctor"
+    c.drawString(width - 70 * mm, 32 * mm, f"Dr. {sig_name}" if not sig_name.lower().startswith("dr") else sig_name)
+    if clinic.get("license_number"):
+        c.drawString(width - 70 * mm, 28 * mm, f"License: {clinic['license_number']}")
+
+    # Footer
+    c.setFont("Helvetica-Oblique", 9)
+    c.drawString(20 * mm, 20 * mm, f"Generated by HeDesk - {clinic.get('name', '')}")
+    if clinic.get("tagline"):
+        c.drawRightString(width - 20 * mm, 20 * mm, clinic["tagline"][:60])
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.read()
+
+@api_router.get("/prescriptions/{prescription_id}/pdf")
+async def download_prescription_pdf(prescription_id: str, user: dict = Depends(get_current_user)):
+    presc = await db.prescriptions.find_one({"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not presc:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    patient = await db.patients.find_one({"patient_id": presc.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    doctor = None
+    if presc.get("doctor_id"):
+        doctor = await db.users.find_one({"user_id": presc["doctor_id"]}, {"_id": 0, "password_hash": 0})
+    pdf_bytes = _generate_prescription_pdf_bytes(presc, clinic, patient, doctor)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
+    )
+
+@api_router.get("/invoices/{invoice_id}/pdf")
+async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
+    visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
+    pdf_bytes = _generate_invoice_pdf_bytes(inv, clinic, patient, visit)
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename=invoice-{invoice_id[-8:]}.pdf'},
+    )
+
+
+# ----------------------- DOCX Exports -----------------------
+def _hex_to_rgb(hex_str: str):
+    h = (hex_str or "#2563EB").lstrip("#")
+    if len(h) != 6:
+        h = "2563EB"
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+def _generate_invoice_docx_bytes(invoice: dict, clinic: dict, patient: dict, visit: Optional[dict]) -> bytes:
+    from docx import Document
+    from docx.shared import Pt, RGBColor, Cm
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    primary_hex = clinic.get("primary_color") or "#2563EB"
+    r, g, b = _hex_to_rgb(primary_hex)
+    doc = Document()
+    for sec in doc.sections:
+        sec.top_margin = Cm(1.5); sec.bottom_margin = Cm(1.5)
+        sec.left_margin = Cm(2); sec.right_margin = Cm(2)
+
+    # Clinic name heading
+    title = doc.add_paragraph()
+    run = title.add_run(clinic.get("name", "Clinic"))
+    run.bold = True; run.font.size = Pt(22)
+    run.font.color.rgb = RGBColor(r, g, b)
+
+    if clinic.get("address"):
+        p = doc.add_paragraph(); p.add_run(clinic["address"]).font.size = Pt(9)
+    meta_bits = []
+    if clinic.get("phone"): meta_bits.append(f"Phone: {clinic['phone']}")
+    if clinic.get("gstin"): meta_bits.append(f"GSTIN: {clinic['gstin']}")
+    if meta_bits:
+        p = doc.add_paragraph(); p.add_run(" | ".join(meta_bits)).font.size = Pt(9)
+
+    doc.add_paragraph()
+
+    # Invoice header row
+    hdr = doc.add_paragraph()
+    hdr_run = hdr.add_run("INVOICE")
+    hdr_run.bold = True; hdr_run.font.size = Pt(18)
+    info = doc.add_paragraph()
+    info.add_run(f"Invoice #: {invoice['invoice_id'][-12:].upper()}\n").font.size = Pt(10)
+    if invoice.get("created_at"):
+        info.add_run(f"Date: {invoice['created_at'][:10]}\n").font.size = Pt(10)
+    status_run = info.add_run(f"Status: {invoice.get('status','unpaid').upper()}")
+    status_run.bold = True; status_run.font.size = Pt(11)
+    status_run.font.color.rgb = RGBColor(0x10, 0xB9, 0x81) if invoice.get("status") == "paid" else RGBColor(0xF5, 0x9E, 0x0B)
+
+    # Bill to
+    doc.add_paragraph()
+    p = doc.add_paragraph(); p.add_run("Bill To").bold = True
+    doc.add_paragraph(patient.get("name", "Patient"))
+    if patient.get("phone"):
+        doc.add_paragraph(patient["phone"])
+
+    # Items table
+    doc.add_paragraph()
+    table = doc.add_table(rows=2, cols=2)
+    table.style = "Light Grid"
+    hdr_cells = table.rows[0].cells
+    hdr_cells[0].text = "Description"
+    hdr_cells[1].text = "Amount (INR)"
+    for cell in hdr_cells:
+        for p in cell.paragraphs:
+            for run in p.runs:
+                run.bold = True
+    desc = "Consultation"
+    if visit and visit.get("diagnosis"):
+        desc = f"Consultation - {visit['diagnosis'][:80]}"
+    row = table.rows[1].cells
+    row[0].text = desc
+    row[1].text = f"Rs {invoice['amount']:.2f}"
+
+    # Total
+    doc.add_paragraph()
+    total = doc.add_paragraph()
+    tr1 = total.add_run("Total: "); tr1.bold = True; tr1.font.size = Pt(14)
+    tr2 = total.add_run(f"Rs {invoice['amount']:.2f}")
+    tr2.bold = True; tr2.font.size = Pt(14)
+    tr2.font.color.rgb = RGBColor(r, g, b)
+
+    # Footer
+    doc.add_paragraph()
+    foot = doc.add_paragraph()
+    foot_run = foot.add_run(f"Generated by HeDesk - {clinic.get('name', '')}")
+    foot_run.italic = True; foot_run.font.size = Pt(9)
+    foot_run.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+    if clinic.get("license_number"):
+        p = doc.add_paragraph(); r2 = p.add_run(f"License: {clinic['license_number']}")
+        r2.italic = True; r2.font.size = Pt(9); r2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+    if clinic.get("tagline"):
+        p = doc.add_paragraph(); r2 = p.add_run(clinic["tagline"])
+        r2.italic = True; r2.font.size = Pt(9); r2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+
+    buf = io.BytesIO(); doc.save(buf); buf.seek(0); return buf.read()
+
+def _generate_prescription_docx_bytes(presc: dict, clinic: dict, patient: dict, doctor: Optional[dict]) -> bytes:
+    from docx import Document
+    from docx.shared import Pt, RGBColor, Cm
+    primary_hex = clinic.get("primary_color") or "#2563EB"
+    r, g, b = _hex_to_rgb(primary_hex)
+    doc = Document()
+    for sec in doc.sections:
+        sec.top_margin = Cm(1.5); sec.bottom_margin = Cm(1.5)
+        sec.left_margin = Cm(2); sec.right_margin = Cm(2)
+
+    title = doc.add_paragraph()
+    run = title.add_run(clinic.get("name", "Clinic"))
+    run.bold = True; run.font.size = Pt(22)
+    run.font.color.rgb = RGBColor(r, g, b)
+    if clinic.get("address"):
+        p = doc.add_paragraph(); p.add_run(clinic["address"]).font.size = Pt(9)
+    doc.add_paragraph()
+
+    rx = doc.add_paragraph()
+    rx_run = rx.add_run("Rx")
+    rx_run.bold = True; rx_run.font.size = Pt(36); rx_run.font.color.rgb = RGBColor(r, g, b)
+
+    # Patient block
+    info = doc.add_paragraph()
+    info.add_run(f"Patient: {patient.get('name', '')}\n").bold = True
+    bits = []
+    if patient.get("age"): bits.append(f"{patient['age']} yrs")
+    if patient.get("gender"): bits.append(str(patient["gender"]).capitalize())
+    if patient.get("phone"): bits.append(patient["phone"])
+    info.add_run(" | ".join(bits) + "\n").font.size = Pt(10)
+    info.add_run(f"Date: {(presc.get('date') or '')[:10]}").font.size = Pt(10)
+
+    if presc.get("diagnosis"):
+        p = doc.add_paragraph()
+        p.add_run("Diagnosis: ").bold = True
+        p.add_run(presc["diagnosis"])
+
+    # Medicines table
+    meds = presc.get("medicines") or []
+    if meds:
+        doc.add_paragraph()
+        table = doc.add_table(rows=1 + len(meds), cols=4)
+        table.style = "Light Grid"
+        hdr = table.rows[0].cells
+        for i, h in enumerate(["Medicine", "Dosage", "Frequency", "Duration"]):
+            hdr[i].text = h
+            for p in hdr[i].paragraphs:
+                for run in p.runs:
+                    run.bold = True
+        for idx, m in enumerate(meds):
+            row = table.rows[idx + 1].cells
+            row[0].text = (m.get("name") or "")
+            row[1].text = (m.get("dosage") or "")
+            row[2].text = (m.get("frequency") or "")
+            row[3].text = (m.get("duration") or "")
+        # Instructions notes after table
+        for m in meds:
+            if (m.get("instructions") or "").strip():
+                p = doc.add_paragraph()
+                r2 = p.add_run(f"- {m.get('name', '')}: {m['instructions']}")
+                r2.italic = True; r2.font.size = Pt(9)
+                r2.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+
+    if presc.get("notes"):
+        doc.add_paragraph()
+        p = doc.add_paragraph()
+        p.add_run("Notes: ").bold = True
+        p.add_run(presc["notes"])
+
+    # Signature
+    doc.add_paragraph()
+    doc.add_paragraph()
+    sig = doc.add_paragraph()
+    sig_name = (doctor or {}).get("name") or presc.get("doctor_name") or "Doctor"
+    sig.add_run("_" * 30 + "\n").font.size = Pt(9)
+    sig_run = sig.add_run(f"Dr. {sig_name}" if not sig_name.lower().startswith("dr") else sig_name)
+    sig_run.font.size = Pt(10); sig_run.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
+    if clinic.get("license_number"):
+        sig.add_run(f"\nLicense: {clinic['license_number']}").font.size = Pt(9)
+
+    buf = io.BytesIO(); doc.save(buf); buf.seek(0); return buf.read()
+
+@api_router.get("/invoices/{invoice_id}/docx")
+async def download_invoice_docx(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
+    visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
+    data = _generate_invoice_docx_bytes(inv, clinic, patient, visit)
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename=invoice-{invoice_id[-8:]}.docx'},
+    )
+
+@api_router.get("/prescriptions/{prescription_id}/docx")
+async def download_prescription_docx(prescription_id: str, user: dict = Depends(get_current_user)):
+    presc = await db.prescriptions.find_one({"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not presc:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    patient = await db.patients.find_one({"patient_id": presc.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    doctor = None
+    if presc.get("doctor_id"):
+        doctor = await db.users.find_one({"user_id": presc["doctor_id"]}, {"_id": 0, "password_hash": 0})
+    data = _generate_prescription_docx_bytes(presc, clinic, patient, doctor)
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.docx'},
+    )
+
+@api_router.get("/public/invoice/{token}/pdf")
+async def public_invoice_pdf(token: str):
+    inv = await db.invoices.find_one({"share_token": token}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
+    visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
+    pdf_bytes = _generate_invoice_pdf_bytes(inv, clinic, patient, visit)
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename=invoice-{inv["invoice_id"][-8:]}.pdf'},
+    )
+
+
+# ----------------------- Razorpay Payments -----------------------
+@api_router.post("/payments/razorpay/order")
+async def razorpay_create_order(payload: RazorpayOrderRequest, user: dict = Depends(require_admin_or_doctor)):
+    if not razorpay_client:
+        raise HTTPException(status_code=503, detail="Razorpay not configured")
+    plan = PLANS.get(payload.plan_id)
+    if not plan:
+        raise HTTPException(status_code=400, detail="Invalid plan")
+    amount_paise = int(plan["amount"] * 100)
+    receipt = f"hd_{user['clinic_id'][:14]}_{uuid.uuid4().hex[:6]}"[:40]
+    try:
+        order = razorpay_client.order.create({
+            "amount": amount_paise,
+            "currency": "INR",
+            "receipt": receipt,
+            "notes": {
+                "plan_id": payload.plan_id,
+                "clinic_id": user["clinic_id"],
+                "user_id": user["user_id"],
+            },
+        })
+    except Exception as e:
+        logger.error(f"Razorpay order create failed: {e}")
+        raise HTTPException(status_code=500, detail="Could not create Razorpay order")
+    await db.payment_transactions.insert_one({
+        "session_id": order["id"],
+        "provider": "razorpay",
+        "user_id": user["user_id"],
+        "user_email": user["email"],
+        "clinic_id": user["clinic_id"],
+        "plan_id": payload.plan_id,
+        "amount": plan["amount"],
+        "currency": plan["currency"],
+        "metadata": {"plan_id": payload.plan_id, "user_id": user["user_id"], "clinic_id": user["clinic_id"]},
+        "payment_status": "initiated",
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    return {
+        "order_id": order["id"],
+        "amount": amount_paise,
+        "currency": "INR",
+        "key_id": RAZORPAY_KEY_ID,
+        "plan_name": plan["name"],
+        "user_email": user["email"],
+        "user_name": user["name"],
+    }
+
+@api_router.post("/payments/razorpay/verify")
+async def razorpay_verify(payload: RazorpayVerifyRequest, user: dict = Depends(require_admin_or_doctor)):
+    if not razorpay_client:
+        raise HTTPException(status_code=503, detail="Razorpay not configured")
+    # Verify signature
+    try:
+        razorpay_client.utility.verify_payment_signature({
+            "razorpay_order_id": payload.razorpay_order_id,
+            "razorpay_payment_id": payload.razorpay_payment_id,
+            "razorpay_signature": payload.razorpay_signature,
+        })
+    except Exception as e:
+        logger.error(f"Razorpay signature verify failed: {e}")
+        raise HTTPException(status_code=400, detail="Invalid payment signature")
+
+    # Activate plan
+    txn = await db.payment_transactions.find_one({"session_id": payload.razorpay_order_id}, {"_id": 0})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if txn.get("clinic_id") != user["clinic_id"]:
+        raise HTTPException(status_code=403, detail="Order does not belong to this clinic")
+
+    if txn.get("payment_status") != "paid":
+        plan_id = txn.get("plan_id")
+        new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
+        await db.clinics.update_one(
+            {"clinic_id": user["clinic_id"]},
+            {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
+        )
+        await db.payment_transactions.update_one(
+            {"session_id": payload.razorpay_order_id},
+            {"$set": {
+                "status": "complete",
+                "payment_status": "paid",
+                "payment_id": payload.razorpay_payment_id,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }},
+        )
+        logger.info(f"Razorpay: clinic {user['clinic_id']} upgraded to {plan_id}")
+    return {"ok": True, "plan_id": txn.get("plan_id")}
+

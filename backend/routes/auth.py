@@ -1,0 +1,235 @@
+"""Auto-generated from server.py refactor — DO NOT manually copy code from server_old.py."""
+from core import *
+from datetime import datetime, timezone, timedelta
+from fastapi import HTTPException, Depends, Request, Response, UploadFile, File, Query
+from fastapi.responses import StreamingResponse, Response as FastResponse
+import os, uuid, io, csv, re, hmac, hashlib, secrets, asyncio, jwt, bcrypt, requests, resend, razorpay
+from typing import Optional, List
+from pydantic import BaseModel
+
+# ----------------------- Auth Routes -----------------------
+@api_router.post("/auth/signup")
+async def signup(payload: SignupRequest, response: Response):
+    email = payload.email.lower().strip()
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+
+    clinic_id = f"clinic_{uuid.uuid4().hex[:12]}"
+    user_id = f"user_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    slug = await _unique_slug(payload.clinic_name)
+
+    await db.clinics.insert_one({
+        "clinic_id": clinic_id,
+        "name": payload.clinic_name,
+        "slug": slug,
+        "owner_id": user_id,
+        "plan": "trial",
+        "status": "open",
+        "created_at": now_iso,
+    })
+
+    await db.users.insert_one({
+        "user_id": user_id,
+        "email": email,
+        "password_hash": hash_password(payload.password),
+        "name": payload.name,
+        "role": payload.role,
+        "clinic_id": clinic_id,
+        "provider": "email",
+        "created_at": now_iso,
+    })
+
+    token = create_access_token(user_id, email)
+    set_auth_cookie(response, token)
+
+    return {
+        "user_id": user_id,
+        "email": email,
+        "name": payload.name,
+        "role": payload.role,
+        "clinic_id": clinic_id,
+    }
+
+@api_router.post("/auth/login")
+async def login(payload: LoginRequest, response: Response):
+    email = payload.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    if not user or not user.get("password_hash"):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not verify_password(payload.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    token = create_access_token(user["user_id"], email)
+    set_auth_cookie(response, token)
+
+    return {
+        "user_id": user["user_id"],
+        "email": user["email"],
+        "name": user["name"],
+        "role": user["role"],
+        "clinic_id": user["clinic_id"],
+    }
+
+@api_router.post("/auth/logout")
+async def logout(response: Response, request: Request):
+    session_token = request.cookies.get("session_token")
+    if session_token:
+        await db.user_sessions.delete_one({"session_token": session_token})
+    clear_auth_cookies(response)
+    return {"ok": True}
+
+@api_router.get("/auth/me")
+async def me(user: dict = Depends(get_current_user)):
+    return user
+
+@api_router.post("/auth/google/session")
+async def google_session(request: Request, response: Response):
+    body = await request.json()
+    session_id = body.get("session_id")
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Missing session_id")
+    try:
+        resp = requests.get(
+            "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+            headers={"X-Session-ID": session_id},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as e:
+        logger.error(f"Google session-data failed: {e}")
+        raise HTTPException(status_code=400, detail="Google authentication failed")
+
+    email = data["email"].lower()
+    name = data.get("name", email.split("@")[0])
+    picture = data.get("picture", "")
+    session_token = data["session_token"]
+
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        user_id = existing["user_id"]
+        clinic_id = existing["clinic_id"]
+    else:
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        clinic_id = f"clinic_{uuid.uuid4().hex[:12]}"
+        now_iso = datetime.now(timezone.utc).isoformat()
+        await db.clinics.insert_one({
+            "clinic_id": clinic_id,
+            "name": f"{name}'s Clinic",
+            "owner_id": user_id,
+            "plan": "trial",
+            "created_at": now_iso,
+        })
+        await db.users.insert_one({
+            "user_id": user_id,
+            "email": email,
+            "name": name,
+            "picture": picture,
+            "role": "admin",
+            "clinic_id": clinic_id,
+            "provider": "google",
+            "created_at": now_iso,
+        })
+
+    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+    await db.user_sessions.insert_one({
+        "user_id": user_id,
+        "session_token": session_token,
+        "expires_at": expires_at.isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+    response.set_cookie(
+        key="session_token",
+        value=session_token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        max_age=7 * 24 * 60 * 60,
+        path="/",
+    )
+    return {"user_id": user_id, "email": email, "name": name, "clinic_id": clinic_id}
+
+
+# ----------------------- Password Reset -----------------------
+def _send_email_async(to_email: str, subject: str, html: str):
+    if not RESEND_API_KEY:
+        logger.warning(f"[EMAIL STUB] No Resend key. Would send to {to_email}: {subject}")
+        return None
+    try:
+        params = {"from": SENDER_EMAIL, "to": [to_email], "subject": subject, "html": html}
+        return resend.Emails.send(params)
+    except Exception as e:
+        logger.error(f"Resend send failed: {e}")
+        return None
+
+async def send_email(to_email: str, subject: str, html: str):
+    return await asyncio.to_thread(_send_email_async, to_email, subject, html)
+
+@api_router.post("/auth/forgot-password")
+async def forgot_password(payload: ForgotPasswordRequest, request: Request):
+    email = payload.email.lower().strip()
+    user = await db.users.find_one({"email": email})
+    # Always return success to avoid email enumeration
+    if user and user.get("password_hash"):
+        token = secrets.token_urlsafe(32)
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        await db.password_reset_tokens.insert_one({
+            "token": token,
+            "user_id": user["user_id"],
+            "email": email,
+            "expires_at": expires_at.isoformat(),
+            "used": False,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        # Build reset link from request origin (sent by frontend)
+        origin = request.headers.get("origin") or request.headers.get("referer", "").split("/auth")[0] or ""
+        reset_link = f"{origin}/reset-password?token={token}"
+        logger.info(f"[Password reset] Link for {email}: {reset_link}")
+
+        html = f"""
+        <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
+          <h2 style="color: #0F172A;">Reset your hedesk password</h2>
+          <p style="color: #475569;">Hi {user.get('name', 'there')},</p>
+          <p style="color: #475569;">We received a request to reset your password. Click the button below to choose a new one. This link expires in 1 hour.</p>
+          <p style="margin: 32px 0;">
+            <a href="{reset_link}" style="background: #2563EB; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600;">Reset password</a>
+          </p>
+          <p style="color: #94A3B8; font-size: 13px;">If the button doesn't work, copy this link: <br/><a href="{reset_link}">{reset_link}</a></p>
+          <p style="color: #94A3B8; font-size: 13px;">If you didn't request this, you can safely ignore this email.</p>
+          <hr style="border: 0; border-top: 1px solid #E2E8F0; margin: 32px 0;"/>
+          <p style="color: #94A3B8; font-size: 12px;">hedesk &middot; Patient Manager for Indian Clinics</p>
+        </div>
+        """
+        await send_email(email, "Reset your hedesk password", html)
+
+    return {"ok": True, "message": "If an account exists, a reset link has been sent."}
+
+@api_router.post("/auth/reset-password")
+async def reset_password(payload: ResetPasswordRequest):
+    if len(payload.new_password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    record = await db.password_reset_tokens.find_one({"token": payload.token, "used": False}, {"_id": 0})
+    if not record:
+        raise HTTPException(status_code=400, detail="Invalid or expired reset link")
+    expires_at = record["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Reset link has expired")
+
+    new_hash = hash_password(payload.new_password)
+    await db.users.update_one(
+        {"user_id": record["user_id"]},
+        {"$set": {"password_hash": new_hash}},
+    )
+    await db.password_reset_tokens.update_one(
+        {"token": payload.token},
+        {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"ok": True, "message": "Password updated successfully."}
+

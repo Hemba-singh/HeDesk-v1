@@ -29,7 +29,6 @@ import {
   Plus,
   Pencil,
   Loader2,
-  FileText,
   Trash2,
   Upload,
   Image as ImageIcon,
