@@ -27,14 +27,17 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { Plus, Search, Loader2, ArrowRight } from "lucide-react";
+import { Plus, Search, Loader2, ArrowRight, Upload, FileSpreadsheet, CheckCircle2, AlertCircle, Users } from "lucide-react";
 import { toast } from "sonner";
 
-const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];export default function Patients() {
+const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
+
+export default function Patients() {
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -66,6 +69,9 @@ const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown
           </h1>
           <p className="text-slate-600 mt-1">Manage patient records and visit history.</p>
         </div>
+        <Button onClick={() => setImportOpen(true)} variant="outline" data-testid="import-patients-btn">
+          <Upload className="w-4 h-4 mr-2" /> Import CSV
+        </Button>
         <Button onClick={() => setOpen(true)} className="bg-blue-600 hover:bg-blue-700" data-testid="add-patient-btn">
           <Plus className="w-4 h-4 mr-2" /> Add patient
         </Button>
@@ -157,6 +163,171 @@ const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown
       </Card>
 
       <PatientDialog open={open} onOpenChange={setOpen} onSaved={load} />
+      <ImportDialog open={importOpen} onOpenChange={setImportOpen} onDone={load} />
+    </div>
+  );
+}
+
+function ImportDialog({ open, onOpenChange, onDone }) {
+  const [file, setFile] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [step, setStep] = useState("pick"); // pick | preview | done
+  const [loading, setLoading] = useState(false);
+  const [skipDup, setSkipDup] = useState(true);
+  const [result, setResult] = useState(null);
+
+  const reset = () => { setFile(null); setPreview(null); setStep("pick"); setResult(null); };
+
+  useEffect(() => { if (open) reset(); }, [open]);
+
+  const runPreview = async () => {
+    if (!file) return;
+    setLoading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const { data } = await api.post("/patients/import/preview", fd, { headers: { "Content-Type": "multipart/form-data" } });
+      setPreview(data);
+      setStep("preview");
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not parse file");
+    } finally { setLoading(false); }
+  };
+
+  const runImport = async () => {
+    setLoading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const { data } = await api.post(`/patients/import?skip_duplicates=${skipDup}`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+      setResult(data);
+      setStep("done");
+      onDone?.();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Import failed");
+    } finally { setLoading(false); }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-3xl" data-testid="import-dialog" aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
+            <FileSpreadsheet className="w-5 h-5 text-blue-600" /> Import patients from CSV
+          </DialogTitle>
+        </DialogHeader>
+        {step === "pick" && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/60 p-6 text-center">
+              <Upload className="w-8 h-8 text-slate-400 mx-auto mb-2" />
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                onChange={(e) => setFile(e.target.files?.[0] || null)}
+                className="hidden"
+                id="csv-input"
+                data-testid="import-file-input"
+              />
+              <label htmlFor="csv-input" className="cursor-pointer">
+                <span className="text-blue-600 font-medium hover:underline">Choose CSV file</span>
+                <span className="text-slate-500 text-sm"> or drop here</span>
+              </label>
+              {file && <div className="mt-3 text-sm text-slate-700 font-medium">{file.name} · {(file.size / 1024).toFixed(1)} KB</div>}
+            </div>
+            <div className="text-xs text-slate-500 space-y-1">
+              <div><strong>Required columns:</strong> <code className="bg-slate-100 px-1 rounded">name</code>, <code className="bg-slate-100 px-1 rounded">phone</code></div>
+              <div><strong>Optional:</strong> <code className="bg-slate-100 px-1 rounded">age</code>, <code className="bg-slate-100 px-1 rounded">gender</code>, <code className="bg-slate-100 px-1 rounded">address</code>, <code className="bg-slate-100 px-1 rounded">blood_group</code>, <code className="bg-slate-100 px-1 rounded">aadhar_number</code></div>
+              <div>Duplicates are detected by phone (last 10 digits). Max 5,000 rows / 5MB.</div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+              <Button onClick={runPreview} disabled={!file || loading} className="bg-blue-600 hover:bg-blue-700" data-testid="import-preview-btn">
+                {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
+                Preview
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
+        {step === "preview" && preview && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-4 gap-2 text-center">
+              <KPI label="Total" value={preview.summary.total} />
+              <KPI label="Valid" value={preview.summary.valid} color="text-emerald-700" />
+              <KPI label="Errors" value={preview.summary.errors} color="text-red-700" />
+              <KPI label="Duplicates" value={preview.summary.duplicates} color="text-amber-700" />
+            </div>
+            <div className="max-h-72 overflow-auto rounded-lg border border-slate-200" data-testid="import-preview-rows">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>#</TableHead>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Phone</TableHead>
+                    <TableHead>Age</TableHead>
+                    <TableHead>Status</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {preview.rows.map((r) => (
+                    <TableRow key={r.index} data-testid={`import-row-${r.index}`}>
+                      <TableCell className="text-slate-400 text-xs">{r.index + 1}</TableCell>
+                      <TableCell className="font-medium">{r.name || <span className="text-red-500">—</span>}</TableCell>
+                      <TableCell className="text-xs font-mono">{r.phone || <span className="text-red-500">—</span>}</TableCell>
+                      <TableCell>{r.age ?? "—"}</TableCell>
+                      <TableCell>
+                        {r.errors.length > 0 ? (
+                          <span className="text-xs text-red-600">{r.errors.join(", ")}</span>
+                        ) : r.duplicate_of ? (
+                          <span className="text-xs text-amber-700">Duplicate of {r.duplicate_name}</span>
+                        ) : (
+                          <span className="text-xs text-emerald-700 flex items-center gap-1"><CheckCircle2 className="w-3 h-3" /> Ready</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            {preview.total_rows > preview.rows.length && (
+              <div className="text-xs text-slate-500">Showing first {preview.rows.length} of {preview.total_rows} rows. All will be imported.</div>
+            )}
+            {preview.summary.duplicates > 0 && (
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input type="checkbox" checked={skipDup} onChange={(e) => setSkipDup(e.target.checked)} data-testid="skip-duplicates-checkbox" />
+                Skip duplicates (recommended)
+              </label>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setStep("pick")}>Back</Button>
+              <Button onClick={runImport} disabled={loading || preview.summary.valid === 0} className="bg-blue-600 hover:bg-blue-700" data-testid="import-confirm-btn">
+                {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
+                Import {preview.summary.valid - (skipDup ? preview.summary.duplicates : 0)} patient(s)
+              </Button>
+            </DialogFooter>
+          </div>
+        )}
+        {step === "done" && result && (
+          <div className="text-center py-6 space-y-3" data-testid="import-done">
+            <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
+            <div className="text-xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>Import complete</div>
+            <div className="text-slate-600 text-sm">
+              <span className="font-semibold text-emerald-700">{result.created}</span> created
+              {result.skipped > 0 && <> · <span className="text-amber-700">{result.skipped} duplicates skipped</span></>}
+              {result.failed > 0 && <> · <span className="text-red-700">{result.failed} failed</span></>}
+            </div>
+            <Button onClick={() => onOpenChange(false)} className="bg-blue-600 hover:bg-blue-700">Done</Button>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function KPI({ label, value, color = "text-slate-900" }) {
+  return (
+    <div className="rounded-lg border border-slate-200 p-3 bg-white">
+      <div className="text-xs uppercase tracking-wide text-slate-400">{label}</div>
+      <div className={`text-2xl font-bold mt-1 ${color}`} style={{ fontFamily: "Manrope" }}>{value}</div>
     </div>
   );
 }

@@ -12,6 +12,8 @@ import asyncio
 import hmac
 import hashlib
 import io
+import csv
+import re
 import jwt
 import bcrypt
 import requests
@@ -288,6 +290,18 @@ class ClinicStatusUpdate(BaseModel):
     status_until: Optional[str] = None  # ISO date string
     notify_patients: bool = False
 
+class PublicBookingRequest(BaseModel):
+    patient_name: str
+    phone: str
+    doctor_id: str
+    date_time: str  # ISO
+    reason: Optional[str] = ""
+    age: Optional[int] = None
+    gender: Optional[Literal["male", "female", "other"]] = None
+
+class ClinicSlugUpdate(BaseModel):
+    slug: str
+
 class RazorpayOrderRequest(BaseModel):
     plan_id: Literal["basic", "pro"]
 
@@ -328,6 +342,38 @@ async def require_admin_or_doctor(user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     return user
 
+# ----------------------- Slug helpers -----------------------
+def _slugify(name: str) -> str:
+    """Convert clinic name to URL-safe slug."""
+    s = (name or "").strip().lower()
+    s = re.sub(r"[^a-z0-9\s-]", "", s)
+    s = re.sub(r"\s+", "-", s)
+    s = re.sub(r"-+", "-", s).strip("-")
+    return s[:48] or "clinic"
+
+async def _unique_slug(base: str, exclude_clinic_id: Optional[str] = None) -> str:
+    """Return a unique slug (append -2, -3 if taken)."""
+    base = _slugify(base)
+    candidate = base
+    i = 1
+    while True:
+        q = {"slug": candidate}
+        if exclude_clinic_id:
+            q["clinic_id"] = {"$ne": exclude_clinic_id}
+        if await db.clinics.find_one(q, {"_id": 0, "clinic_id": 1}) is None:
+            return candidate
+        i += 1
+        candidate = f"{base}-{i}"
+        if i > 999:
+            return f"{base}-{uuid.uuid4().hex[:6]}"
+
+async def _ensure_clinic_slug(clinic: dict) -> str:
+    if clinic.get("slug"):
+        return clinic["slug"]
+    slug = await _unique_slug(clinic.get("name") or "clinic")
+    await db.clinics.update_one({"clinic_id": clinic["clinic_id"]}, {"$set": {"slug": slug}})
+    return slug
+
 async def get_clinic_plan(clinic_id: str) -> str:
     if clinic_id == "super":
         return "pro"
@@ -355,12 +401,15 @@ async def signup(payload: SignupRequest, response: Response):
     clinic_id = f"clinic_{uuid.uuid4().hex[:12]}"
     user_id = f"user_{uuid.uuid4().hex[:12]}"
     now_iso = datetime.now(timezone.utc).isoformat()
+    slug = await _unique_slug(payload.clinic_name)
 
     await db.clinics.insert_one({
         "clinic_id": clinic_id,
         "name": payload.clinic_name,
+        "slug": slug,
         "owner_id": user_id,
         "plan": "trial",
+        "status": "open",
         "created_at": now_iso,
     })
 
@@ -2096,8 +2145,25 @@ async def get_clinic_settings(user: dict = Depends(get_current_user)):
     clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
     if not clinic:
         raise HTTPException(status_code=404, detail="Clinic not found")
+    # Backfill slug for legacy clinics
+    if not clinic.get("slug"):
+        clinic["slug"] = await _ensure_clinic_slug(clinic)
     plan = await get_clinic_plan(user["clinic_id"])
     return {**clinic, "current_plan": plan}
+
+@api_router.put("/clinic/slug")
+async def update_clinic_slug(payload: ClinicSlugUpdate, user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    desired = _slugify(payload.slug)
+    if len(desired) < 3:
+        raise HTTPException(status_code=400, detail="Slug must be at least 3 characters (a-z, 0-9, -)")
+    # Check uniqueness excluding self
+    existing = await db.clinics.find_one({"slug": desired, "clinic_id": {"$ne": user["clinic_id"]}}, {"_id": 0, "clinic_id": 1})
+    if existing:
+        raise HTTPException(status_code=409, detail="This slug is already taken")
+    await db.clinics.update_one({"clinic_id": user["clinic_id"]}, {"$set": {"slug": desired}})
+    return {"slug": desired}
 
 @api_router.put("/clinic/settings")
 async def update_clinic_settings(payload: ClinicSettingsUpdate, user: dict = Depends(require_admin_or_doctor)):
@@ -2280,6 +2346,328 @@ async def global_search(
             "payments": len(payments),
         },
     }
+
+# ----------------------- Public Microsite -----------------------
+def _public_clinic_view(clinic: dict) -> dict:
+    """Strip internal fields and return only public-safe clinic data."""
+    return {
+        "slug": clinic.get("slug"),
+        "name": clinic.get("name"),
+        "tagline": clinic.get("tagline", ""),
+        "address": clinic.get("address", ""),
+        "phone": clinic.get("phone", ""),
+        "primary_color": clinic.get("primary_color") or "#2563EB",
+        "logo_file_id": clinic.get("logo_file_id"),
+        "banner_file_id": clinic.get("banner_file_id"),
+        "status": clinic.get("status", "open"),
+        "status_message": clinic.get("status_message", ""),
+        "status_until": clinic.get("status_until"),
+    }
+
+async def _get_clinic_by_slug(slug: str) -> dict:
+    slug = (slug or "").strip().lower()
+    clinic = await db.clinics.find_one({"slug": slug}, {"_id": 0})
+    if not clinic:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+    return clinic
+
+@api_router.get("/public/clinic/{slug}")
+async def public_clinic_profile(slug: str):
+    clinic = await _get_clinic_by_slug(slug)
+    return _public_clinic_view(clinic)
+
+@api_router.get("/public/clinic/{slug}/doctors")
+async def public_clinic_doctors(slug: str):
+    clinic = await _get_clinic_by_slug(slug)
+    docs = await db.users.find(
+        {"clinic_id": clinic["clinic_id"], "role": {"$in": ["admin", "doctor"]}},
+        {"_id": 0, "user_id": 1, "name": 1, "role": 1},
+    ).sort("name", 1).to_list(100)
+    return docs
+
+@api_router.get("/public/clinic/{slug}/slots")
+async def public_clinic_slots(slug: str, doctor_id: str = Query(...), date: str = Query(..., description="YYYY-MM-DD")):
+    clinic = await _get_clinic_by_slug(slug)
+    if clinic.get("status") and clinic["status"] != "open":
+        return {"date": date, "doctor_id": doctor_id, "on_leave": True, "slots": [],
+                "closed": True, "status": clinic["status"], "status_message": clinic.get("status_message", "")}
+    # Verify doctor belongs to clinic
+    doc_user = await db.users.find_one(
+        {"user_id": doctor_id, "clinic_id": clinic["clinic_id"]},
+        {"_id": 0, "user_id": 1, "name": 1},
+    )
+    if not doc_user:
+        raise HTTPException(status_code=404, detail="Doctor not found")
+    try:
+        target = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
+    sched = await db.doctor_schedules.find_one(
+        {"clinic_id": clinic["clinic_id"], "doctor_id": doctor_id}, {"_id": 0}
+    ) or _default_schedule(clinic["clinic_id"], doctor_id)
+    if date in (sched.get("leaves") or []):
+        return {"date": date, "doctor_id": doctor_id, "on_leave": True, "slots": []}
+    weekday = WEEKDAY_KEYS[target.weekday()]
+    blocks = (sched.get("weekly_hours") or {}).get(weekday, [])
+    slot_dur = sched.get("slot_duration_minutes", 30)
+    candidates = []
+    for b in blocks:
+        start_m = _hhmm_to_minutes(b["start"])
+        end_m = _hhmm_to_minutes(b["end"])
+        cur = start_m
+        while cur + slot_dur <= end_m:
+            candidates.append(_minutes_to_hhmm(cur))
+            cur += slot_dur
+    day_start = f"{date}T00:00:00"
+    day_end = f"{date}T23:59:59"
+    appts = await db.appointments.find({
+        "clinic_id": clinic["clinic_id"],
+        "doctor_id": doctor_id,
+        "date_time": {"$gte": day_start, "$lte": day_end},
+        "status": "scheduled",
+        "type": {"$ne": "walk_in"},
+    }, {"_id": 0, "date_time": 1}).to_list(500)
+    booked_times = {a["date_time"][11:16] for a in appts}
+    slots = [{"time": c, "available": c not in booked_times} for c in candidates]
+    return {"date": date, "doctor_id": doctor_id, "slot_duration_minutes": slot_dur, "on_leave": False, "slots": slots}
+
+@api_router.post("/public/clinic/{slug}/book")
+async def public_clinic_book(slug: str, payload: PublicBookingRequest):
+    clinic = await _get_clinic_by_slug(slug)
+    if clinic.get("status") and clinic["status"] != "open":
+        raise HTTPException(status_code=409, detail=f"Clinic is currently {clinic['status']}. Online booking is paused.")
+    # Validate doctor
+    doctor = await db.users.find_one(
+        {"user_id": payload.doctor_id, "clinic_id": clinic["clinic_id"]},
+        {"_id": 0, "user_id": 1, "name": 1, "role": 1},
+    )
+    if not doctor or doctor.get("role") not in ("admin", "doctor"):
+        raise HTTPException(status_code=404, detail="Doctor not found")
+    # Normalize phone
+    phone_digits = "".join(ch for ch in payload.phone if ch.isdigit())
+    if len(phone_digits) < 10:
+        raise HTTPException(status_code=400, detail="Valid phone number required")
+    phone_canon = "+91" + phone_digits[-10:]
+    # Find or create patient
+    patient = await db.patients.find_one(
+        {"clinic_id": clinic["clinic_id"], "phone": {"$regex": phone_digits[-10:] + "$"}},
+        {"_id": 0},
+    )
+    if not patient:
+        patient_id = f"pat_{uuid.uuid4().hex[:12]}"
+        patient_doc = {
+            "patient_id": patient_id,
+            "clinic_id": clinic["clinic_id"],
+            "name": payload.patient_name.strip()[:80],
+            "phone": phone_canon,
+            "age": payload.age,
+            "gender": payload.gender or "",
+            "address": "",
+            "blood_group": "",
+            "source": "microsite",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        await db.patients.insert_one(patient_doc)
+        patient = patient_doc
+    # Collision check
+    existing = await db.appointments.find_one({
+        "clinic_id": clinic["clinic_id"],
+        "doctor_id": payload.doctor_id,
+        "date_time": payload.date_time,
+        "status": "scheduled",
+    })
+    if existing:
+        raise HTTPException(status_code=409, detail="This slot is no longer available")
+    appointment_id = f"apt_{uuid.uuid4().hex[:12]}"
+    apt = {
+        "appointment_id": appointment_id,
+        "clinic_id": clinic["clinic_id"],
+        "patient_id": patient["patient_id"],
+        "patient_name": patient["name"],
+        "patient_phone": patient["phone"],
+        "doctor_id": payload.doctor_id,
+        "doctor_name": doctor["name"],
+        "date_time": payload.date_time,
+        "duration_minutes": 30,
+        "reason": (payload.reason or "")[:200],
+        "status": "scheduled",
+        "type": "scheduled",
+        "source": "microsite",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.appointments.insert_one(apt)
+
+    # Booking confirmation SMS (best-effort, never blocks)
+    sms_sent = False
+    sms_error = None
+    if MSG91_AUTH_KEY and MSG91_TEMPLATE_ID:
+        mobile = _format_msg91_mobile(phone_canon)
+        if len(mobile) == 12:
+            try:
+                dt_label = payload.date_time[:16].replace("T", " ")
+                _send_msg91_sms_sync(mobile, {
+                    "patient_name": patient["name"][:30],
+                    "doctor": doctor["name"][:30],
+                    "date_time": dt_label,
+                    "clinic_name": clinic.get("name", "Clinic")[:30],
+                })
+                sms_sent = True
+            except Exception as e:
+                sms_error = str(e)[:100]
+
+    apt.pop("_id", None)
+    return {
+        "ok": True,
+        "appointment": apt,
+        "patient_created": patient.get("source") == "microsite" and not existing,
+        "sms_sent": sms_sent,
+        "sms_error": sms_error,
+    }
+
+# ----------------------- Patient CSV Import -----------------------
+def _parse_csv_rows(raw: bytes) -> List[dict]:
+    """Parse CSV file bytes. Accepts these columns (case-insensitive, any order):
+    name (required), phone (required), age, gender, address, blood_group, aadhar_number"""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1", errors="replace")
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        raise HTTPException(status_code=400, detail="CSV is empty or missing headers")
+    # Normalize headers
+    norm_map = {h: h.strip().lower().replace(" ", "_") for h in reader.fieldnames}
+    rows = []
+    for raw_row in reader:
+        row = {norm_map.get(k, k): (v.strip() if isinstance(v, str) else v) for k, v in raw_row.items()}
+        rows.append(row)
+    return rows
+
+def _validate_patient_row(row: dict, idx: int) -> dict:
+    out = {"index": idx, "errors": [], "warnings": []}
+    name = (row.get("name") or "").strip()
+    phone = (row.get("phone") or "").strip()
+    if not name:
+        out["errors"].append("Missing 'name'")
+    if not phone:
+        out["errors"].append("Missing 'phone'")
+    phone_digits = "".join(ch for ch in phone if ch.isdigit())
+    if phone and len(phone_digits) < 10:
+        out["errors"].append("Phone must have 10 digits")
+    age = row.get("age")
+    if age:
+        try:
+            age = int(str(age).strip())
+            if age < 0 or age > 130:
+                out["warnings"].append("Age out of range")
+        except (ValueError, TypeError):
+            out["warnings"].append("Invalid age (ignored)")
+            age = None
+    gender = (row.get("gender") or "").strip().lower()
+    if gender and gender not in ("male", "female", "other", "m", "f", "o"):
+        out["warnings"].append("Unknown gender (ignored)")
+        gender = ""
+    gender = {"m": "male", "f": "female", "o": "other"}.get(gender, gender)
+    out.update({
+        "name": name[:80],
+        "phone": ("+91" + phone_digits[-10:]) if phone_digits else "",
+        "phone_digits10": phone_digits[-10:] if phone_digits else "",
+        "age": age,
+        "gender": gender,
+        "address": (row.get("address") or "")[:200],
+        "blood_group": (row.get("blood_group") or "")[:5],
+        "aadhar_number": "".join(ch for ch in (row.get("aadhar_number") or "") if ch.isdigit())[:12] or None,
+    })
+    return out
+
+@api_router.post("/patients/import/preview")
+async def preview_patient_import(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    raw = await file.read()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV too large (max 5MB)")
+    rows = _parse_csv_rows(raw)
+    if len(rows) > 5000:
+        raise HTTPException(status_code=413, detail="Too many rows (max 5000). Split your file.")
+    parsed = [_validate_patient_row(r, i) for i, r in enumerate(rows)]
+    # Duplicate check by phone (last-10-digits) within clinic
+    phones10 = [p["phone_digits10"] for p in parsed if p.get("phone_digits10")]
+    existing = await db.patients.find(
+        {"clinic_id": user["clinic_id"], "phone": {"$regex": "(" + "|".join(re.escape(p) for p in phones10) + ")$" if phones10 else "^$"}},
+        {"_id": 0, "patient_id": 1, "name": 1, "phone": 1},
+    ).to_list(5000) if phones10 else []
+    existing_phones = {("".join(ch for ch in e["phone"] if ch.isdigit()))[-10:]: e for e in existing}
+    for p in parsed:
+        d10 = p.get("phone_digits10")
+        if d10 and d10 in existing_phones:
+            p["duplicate_of"] = existing_phones[d10]["patient_id"]
+            p["duplicate_name"] = existing_phones[d10]["name"]
+    summary = {
+        "total": len(parsed),
+        "valid": sum(1 for p in parsed if not p["errors"]),
+        "errors": sum(1 for p in parsed if p["errors"]),
+        "duplicates": sum(1 for p in parsed if p.get("duplicate_of")),
+    }
+    return {"summary": summary, "rows": parsed[:500], "total_rows": len(parsed)}
+
+@api_router.post("/patients/import")
+async def commit_patient_import(
+    file: UploadFile = File(...),
+    skip_duplicates: bool = Query(True),
+    user: dict = Depends(require_admin_or_doctor),
+):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    raw = await file.read()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV too large (max 5MB)")
+    rows = _parse_csv_rows(raw)
+    if len(rows) > 5000:
+        raise HTTPException(status_code=413, detail="Too many rows (max 5000). Split your file.")
+
+    parsed = [_validate_patient_row(r, i) for i, r in enumerate(rows)]
+    phones10 = [p["phone_digits10"] for p in parsed if p.get("phone_digits10")]
+    existing = await db.patients.find(
+        {"clinic_id": user["clinic_id"], "phone": {"$regex": "(" + "|".join(re.escape(p) for p in phones10) + ")$" if phones10 else "^$"}},
+        {"_id": 0, "phone": 1, "patient_id": 1},
+    ).to_list(5000) if phones10 else []
+    existing_phones = {("".join(ch for ch in e["phone"] if ch.isdigit()))[-10:] for e in existing}
+
+    created = 0
+    skipped = 0
+    failed = 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    docs_to_insert = []
+    for p in parsed:
+        if p["errors"]:
+            failed += 1
+            continue
+        d10 = p.get("phone_digits10")
+        if d10 in existing_phones:
+            if skip_duplicates:
+                skipped += 1
+                continue
+            # fall through to insert; rare path
+        docs_to_insert.append({
+            "patient_id": f"pat_{uuid.uuid4().hex[:12]}",
+            "clinic_id": user["clinic_id"],
+            "name": p["name"],
+            "phone": p["phone"],
+            "age": p["age"],
+            "gender": p["gender"],
+            "address": p["address"],
+            "blood_group": p["blood_group"],
+            "aadhar_number": p["aadhar_number"],
+            "source": "csv_import",
+            "created_at": now_iso,
+        })
+        if d10:
+            existing_phones.add(d10)  # prevent dupes-within-file
+    if docs_to_insert:
+        await db.patients.insert_many(docs_to_insert)
+        created = len(docs_to_insert)
+    return {"ok": True, "created": created, "skipped": skipped, "failed": failed}
 
 # ----------------------- Invoice Share & PDF -----------------------
 async def _ensure_invoice_share_token(invoice_id: str) -> str:

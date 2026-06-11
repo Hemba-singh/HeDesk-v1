@@ -24,6 +24,13 @@ import Schedules from "./pages/Schedules";
 import Reports from "./pages/Reports";
 import Queue from "./pages/Queue";
 import PublicInvoice from "./pages/PublicInvoice";
+import MicrositeLayout from "./pages/microsite/MicrositeLayout";
+import MicrositeHome from "./pages/microsite/MicrositeHome";
+import MicrositeAbout from "./pages/microsite/MicrositeAbout";
+import MicrositeDoctors from "./pages/microsite/MicrositeDoctors";
+import MicrositeServices from "./pages/microsite/MicrositeServices";
+import MicrositeContact from "./pages/microsite/MicrositeContact";
+import MicrositeBook from "./pages/microsite/MicrositeBook";
 
 // Block receptionist access to billing
 function RoleGuard({ children, allow }) {
@@ -56,6 +63,15 @@ function AppRouter() {
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/invoice/:token" element={<PublicInvoice />} />
+      {/* Public clinic microsite */}
+      <Route path="/c/:slug" element={<MicrositeLayout />}>
+        <Route index element={<MicrositeHome />} />
+        <Route path="about" element={<MicrositeAbout />} />
+        <Route path="doctors" element={<MicrositeDoctors />} />
+        <Route path="services" element={<MicrositeServices />} />
+        <Route path="contact" element={<MicrositeContact />} />
+        <Route path="book" element={<MicrositeBook />} />
+      </Route>
 
       <Route
         path="/admin"

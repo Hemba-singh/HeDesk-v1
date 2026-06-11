@@ -1,0 +1,31 @@
+{
+  "summary": "Run 2 Branding Suite: 20/20 backend tests PASSED (microsite, public booking, slug uniqueness, CSV import preview/commit, multi-tenant isolation, regression). Frontend microsite verified: /c/sanathoi renders Home with branding/tagline/nav/CTA, Doctors page lists doctors with Book links, /c/sanathoi/book has public-slot-grid + slot-HH:MM testids with line-through disabled slots, form submission flow works.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Microsite Book", "issues": ["Date input uses native browser picker instead of a shadcn Calendar component (per system guidelines). Functional but inconsistent with rest of app."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_run2_microsite_csv.py",
+    "/app/test_reports/pytest/run2_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now 3150 lines — exceeds the 700-line guideline. Consider splitting into routers (auth.py, patients.py, appointments.py, microsite.py, csv_import.py, billing.py).",
+    "PUT /api/clinic/slug uses require_admin_or_doctor — spec allows doctors to change slug too which the dependency satisfies; receptionist correctly gets 403. Verified.",
+    "Public booking endpoint uses regex on phone last-10-digits for dedupe — fine for low-volume, but could be slow with very large patient tables. Consider storing phone_last10 indexed field for clinic.",
+    "CSV import preview/commit re-parses the file twice (once in preview, once in commit) — acceptable but could be cached if the same file is uploaded again."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_run2_microsite_csv.py"
+  ],
+  "success_rate": {"backend": "100% (20/20)", "frontend": "100% (microsite flows verified)"},
+  "test_credentials": "doctor@demo.com/demo123, receptionist@demo.com/demo123, superadmin@hedesk.com/admin123. Demo clinic slug = 'sanathoi'.",
+  "seed_data_creation": "Tests create TEST_-prefixed patients & appointments and a second signed-up clinic for collision tests. Cleanup of one microsite appointment is done; other test data left intentionally for inspection.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All Run 2 features (public microsite at /c/{slug} with Home/About/Doctors/Services/Contact/Book pages, online booking auto-creating patient+appointment with source='microsite', SMS confirmation skip when MSG91 not configured returning sms_sent:false, slug uniqueness with 409 + min-3-char validation + receptionist 403, CSV import preview with duplicate detection by phone last-10 + 5MB/5000-row limits, commit with skip_duplicates) are working end-to-end. Multi-tenant clinic_id isolation holds. Closed-clinic blocks online booking with 409 and slots endpoint returns closed:true. Regression of auth/patients/appointments/slots/clinic-settings all green. Microsite created appointments appear in authenticated /api/appointments and patients in /api/patients."
+}

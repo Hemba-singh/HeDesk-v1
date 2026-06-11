@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
-import { Loader2, Upload, Save, Building2, Crown, MessageSquare, AlertTriangle, CheckCircle2, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren } from "lucide-react";
+import { Loader2, Upload, Save, Building2, Crown, MessageSquare, AlertTriangle, CheckCircle2, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -49,6 +49,9 @@ export default function Settings() {
     status_until: "",
     notify_patients: false,
   });
+  const [slug, setSlug] = useState("");
+  const [slugDraft, setSlugDraft] = useState("");
+  const [savingSlug, setSavingSlug] = useState(false);
   const [savingStatus, setSavingStatus] = useState(false);
   const [plan, setPlan] = useState(null);
   const [planExpiresAt, setPlanExpiresAt] = useState(null);
@@ -174,6 +177,26 @@ export default function Settings() {
     }
   };
 
+  const handleSlugSave = async () => {
+    setSavingSlug(true);
+    try {
+      const { data } = await api.put("/clinic/slug", { slug: slugDraft });
+      setSlug(data.slug);
+      setSlugDraft(data.slug);
+      toast.success("Microsite URL updated");
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Failed");
+    } finally {
+      setSavingSlug(false);
+    }
+  };
+
+  const copyMicrositeUrl = () => {
+    const url = `${window.location.origin}/c/${slug}`;
+    navigator.clipboard?.writeText(url);
+    toast.success("Microsite link copied");
+  };
+
   if (loading) {
     return (
       <div className="flex justify-center py-20">
@@ -262,6 +285,55 @@ export default function Settings() {
           </CardContent>
         </Card>
       )}
+
+      {/* Public Microsite URL card */}
+      <Card className="border-slate-200 mb-6" data-testid="microsite-card">
+        <CardHeader>
+          <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
+            <Globe className="w-5 h-5 text-slate-500" /> Public microsite
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div>
+            <Label>Your microsite URL</Label>
+            <div className="mt-1.5 flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1 px-3 py-2 rounded-md bg-slate-100 border border-slate-200 text-sm text-slate-500 font-mono">
+                <span>{window.location.origin}/c/</span>
+                <Input
+                  value={slugDraft}
+                  onChange={(e) => setSlugDraft(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
+                  maxLength={48}
+                  placeholder="your-clinic"
+                  className="h-7 px-1 bg-transparent border-0 focus-visible:ring-0 font-mono text-sm text-slate-900 w-44"
+                  data-testid="settings-slug-input"
+                />
+              </div>
+              {slugDraft !== slug && (
+                <Button onClick={handleSlugSave} size="sm" disabled={savingSlug || slugDraft.length < 3} data-testid="save-slug-btn">
+                  {savingSlug ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Save className="w-3 h-3 mr-1" />} Save
+                </Button>
+              )}
+              {slugDraft === slug && slug && (
+                <>
+                  <Button size="sm" variant="outline" onClick={copyMicrositeUrl} data-testid="copy-microsite-btn">
+                    <Copy className="w-3 h-3 mr-1" /> Copy
+                  </Button>
+                  <a
+                    href={`/c/${slug}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center text-sm text-blue-600 hover:underline gap-1"
+                    data-testid="open-microsite-link"
+                  >
+                    Open <ExternalLink className="w-3 h-3" />
+                  </a>
+                </>
+              )}
+            </div>
+            <p className="text-xs text-slate-400 mt-2">Share this URL with patients to let them book online. Lowercase letters, numbers, and hyphens only.</p>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Clinic status card (separate from main form — has own save) */}
       <Card className="border-slate-200 mb-6" data-testid="status-card">
