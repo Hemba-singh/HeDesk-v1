@@ -17,6 +17,17 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ## Implemented (2026-04-26 / 2026-05-10 / 2026-06-05)
 
+### Backend Refactor — Modular routes (2026-06-11)
+- **server.py 3360 → 95 lines**, split into `core.py` (497 lines: app, db, models, auth deps, slug/MSG91/schedule helpers, auto-export `__all__`) + `routes/{auth,patients,prescriptions,appointments,billing,clinic,microsite,admin,seed}.py`.
+- **Zero behavior changes** — same endpoints, same auth, same multi-tenant isolation. Verified via `testing_agent_v3` iteration_12: 185/189 backend (4 failures are stale tests for old pricing 799 vs current 699; not regressions), 100% frontend.
+- **Refactor fixes applied during testing**: 
+  - Added `StripeCheckout`, `CheckoutSessionRequest` to `__all__` (now auto-computed via `globals()` filter to prevent recurrence)
+  - Re-added `CORSMiddleware` registration in server.py
+  - Re-added `/api/` root + `/api/system/integrations` endpoint
+  - Fixed duplicate `FileText` import in PatientDetail.jsx (CRITICAL — was breaking React build)
+- **`core.py.__all__` is now self-maintaining** — uses `globals()` filter to auto-include every helper/model/constant, so future additions don't need manual `__all__` updates.
+- `server_old.py` retained as rollback reference.
+
 ### Branding Suite — Run 3 (2026-06-11)
 - **DOCX export** — `python-docx` integrated. New endpoints: `GET /api/invoices/{id}/docx` (admin/doctor) and `GET /api/prescriptions/{id}/docx` (all roles). DOCX honors clinic `primary_color` + tagline + license + medicines table for Rx.
 - **Subdomain microsite** — `detectMicrositeSlug()` in `App.js` matches `<slug>.hedesk.in` / `<slug>.hedesk.help` (excluding www/app/admin/api/dashboard). When detected, microsite mounts at root path. `MicrositeLayout` accepts `subdomainSlug` prop and exposes `basePath` via context; child pages use `basePath` for navigation. Path-based `/c/<slug>` continues to work unchanged.

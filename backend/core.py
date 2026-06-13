@@ -482,34 +482,16 @@ async def send_msg91_sms(mobile: str, variables: dict) -> dict:
 
 
 
-# Explicit re-exports for "from core import *" — Python skips _underscore names by default
-__all__ = [
-    # FastAPI / config
-    "app", "api_router", "db", "client", "logger",
-    "ROOT_DIR", "APP_NAME", "JWT_SECRET", "JWT_ALGORITHM", "EMERGENT_LLM_KEY",
-    "STRIPE_API_KEY", "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "razorpay_client",
-    "RESEND_API_KEY", "SENDER_EMAIL",
-    "MSG91_AUTH_KEY", "MSG91_SENDER_ID", "MSG91_TEMPLATE_ID",
-    "PLANS", "STORAGE_URL",
-    "StripeCheckout", "CheckoutSessionRequest",
-    "DEFAULT_WEEKLY_HOURS", "WEEKDAY_KEYS",
-    # Helpers (public + private)
-    "hash_password", "verify_password", "create_access_token", "set_auth_cookie",
-    "clear_auth_cookies", "get_current_user", "require_admin_or_doctor",
-    "require_super_admin", "get_clinic_plan", "clinic_filter",
-    "put_object", "get_object", "send_msg91_sms",
-    "_slugify", "_unique_slug", "_ensure_clinic_slug",
-    "_default_schedule", "_hhmm_to_minutes", "_minutes_to_hhmm",
-    "_today_iso_bounds", "_format_msg91_mobile", "_send_msg91_sms_sync",
-    # Models
-    "SignupRequest", "LoginRequest", "PatientCreate", "PatientUpdate",
-    "VisitCreate", "AppointmentCreate", "WalkInCreate", "QueueStatusUpdate",
-    "RescheduleRequest", "WeeklyHourBlock", "DoctorScheduleUpdate",
-    "AppointmentStatusUpdate", "InvoiceUpdate", "SMSReminderRequest",
-    "ForgotPasswordRequest", "ResetPasswordRequest", "CheckoutRequest",
-    "TeamMemberCreate", "TeamMemberUpdate", "ClinicSettingsUpdate",
-    "ClinicStatusUpdate", "PublicBookingRequest", "ClinicSlugUpdate",
-    "RazorpayOrderRequest", "RazorpayVerifyRequest", "PrescriptionMedicine",
-    "PrescriptionCreate", "PrescriptionUpdate",
-]
 
+# Auto re-export everything for "from core import *"
+# Python normally skips _underscore names with star-imports — but we have helpers
+# like _slugify, _format_msg91_mobile, etc. that route modules need. Rather than
+# maintain a manual __all__ list (which the iteration_12 refactor proved is a
+# maintenance hazard — see StripeCheckout/CheckoutSessionRequest miss), we
+# compute it dynamically: include every name except dunders and modules.
+import types as _types
+__all__ = [
+    _n for _n in dir()
+    if not _n.startswith("__")
+    and not isinstance(globals().get(_n), _types.ModuleType)
+]

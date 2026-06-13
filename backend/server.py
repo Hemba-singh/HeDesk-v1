@@ -1,9 +1,18 @@
 """HeDesk backend entry point.
 
-This module is intentionally thin. All API routes, models, helpers, and
-generators live under `core.py` and the `routes/` package. Side-effect
-imports below register each route module with the shared `api_router`
-defined in `core`.
+Thin bootstrap (~95 lines): mounts the shared `api_router` from `core.py`,
+attaches CORS middleware, registers /api/health + root + /api/system/integrations,
+and runs lifecycle hooks (Mongo indexes + slug backfill).
+
+All API routes, models, helpers, and document generators live in:
+- `core.py` (~497 lines: FastAPI app + Mongo client + Pydantic models + auth
+  deps + slug/MSG91/schedule helpers + auto-export `__all__`)
+- `routes/{auth,patients,prescriptions,appointments,billing,clinic,microsite,admin,seed}.py`
+  Each route module does `from core import *` and registers its decorated
+  handlers on the shared `api_router` instance.
+
+Refactor history: server.py was 3360 lines pre-refactor. See `server_old.py`
+(retained as rollback reference) and PRD.md for the migration log.
 """
 from core import app, api_router, db, client, logger, datetime, timezone, _ensure_clinic_slug, get_clinic_plan, get_current_user, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY
 from fastapi import HTTPException, Depends
