@@ -58,12 +58,11 @@ export default function Login() {
         {/* Left column — Auth form */}
         <div className="w-full max-w-md mx-auto">
         <Link to="/" className="flex items-center justify-center gap-2.5 mb-8" data-testid="login-logo">
-          <div
-            className="w-10 h-10 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-lg"
-            style={{ fontFamily: "Manrope" }}
-          >
-            H
-          </div>
+          <img
+            src="/logo.jpeg"
+            alt="HeDesk"
+            className="w-10 h-10 rounded-[22%] object-cover"
+          />
           <span className="font-bold text-2xl text-slate-900 tracking-tight" style={{ fontFamily: "Manrope" }}>
             HeDesk
           </span>

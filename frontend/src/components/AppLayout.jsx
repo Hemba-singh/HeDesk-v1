@@ -68,9 +68,9 @@ export default function AppLayout({ children }) {
     >
       <div className="px-6 py-6 border-b border-slate-200 flex items-center gap-2.5" data-testid="sidebar-brand">
         <img
-          src="https://customer-assets.emergentagent.com/job_clinic-dashboard-83/artifacts/jmgjroba_logo.jpeg"
+          src="/logo.jpeg"
           alt="HeDesk"
-          className="w-10 h-10 rounded-lg object-cover"
+          className="w-10 h-10 rounded-[22%] object-cover"
         />
         <div>
           <div className="font-bold text-slate-900 text-lg leading-tight tracking-tight" style={{ fontFamily: "Manrope" }}>
