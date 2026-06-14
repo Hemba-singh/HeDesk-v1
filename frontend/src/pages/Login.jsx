@@ -4,7 +4,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { Loader2 } from "lucide-react";
+import { Loader2, Calendar, Receipt, ShieldCheck, MessageCircle, Sparkles } from "lucide-react";
 import { formatApiErrorDetail } from "../lib/api";
 import { toast } from "sonner";
 import PageMeta from "../components/PageMeta";
@@ -54,7 +54,9 @@ export default function Login() {
         title="Log in to HeDesk — Clinic Dashboard Sign In"
         description="Sign in to HeDesk to manage your clinic's appointments, patient records, prescriptions and billing. Built for Indian doctors and receptionists."
       />
-      <div className="w-full max-w-md">
+      <div className="w-full max-w-5xl grid lg:grid-cols-2 gap-12 items-center">
+        {/* Left column — Auth form */}
+        <div className="w-full max-w-md mx-auto">
         <Link to="/" className="flex items-center justify-center gap-2.5 mb-8" data-testid="login-logo">
           <div
             className="w-10 h-10 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-lg"
@@ -170,6 +172,64 @@ export default function Login() {
             Start free trial
           </Link>
         </p>
+        </div>
+
+        {/* Right column — SEO content (hidden on mobile; still in DOM for crawlers via lg:block) */}
+        <aside className="hidden lg:block max-w-md" aria-label="HeDesk features and trust">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-100 text-blue-700 text-xs font-semibold mb-4">
+            <Sparkles className="w-3.5 h-3.5" /> Built for Indian clinics
+          </div>
+          <h2 className="text-3xl font-bold text-slate-900 mb-3 leading-tight" style={{ fontFamily: "Manrope" }}>
+            Run your whole clinic from one clean dashboard.
+          </h2>
+          <p className="text-slate-600 leading-relaxed mb-6">
+            HeDesk is the simplest way for Indian doctors and receptionists to manage appointments, walk-in queues, prescriptions, and billing — all in one place. Sign in to your account to pick up exactly where you left off, with all your patient records, schedules, and pending invoices ready in seconds.
+          </p>
+          <ul className="space-y-4">
+            <li className="flex gap-3">
+              <div className="w-10 h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center flex-shrink-0">
+                <Calendar className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-semibold text-slate-900 text-sm">Smart scheduling & queue</div>
+                <div className="text-sm text-slate-600">Online booking, walk-in tokens, and a live "Now Serving" board for every doctor.</div>
+              </div>
+            </li>
+            <li className="flex gap-3">
+              <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center flex-shrink-0">
+                <Receipt className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-semibold text-slate-900 text-sm">Billing in one click</div>
+                <div className="text-sm text-slate-600">Generate, share, and mark invoices paid via Cash, UPI, Card, or Bank Transfer.</div>
+              </div>
+            </li>
+            <li className="flex gap-3">
+              <div className="w-10 h-10 rounded-lg bg-green-50 text-green-600 flex items-center justify-center flex-shrink-0">
+                <MessageCircle className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-semibold text-slate-900 text-sm">WhatsApp reminders</div>
+                <div className="text-sm text-slate-600">Send appointment confirmations and invoice links instantly — no SMS fees.</div>
+              </div>
+            </li>
+            <li className="flex gap-3">
+              <div className="w-10 h-10 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center flex-shrink-0">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-semibold text-slate-900 text-sm">Private & secure</div>
+                <div className="text-sm text-slate-600">Patient data is encrypted in transit, role-based access, and audit-logged.</div>
+              </div>
+            </li>
+          </ul>
+          <div className="mt-6 p-4 rounded-xl bg-white border border-slate-200">
+            <div className="text-xs text-slate-500 mb-1">Trusted by clinics across India</div>
+            <div className="text-sm text-slate-700">
+              From a 1-doctor general practice to multi-specialty centres — HeDesk works on any browser, on any device, without installs.
+            </div>
+          </div>
+        </aside>
       </div>
     </div>
   );

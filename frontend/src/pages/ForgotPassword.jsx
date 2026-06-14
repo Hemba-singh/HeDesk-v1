@@ -4,7 +4,7 @@ import { api, formatApiErrorDetail } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { Loader2, Mail, ArrowLeft } from "lucide-react";
+import { Loader2, Mail, ArrowLeft, HelpCircle, Shield, Clock } from "lucide-react";
 import { toast } from "sonner";
 import PageMeta from "../components/PageMeta";
 
@@ -113,6 +113,48 @@ export default function ForgotPassword() {
             </>
           )}
         </div>
+
+        {/* SEO-friendly help section */}
+        <section className="mt-6 bg-white/60 rounded-2xl border border-slate-200 p-6" aria-label="Password reset help">
+          <h2 className="text-base font-bold text-slate-900 mb-1 flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
+            <HelpCircle className="w-4 h-4 text-blue-600" /> Need help resetting your HeDesk password?
+          </h2>
+          <p className="text-sm text-slate-600 mb-5 leading-relaxed">
+            HeDesk uses secure email-based password resets so only you can recover access to your clinic dashboard. If you don't receive the email within a few minutes, check your spam folder or contact your clinic admin to reissue access.
+          </p>
+          <dl className="space-y-4">
+            <div className="flex gap-3">
+              <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center flex-shrink-0">
+                <Clock className="w-4 h-4" />
+              </div>
+              <div>
+                <dt className="text-sm font-semibold text-slate-900">How long is the reset link valid?</dt>
+                <dd className="text-sm text-slate-600">Reset links expire 1 hour after they are sent. Request a new one if needed — there is no limit on how many times you can ask for a reset.</dd>
+              </div>
+            </div>
+            <div className="flex gap-3">
+              <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center flex-shrink-0">
+                <Shield className="w-4 h-4" />
+              </div>
+              <div>
+                <dt className="text-sm font-semibold text-slate-900">Is my patient data still safe?</dt>
+                <dd className="text-sm text-slate-600">Yes. Password resets only affect the staff login. All patient records, appointments, prescriptions and invoices remain encrypted and untouched throughout the reset flow.</dd>
+              </div>
+            </div>
+            <div className="flex gap-3">
+              <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center flex-shrink-0">
+                <Mail className="w-4 h-4" />
+              </div>
+              <div>
+                <dt className="text-sm font-semibold text-slate-900">I didn't get the email — what now?</dt>
+                <dd className="text-sm text-slate-600">Check your spam or promotions folder. If your clinic admin set you up with a custom email domain, also check with your IT team that emails from <span className="font-mono text-xs">onboarding@resend.dev</span> are allow-listed.</dd>
+              </div>
+            </div>
+          </dl>
+          <p className="text-xs text-slate-500 mt-5">
+            Still stuck? Email your clinic admin or ping HeDesk support — we usually respond within an hour during Indian business hours.
+          </p>
+        </section>
       </div>
     </div>
   );
