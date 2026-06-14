@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import SearchPalette from "./SearchPalette";
+import FloatingActionButton from "./FloatingActionButton";
 
 const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
@@ -173,6 +174,7 @@ export default function AppLayout({ children }) {
       <main className="flex-1 min-w-0 md:pt-0 pt-16">{children}</main>
 
       <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
+      <FloatingActionButton />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { api, formatApiErrorDetail } from "../lib/api";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
@@ -24,7 +25,6 @@ import {
   Plus,
   Loader2,
   Trash2,
-  Bell,
   CheckCircle2,
   XCircle,
   AlertCircle,
@@ -34,8 +34,10 @@ import {
   RotateCcw,
   Hash,
   UserCheck,
+  MessageCircle,
 } from "lucide-react";
 import { toast } from "sonner";
+import { openWhatsApp, TEMPLATES, formatAppointmentDateTime } from "../lib/whatsapp";
 
 const statusColors = {
   scheduled: "bg-blue-50 text-blue-700 border-blue-200",
@@ -115,6 +117,34 @@ export default function Appointments() {
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [anchor, view, doctorFilter]);
   useEffect(() => { loadPatients(); loadDoctors(); }, []);
 
+  // Fetch clinic name for WhatsApp templates
+  const [clinicName, setClinicName] = useState("our clinic");
+  useEffect(() => {
+    api.get("/clinic/settings").then(({ data }) => setClinicName(data?.name || "our clinic")).catch(() => {});
+  }, []);
+
+  // Open dialogs via FAB / navigation state
+  useEffect(() => {
+    const handler = (e) => {
+      if (e.detail?.action === "book") setBookOpen(true);
+      if (e.detail?.action === "walkin") setWalkInOpen(true);
+    };
+    window.addEventListener("hedesk:fab", handler);
+    return () => window.removeEventListener("hedesk:fab", handler);
+  }, []);
+
+  // Honor navigation state from cross-page FAB triggers
+  const _loc = useLocation();
+  useEffect(() => {
+    if (_loc.state?.openBook) setBookOpen(true);
+    if (_loc.state?.openWalkIn) setWalkInOpen(true);
+    if (_loc.state) {
+      // Clear so refresh doesn't reopen
+      window.history.replaceState({}, "");
+    }
+    // eslint-disable-next-line
+  }, []);
+
   const updateStatus = async (id, status) => {
     try {
       await api.put(`/appointments/${id}/status`, { status });
@@ -132,23 +162,19 @@ export default function Appointments() {
     } catch (e) { toast.error("Failed to delete"); }
   };
 
-  const sendReminder = async (id) => {
-    try {
-      const { data } = await api.post("/appointments/sms-reminder", { appointment_id: id });
-      toast.success(data.message || "SMS reminder sent");
-    } catch (e) {
-      const status = e.response?.status;
-      const detail = e.response?.data?.detail;
-      if (status === 402) {
-        toast.error("SMS reminders require the Pro plan", {
-          action: { label: "Upgrade", onClick: () => window.location.assign("/billing/upgrade") },
-        });
-      } else if (status === 503) {
-        toast.error(typeof detail === "string" ? detail : "MSG91 not configured");
-      } else {
-        toast.error(typeof detail === "string" ? detail : "Failed");
-      }
+  const sendWhatsApp = (a) => {
+    if (!a.patient_phone) {
+      toast.error("Patient phone is missing");
+      return;
     }
+    const fmt = formatAppointmentDateTime(a.date_time);
+    const msg = TEMPLATES.appointmentReminder({
+      patient_name: a.patient_name,
+      clinic_name: clinicName,
+      appointment_date: fmt.date,
+      appointment_time: fmt.time,
+    });
+    openWhatsApp(a.patient_phone, msg);
   };
 
   const checkIn = async (id) => {
@@ -314,8 +340,8 @@ export default function Appointments() {
                             <RotateCcw className="w-3 h-3 mr-1" /> Reschedule
                           </Button>
                         )}
-                        <Button size="sm" variant="outline" onClick={() => sendReminder(a.appointment_id)} className="h-7 text-xs" data-testid={`reminder-${a.appointment_id}`}>
-                          <Bell className="w-3 h-3 mr-1" /> SMS
+                        <Button size="sm" variant="outline" onClick={() => sendWhatsApp(a)} className="h-7 text-xs text-green-700 border-green-200 hover:bg-green-50 hover:text-green-800" data-testid={`whatsapp-${a.appointment_id}`}>
+                          <MessageCircle className="w-3 h-3 mr-1" /> WhatsApp
                         </Button>
                       </div>
                     </CardContent>

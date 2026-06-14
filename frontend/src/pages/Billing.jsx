@@ -12,8 +12,9 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt } from "lucide-react";
+import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt, MessageCircle, FilePlus } from "lucide-react";
 import { toast } from "sonner";
+import { buildWhatsAppLink, TEMPLATES } from "../lib/whatsapp";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
@@ -40,6 +41,48 @@ export default function Billing() {
   };
 
   useEffect(() => { load(); }, []);
+
+  // Fetch clinic name + patient phones once
+  useEffect(() => {
+    api.get("/clinic/settings").then(({ data }) => setClinicName(data?.name || "our clinic")).catch(() => {});
+    api.get("/patients", { params: { limit: 500 } }).then(({ data }) => {
+      const list = data.items || data;
+      const map = {};
+      list.forEach((p) => { map[p.patient_id] = p.phone; });
+      setPatientPhones(map);
+    }).catch(() => {});
+  }, []);
+
+  const duplicateInvoice = async (inv) => {
+    try {
+      await api.post(`/invoices/${inv.invoice_id}/duplicate`);
+      toast.success("Invoice duplicated");
+      load();
+    } catch (e) {
+      toast.error("Could not duplicate");
+    }
+  };
+
+  const sendInvoiceWhatsApp = async (inv) => {
+    const phone = patientPhones[inv.patient_id];
+    if (!phone) {
+      toast.error("Patient phone is missing");
+      return;
+    }
+    try {
+      const { data } = await api.get(`/invoices/${inv.invoice_id}/share`);
+      const link = `${window.location.origin}${data.share_path}`;
+      const msg = TEMPLATES.invoiceShare({
+        patient_name: inv.patient_name,
+        clinic_name: clinicName,
+        amount: inv.amount,
+        link,
+      });
+      window.open(buildWhatsAppLink(phone, msg), "_blank", "noopener,noreferrer");
+    } catch (e) {
+      toast.error("Failed to prepare WhatsApp share");
+    }
+  };
 
   const togglePaid = async (inv) => {
     try {
@@ -237,6 +280,26 @@ export default function Billing() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => sendInvoiceWhatsApp(inv)}
+                          title="Send via WhatsApp"
+                          data-testid={`whatsapp-invoice-${inv.invoice_id}`}
+                          className="h-8 w-8 p-0 text-green-600 hover:bg-green-50 hover:text-green-700"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => duplicateInvoice(inv)}
+                          title="Duplicate invoice"
+                          data-testid={`duplicate-invoice-${inv.invoice_id}`}
+                          className="h-8 w-8 p-0"
+                        >
+                          <FilePlus className="w-4 h-4" />
+                        </Button>
                         <Button
                           size="sm"
                           variant="ghost"

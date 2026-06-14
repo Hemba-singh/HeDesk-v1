@@ -41,6 +41,8 @@ import {
 import { toast } from "sonner";
 import { PatientDialog } from "./Patients";
 import PrescriptionDialog from "../components/PrescriptionDialog";
+import FollowUpDialog from "../components/FollowUpDialog";
+import { openWhatsApp, TEMPLATES } from "../lib/whatsapp";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 import PrescriptionView from "../components/PrescriptionView";
@@ -57,6 +59,36 @@ export default function PatientDetail() {
   const [rxViewOpen, setRxViewOpen] = useState(false);
   const [selectedRx, setSelectedRx] = useState(null);
   const [activeTab, setActiveTab] = useState("visits");
+  const [followUpFor, setFollowUpFor] = useState(null); // patient passed when prompt opens
+  const [clinicName, setClinicName] = useState("our clinic");
+
+  // Fetch clinic name once (used for WhatsApp message templates)
+  useEffect(() => {
+    api.get("/clinic/settings")
+      .then(({ data }) => setClinicName(data?.name || "our clinic"))
+      .catch(() => {});
+  }, []);
+
+  // FAB → "New visit + invoice" event
+  useEffect(() => {
+    const handler = (e) => {
+      if (e.detail?.action === "newVisit") setVisitOpen(true);
+    };
+    window.addEventListener("hedesk:fab", handler);
+    return () => window.removeEventListener("hedesk:fab", handler);
+  }, []);
+
+  const whatsappPatient = () => {
+    if (!data?.patient?.phone) {
+      toast.error("Patient phone is missing");
+      return;
+    }
+    const msg = TEMPLATES.generalMessage({
+      patient_name: data.patient.name,
+      clinic_name: clinicName,
+    });
+    openWhatsApp(data.patient.phone, msg);
+  };
 
   const load = async () => {
     setLoading(true);
@@ -158,6 +190,9 @@ export default function PatientDetail() {
               </div>
             </div>
             <div className="flex gap-2">
+              <Button variant="outline" onClick={whatsappPatient} className="text-green-600 hover:text-green-700 hover:bg-green-50" data-testid="whatsapp-patient-btn" title="Open WhatsApp">
+                <MessageCircle className="w-4 h-4 mr-2" /> WhatsApp
+              </Button>
               <Button variant="outline" onClick={() => setEditOpen(true)} data-testid="edit-patient-btn">
                 <Pencil className="w-4 h-4 mr-2" /> Edit
               </Button>
@@ -312,7 +347,21 @@ export default function PatientDetail() {
         onOpenChange={setRxDialogOpen}
         patientId={patient.patient_id}
         doctorName={user?.name || ""}
-        onSaved={() => { setActiveTab("prescriptions"); load(); }}
+        onSaved={(savedRx, ctx) => {
+          setActiveTab("prescriptions");
+          load();
+          // Prompt follow-up only after creating a brand-new prescription
+          if (savedRx && !ctx?.isEdit) {
+            setFollowUpFor(patient);
+          }
+        }}
+      />
+      <FollowUpDialog
+        open={!!followUpFor}
+        onOpenChange={(o) => { if (!o) setFollowUpFor(null); }}
+        patient={followUpFor}
+        doctorId={user?.user_id}
+        clinicName={clinicName}
       />
       <PrescriptionView
         open={rxViewOpen}

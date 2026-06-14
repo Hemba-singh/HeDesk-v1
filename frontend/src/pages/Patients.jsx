@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api, formatApiErrorDetail } from "../lib/api";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
@@ -38,6 +38,44 @@ export default function Patients() {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [clinicName, setClinicName] = useState("our clinic");
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    api.get("/clinic/settings").then(({ data }) => setClinicName(data?.name || "our clinic")).catch(() => {});
+  }, []);
+
+  // FAB → "New patient" handler
+  useEffect(() => {
+    const handler = (e) => {
+      if (e.detail?.action === "newPatient") setOpen(true);
+    };
+    window.addEventListener("hedesk:fab", handler);
+    return () => window.removeEventListener("hedesk:fab", handler);
+  }, []);
+
+  // Honor navigation state from cross-page FAB triggers
+  useEffect(() => {
+    if (location.state?.openNewPatient) {
+      setOpen(true);
+      window.history.replaceState({}, "");
+    }
+    // eslint-disable-next-line
+  }, []);
+
+  const sendWhatsApp = (p) => {
+    if (!p.phone) {
+      toast.error("Patient phone is missing");
+      return;
+    }
+    const msg = TEMPLATES.generalMessage({ patient_name: p.name, clinic_name: clinicName });
+    openWhatsApp(p.phone, msg);
+  };
+
+  const bookForPatient = (p) => {
+    navigate("/appointments", { state: { openBook: true, patient_id: p.patient_id } });
+  };
 
   const load = async () => {
     setLoading(true);
@@ -148,11 +186,33 @@ export default function Patients() {
                       <span className="text-sm font-medium">{p.blood_group || "—"}</span>
                     </TableCell>
                     <TableCell className="text-right">
-                      <Link to={`/patients/${p.patient_id}`}>
-                        <Button variant="ghost" size="sm" className="text-blue-600" data-testid={`view-patient-${p.patient_id}`}>
-                          View <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                      <div className="flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-green-600 hover:text-green-700 hover:bg-green-50"
+                          onClick={() => sendWhatsApp(p)}
+                          data-testid={`whatsapp-patient-${p.patient_id}`}
+                          title="Send WhatsApp"
+                        >
+                          <MessageCircle className="w-4 h-4" />
                         </Button>
-                      </Link>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-blue-600 hover:bg-blue-50"
+                          onClick={() => bookForPatient(p)}
+                          data-testid={`book-patient-${p.patient_id}`}
+                          title="New appointment"
+                        >
+                          <CalendarPlus className="w-4 h-4" />
+                        </Button>
+                        <Link to={`/patients/${p.patient_id}`}>
+                          <Button variant="ghost" size="sm" className="text-blue-600" data-testid={`view-patient-${p.patient_id}`}>
+                            View <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                          </Button>
+                        </Link>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

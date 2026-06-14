@@ -12,7 +12,7 @@ import {
   Clock,
   ArrowRight,
   Stethoscope,
-  Bell,
+  MessageCircle,
   Loader2,
   PhoneCall,
   PlayCircle,
@@ -20,6 +20,7 @@ import {
   ListOrdered,
 } from "lucide-react";
 import { toast } from "sonner";
+import { openWhatsApp, TEMPLATES, formatAppointmentDateTime } from "../lib/whatsapp";
 
 function StatCard({ icon: Icon, label, value, sub, accent = "blue", testid }) {
   const accents = {
@@ -62,6 +63,11 @@ export default function Dashboard() {
   const [data, setData] = useState(null);
   const [queue, setQueue] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [clinicName, setClinicName] = useState("our clinic");
+
+  useEffect(() => {
+    api.get("/clinic/settings").then(({ data }) => setClinicName(data?.name || "our clinic")).catch(() => {});
+  }, []);
 
   const load = async () => {
     setLoading(true);
@@ -89,23 +95,19 @@ export default function Dashboard() {
     // eslint-disable-next-line
   }, []);
 
-  const sendReminder = async (appointment_id) => {
-    try {
-      const { data } = await api.post("/appointments/sms-reminder", { appointment_id });
-      toast.success(data.message || "SMS reminder sent");
-    } catch (e) {
-      const status = e.response?.status;
-      const detail = e.response?.data?.detail;
-      if (status === 402) {
-        toast.error("SMS reminders require the Pro plan", {
-          action: { label: "Upgrade", onClick: () => window.location.assign("/billing/upgrade") },
-        });
-      } else if (status === 503) {
-        toast.error(typeof detail === "string" ? detail : "MSG91 SMS not configured. Set credentials in backend .env.");
-      } else {
-        toast.error(typeof detail === "string" ? detail : "Failed to send reminder");
-      }
+  const sendWhatsApp = (apt) => {
+    if (!apt.patient_phone) {
+      toast.error("Patient phone is missing");
+      return;
     }
+    const fmt = formatAppointmentDateTime(apt.date_time);
+    const msg = TEMPLATES.appointmentReminder({
+      patient_name: apt.patient_name,
+      clinic_name: clinicName,
+      appointment_date: fmt.date,
+      appointment_time: fmt.time,
+    });
+    openWhatsApp(apt.patient_phone, msg);
   };
 
   if (loading || !data) {
@@ -261,12 +263,12 @@ export default function Dashboard() {
                     <Button
                       size="sm"
                       variant="ghost"
-                      onClick={() => sendReminder(apt.appointment_id)}
-                      data-testid={`reminder-btn-${apt.appointment_id}`}
-                      className="text-slate-500 hover:text-blue-600"
-                      title="Send SMS reminder"
+                      onClick={() => sendWhatsApp(apt)}
+                      data-testid={`whatsapp-btn-${apt.appointment_id}`}
+                      className="text-slate-500 hover:text-green-600 hover:bg-green-50"
+                      title="Send WhatsApp reminder"
                     >
-                      <Bell className="w-4 h-4" />
+                      <MessageCircle className="w-4 h-4" />
                     </Button>
                   </div>
                 ))}

@@ -82,26 +82,29 @@ export default function PrescriptionDialog({ open, onOpenChange, patientId, doct
     }
     setSubmitting(true);
     try {
+      let saved;
       if (isEdit) {
-        await api.put(`/prescriptions/${initial.prescription_id}`, {
+        const { data } = await api.put(`/prescriptions/${initial.prescription_id}`, {
           diagnosis,
           date,
           medicines: cleanMeds,
           notes,
         });
+        saved = data;
         toast.success("Prescription updated");
       } else {
-        await api.post("/prescriptions", {
+        const { data } = await api.post("/prescriptions", {
           patient_id: patientId,
           diagnosis,
           date,
           medicines: cleanMeds,
           notes,
         });
+        saved = data;
         toast.success("Prescription saved");
       }
       onOpenChange(false);
-      onSaved && onSaved();
+      onSaved && onSaved(saved, { isEdit });
     } catch (e2) {
       setError(formatApiErrorDetail(e2.response?.data?.detail) || "Save failed");
     } finally {

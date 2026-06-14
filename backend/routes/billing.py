@@ -25,6 +25,34 @@ async def list_invoices(
     )
     return {"items": invoices, "total": total, "skip": skip, "limit": limit}
 
+@api_router.post("/invoices/{invoice_id}/duplicate")
+async def duplicate_invoice(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+    """Create a new draft (unpaid) invoice cloned from an existing one. Used by the
+    Billing 'Duplicate' Quick Action for repeat consultations / recurring charges."""
+    src = await db.invoices.find_one(
+        {"invoice_id": invoice_id, "clinic_id": user["clinic_id"]},
+        {"_id": 0},
+    )
+    if not src:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    new_id = f"inv_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    new_doc = {
+        "invoice_id": new_id,
+        "visit_id": None,  # not tied to original visit
+        "patient_id": src.get("patient_id"),
+        "patient_name": src.get("patient_name"),
+        "clinic_id": user["clinic_id"],
+        "amount": src.get("amount", 0),
+        "status": "unpaid",
+        "share_token": secrets.token_urlsafe(16),
+        "duplicated_from": invoice_id,
+        "created_at": now_iso,
+    }
+    await db.invoices.insert_one(new_doc)
+    new_doc.pop("_id", None)
+    return new_doc
+
 @api_router.put("/invoices/{invoice_id}/status")
 async def update_invoice_status(
     invoice_id: str,

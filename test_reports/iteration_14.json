@@ -1,0 +1,90 @@
+{
+  "summary": "Iteration 14 frontend retest of HeDesk Quick Actions / WhatsApp / FollowUp flows. Main agent's claim that 'Patients.jsx import fix is already in place' is only PARTIALLY TRUE — react-router-dom imports are correct, but the Quick Action JSX added in this iteration (lucide icons MessageCircle/CalendarPlus + whatsapp helpers TEMPLATES/openWhatsApp) is NEVER imported, so /patients crashes hard with 'ReferenceError: MessageCircle is not defined'. Same regression in /patients/{id} (PatientDetail.jsx — MessageCircle used at line 194 but not imported). Same shape of bug in /billing (clinicName/setClinicName/patientPhones/setPatientPhones state hooks referenced but never declared with useState) — the duplicate-invoice flow accidentally still works because it doesn't touch those vars, but whatsapp-invoice-* will throw on click. Net result: Flow 2 (Duplicate) PASSES; Flows 1, 3, 5 are BLOCKED by the runtime crash; Flow 4 partially verified (reminder-* buttons confirmed gone, but no appointments today to verify whatsapp-{id} button render).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "Patients.jsx",
+        "issue": "Page crashes on render with 'ReferenceError: MessageCircle is not defined'. Lucide icons MessageCircle (line 198) and CalendarPlus (line 208) are USED in JSX but NOT in the lucide-react import block (line 30). Also TEMPLATES (line 72) and openWhatsApp (line 73) are used in sendWhatsApp() but never imported from ../lib/whatsapp. Webpack dev overlay shows: 'MessageCircle is not defined at Patients (bundle.js)'. Entire /patients route is unusable — no rows, no buttons, no FAB targets render.",
+        "selector": "[data-testid='patients-page']",
+        "priority": "CRITICAL"
+      },
+      {
+        "component": "PatientDetail.jsx",
+        "issue": "Same class of bug. MessageCircle is used in JSX at line 194 (whatsappPatient button) but NOT in the lucide-react import block (lines 24-40). /patients/{id} crashes on render with 'ReferenceError: MessageCircle is not defined'. This blocks Flow 3 (Follow-Up after prescription save) and Flow 5 (fab-visit) entirely.",
+        "selector": "/patients/{any_patient_id}",
+        "priority": "CRITICAL"
+      },
+      {
+        "component": "Billing.jsx",
+        "issue": "Missing useState declarations. Lines 47, 51 call setClinicName/setPatientPhones, and lines 67, 77 read patientPhones/clinicName — but none of these four identifiers are declared with useState anywhere in the file (the const [clinicName,setClinicName] and const [patientPhones,setPatientPhones] declarations are simply absent after line 25). The page coincidentally renders because the broken code is inside an async .then() so the ReferenceError is swallowed as an unhandled rejection; however clicking any whatsapp-invoice-{id} button WILL throw 'patientPhones is not defined' at runtime. ESLint reports 4 no-undef errors confirming this.",
+        "selector": "[data-testid^='whatsapp-invoice-']",
+        "priority": "CRITICAL"
+      }
+    ],
+    "integration_issues": [
+      {
+        "flow": "Flow 1 — Patients row Quick Actions",
+        "issue": "Cannot verify whatsapp-patient-{id} / book-patient-{id} ordering or click-through to /appointments because /patients itself crashes before any row is rendered.",
+        "affected_selectors": ["[data-testid^='whatsapp-patient-']", "[data-testid^='book-patient-']", "[data-testid^='view-patient-']"]
+      },
+      {
+        "flow": "Flow 3 — Follow-Up after prescription save",
+        "issue": "Cannot reach the Prescriptions tab → add-prescription-btn → rx-submit-btn → followup-dialog chain because PatientDetail.jsx crashes on mount.",
+        "affected_selectors": ["[data-testid='tab-prescriptions']", "[data-testid='add-prescription-btn']", "[data-testid='rx-submit-btn']", "[data-testid='followup-dialog']", "[data-testid='followup-preset-7']", "[data-testid='followup-book-btn']"]
+      },
+      {
+        "flow": "Flow 5 — fab-visit",
+        "issue": "Cannot verify fab-visit (or any FAB action) on Patient Detail because the page crashes.",
+        "affected_selectors": ["[data-testid='fab-toggle']", "[data-testid='fab-visit']"]
+      },
+      {
+        "flow": "Flow 4 — Appointments WhatsApp",
+        "issue": "PARTIAL. Confirmed reminder-* buttons are GONE app-wide (0 found). But no appointments exist for today (Sunday, 14 June 2026) so whatsapp-{appointment_id} button render could not be visually verified. next-btn IS present for date navigation; recommend seeding an appointment for today via API in next retest.",
+        "affected_selectors": ["[data-testid^='whatsapp-']", "[data-testid^='reminder-']", "[data-testid='next-btn']"]
+      }
+    ],
+    "design_issues": []
+  },
+  "passing_flows": [
+    {
+      "flow": "Flow 2 — Billing Duplicate Quick Action",
+      "evidence": "Rows BEFORE=13, click duplicate-invoice-inv_a5a909efb182 (patient TEST_CSV_Commit_61e36b_A), toast='Invoice duplicated', rows AFTER=14. whatsapp-invoice-{id} and duplicate-invoice-{id} testids both render (13 each). Button order in DOM: whatsapp → duplicate → share → pdf → docx → toggle-paid (matches spec)."
+    },
+    {
+      "flow": "Flow 4 (partial) — reminder-* button removed",
+      "evidence": "Across /appointments, /patients (where reachable) and /billing, zero elements match [data-testid^='reminder-']. SMS button has been removed everywhere as required."
+    }
+  ],
+  "test_report_links": [
+    "/app/test_reports/pytest/iter13_results.xml (previous iteration, backend 9/9 pass)"
+  ],
+  "action_items": [
+    "URGENT — In /app/frontend/src/pages/Patients.jsx line 30, add MessageCircle and CalendarPlus to the lucide-react named import. Also add a new import line: `import { openWhatsApp, TEMPLATES } from '../lib/whatsapp';` (currently completely missing).",
+    "URGENT — In /app/frontend/src/pages/PatientDetail.jsx lines 24-40, add MessageCircle to the lucide-react named import (other icons present, this one missed).",
+    "URGENT — In /app/frontend/src/pages/Billing.jsx, after line 25 (`const [copiedId, setCopiedId] = useState(null);`) add: `const [clinicName, setClinicName] = useState('our clinic');` and `const [patientPhones, setPatientPhones] = useState({});`. Without this, whatsapp-invoice-{id} click throws ReferenceError.",
+    "Seed at least one appointment for today (current preview date is 14 June 2026) before next retest so Flow 4 can fully verify the whatsapp-{appointment_id} button. Alternatively the retest agent can navigate via next-btn until finding a day with appointments.",
+    "Add an ErrorBoundary wrapper around route components so a single missing-import in any page does not give end users a blank black overlay screen — React already prints the hint in the console."
+  ],
+  "critical_code_review_comments": [
+    "The same import-mismatch bug appears in THREE files in one iteration (Patients.jsx, PatientDetail.jsx, Billing.jsx). All would have been caught by a single `yarn lint` run pre-commit — ESLint cleanly reports `no-undef` and `react/jsx-no-undef` for every one. Strongly recommend adding `yarn lint` to the dev/commit loop or wiring CI to fail on these rules. The bundler (CRA webpack) compiles successfully because identifiers are runtime-resolved.",
+    "Patients.jsx: whatsapp.js helpers (TEMPLATES, openWhatsApp) and lucide icons (MessageCircle, CalendarPlus) are referenced in the same patch that introduced the row Quick Action JSX — the patch author clearly forgot to also extend the import statements. Same root cause in PatientDetail.jsx (MessageCircle) and Billing.jsx (state hooks).",
+    "Billing.jsx fetches /clinic/settings and /patients on mount specifically to populate clinicName + patientPhones, but those state slices are never declared, so the entire 'patient phone lookup' feature is silently broken even when the page LOOKS fine. This is a particularly nasty class of bug because the lint error is the only signal.",
+    "PatientDetail.jsx duplicates the same clinic-name + whatsapp template pattern from Patients.jsx — extract a `useClinicName()` hook (or read from a context) to DRY this up. Right now three pages all separately fetch /clinic/settings.",
+    "FollowUpDialog appears wired correctly (followup-preset-{N} chips and followup-book-btn / followup-dialog testids are all in the source), so the moment PatientDetail.jsx renders Flow 3 should pass — but it cannot be exercised until the crash is fixed."
+  ],
+  "updated_files": [],
+  "success_rate": {
+    "backend": "n/a (frontend-only iteration; backend duplicate endpoint already verified 9/9 in iter 13)",
+    "frontend": "20% (1 of 5 flows passing — Flow 2; Flows 1/3/5 blocked by missing imports; Flow 4 partial — reminder removed confirmed, whatsapp render unverifiable without seed data)"
+  },
+  "test_credentials": "doctor@demo.com / demo123 (from /app/memory/test_credentials.md) — login worked, lands on /dashboard.",
+  "seed_data_creation": "One invoice was duplicated during Flow 2 verification: source invoice inv_a5a909efb182 (patient TEST_CSV_Commit_61e36b_A, ₹750). Invoice count for clinic_demo went from 13 → 14. Main agent / next retest agent should be aware. No other artifacts created.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "After the 3 import/state fixes land, retest order: (1) hard refresh /patients — confirm no overlay, whatsapp-patient-{id} + book-patient-{id} render BEFORE view-patient-{id}, click book → /appointments with book-appointment-dialog auto-open; (2) /patients/{id} loads cleanly, click Prescriptions tab → add Paracetamol → submit → followup-dialog appears → followup-preset-7 → followup-book-btn → toast + GET /api/appointments?start=now&end=+14days finds the 'Follow-up' entry ~7d out; (3) click fab-toggle on /patients/{id}, confirm fab-visit exists alongside fab-walkin/fab-appointment/fab-patient, click fab-visit → New Visit dialog opens; (4) Seed an appointment for today via POST /api/appointments before testing — then on /appointments confirm whatsapp-{appointment_id} renders on the card; (5) On /billing, click whatsapp-invoice-{id} and verify a wa.me popup is opened (use page.on('popup')) — this is the path that would have crashed without the Billing.jsx state fix.",
+  "rca_of_the_issue": "ROOT CAUSE: When implementing the 5 Quick-Action / WhatsApp / FollowUp features, the patches edited JSX bodies and added event handlers across 3 pages but did NOT extend the corresponding import statements / useState declarations. Specifically: (a) /app/frontend/src/pages/Patients.jsx — added <MessageCircle/> and <CalendarPlus/> JSX plus calls to TEMPLATES.generalMessage and openWhatsApp inside sendWhatsApp(), but the lucide-react import block (line 30) and a new `import { openWhatsApp, TEMPLATES } from '../lib/whatsapp'` line were never added. (b) /app/frontend/src/pages/PatientDetail.jsx — added <MessageCircle/> for the whatsappPatient header button at line 194, but MessageCircle is absent from the lucide-react import block (lines 24-40). (c) /app/frontend/src/pages/Billing.jsx — added two useEffects that call setClinicName / setPatientPhones plus click handlers that read clinicName / patientPhones, but the two `const [..., ...] = useState(...)` declarations were never inserted in the component body. REPRODUCTION: log in as doctor@demo.com / demo123, navigate to /patients → React Uncaught runtime errors overlay 'MessageCircle is not defined'. Navigate to /patients/<any_id> → same overlay. /billing renders OK but ESLint shows 4 no-undef errors and the whatsapp-invoice click handler will throw at runtime. MITIGATION (NOT applied — passing to main agent per fix-scope guideline because these are app-code business changes, not test wiring): apply the three small import / state-declaration additions listed in action_items above. Confidence: very high — ESLint output and pageerror stack trace both name the exact missing identifiers."
+}
