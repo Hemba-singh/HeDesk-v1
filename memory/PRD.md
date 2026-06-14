@@ -28,6 +28,31 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **`core.py.__all__` is now self-maintaining** — uses `globals()` filter to auto-include every helper/model/constant, so future additions don't need manual `__all__` updates.
 - `server_old.py` retained as rollback reference.
 
+### Public Patient App REST API (2026-06-14)
+- **New module** `/app/backend/routes/public_api.py` (~430 lines) — secure REST API for the standalone HeDesk Patient mobile app. Registered in `server.py`.
+- **Endpoints** (all under `/api/public/*`):
+  - Discovery: `GET /public/clinics`, `/public/clinics/{id}`, `/public/doctors`, `/public/doctors/{id}`, `/public/slots/{doctor_id}?date=YYYY-MM-DD`
+  - Auth: `POST /public/auth/signup`, `/public/auth/login`, `GET /public/auth/me` (returns 30-day JWT signed with `PATIENT_JWT_SECRET`)
+  - Booking: `POST /public/payment/order` (creates Razorpay order), `POST /public/payment-success` (signature verify), `POST /public/book-appointment` (atomic pay-first flow)
+- **Security stack**:
+  - `X-API-Key` header gate — constant-time compare against `PATIENT_APP_API_KEY` env var
+  - Patient JWT (HS256, separate secret from staff JWTs; subject = `papp_*` user id)
+  - In-memory token-bucket rate limiter (60/min default, 10/min auth + booking)
+  - Razorpay HMAC-SHA256 signature verification on every booking
+  - Pydantic models with `EmailStr`, `Field(min/max)` and `pattern` validators
+  - Every endpoint writes to `db.audit_logs` (event, ip, user agent, status, payload summary)
+- **Booking flow** (pay-first):
+  1. Patient app POSTs to `/public/payment/order` → server creates Razorpay order, stores pending txn in `db.payment_transactions`
+  2. App opens Razorpay checkout → patient pays
+  3. App calls `/public/payment-success` to verify signature on the client side (fail fast)
+  4. App calls `/public/book-appointment` with payment artefacts → server re-verifies signature, validates slot is still free, creates appointment (`source: "patient_app"`) + paid invoice, marks txn `complete`, queues email to clinic admin
+  5. Appointment immediately visible in clinic dashboard via existing `/api/appointments` endpoints
+- **Notifications**: Resend email to first admin/doctor of the clinic on successful booking (best-effort, never blocks response).
+- **Idempotency**: re-calling `/public/book-appointment` with the same `razorpay_order_id` returns the original appointment, not a duplicate.
+- **Testing**: `tests/test_iter17_public_api.py` — 21/21 pytest pass covering API key gate, JWT auth, discovery, signature verification, error cases, audit log persistence, and multi-tenant integration (verifies a public-API booking surfaces in `db.appointments` for clinic staff).
+- **Docs**: `/app/backend/PUBLIC_API.md` — endpoint reference + error codes + env vars for the mobile app team.
+
+
 ### Workflow Optimisation — Quick Actions everywhere (2026-06-14)
 - **Backend**:
   - New `POST /api/invoices` — standalone invoice creation (no visit_id required). Validates patient ownership; supports optional `payment_method` and `status` so it can also create a paid invoice in one call.

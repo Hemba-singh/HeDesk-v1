@@ -50,6 +50,8 @@ RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '')
 MSG91_AUTH_KEY = os.environ.get('MSG91_AUTH_KEY', '')
 MSG91_TEMPLATE_ID = os.environ.get('MSG91_TEMPLATE_ID', '')
 MSG91_SENDER_ID = os.environ.get('MSG91_SENDER_ID', '')
+PATIENT_APP_API_KEY = os.environ.get('PATIENT_APP_API_KEY', '')
+PATIENT_JWT_SECRET = os.environ.get('PATIENT_JWT_SECRET', JWT_SECRET + '_patient')
 
 if RESEND_API_KEY:
     resend.api_key = RESEND_API_KEY

@@ -14,7 +14,7 @@ All API routes, models, helpers, and document generators live in:
 Refactor history: server.py was 3360 lines pre-refactor. See `server_old.py`
 (retained as rollback reference) and PRD.md for the migration log.
 """
-from core import app, api_router, db, client, logger, datetime, timezone, _ensure_clinic_slug, get_clinic_plan, get_current_user, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY
+from core import app, api_router, db, client, logger, datetime, timezone, _ensure_clinic_slug, get_clinic_plan, get_current_user, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY
 from fastapi import HTTPException, Depends
 from starlette.middleware.cors import CORSMiddleware
 
@@ -29,6 +29,7 @@ from routes import (
     microsite,      # /public/clinic/{slug}/*
     admin,          # /super-admin/*, /dashboard/*
     seed,           # /seed/demo, /upload, /public/files/*
+    public_api,     # /public/clinics, /public/doctors, /public/slots, /public/book-appointment, /public/auth/*
 )
 
 # Health check
@@ -54,6 +55,7 @@ async def system_integrations(user: dict = Depends(get_current_user)):
         "stripe": {"configured": bool(STRIPE_API_KEY)},
         "resend": {"configured": bool(RESEND_API_KEY)},
         "object_storage": {"configured": bool(EMERGENT_LLM_KEY)},
+        "patient_app_api": {"configured": bool(PATIENT_APP_API_KEY)},
     }
 
 # Mount routes
@@ -87,6 +89,10 @@ async def on_startup():
         await db.doctor_schedules.create_index([("clinic_id", 1), ("doctor_id", 1)], unique=True)
         await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=0)
         await db.payment_transactions.create_index("payment_session_id", unique=True, sparse=True)
+        await db.patient_app_users.create_index("patient_app_user_id", unique=True)
+        await db.patient_app_users.create_index("email", unique=True)
+        await db.audit_logs.create_index("created_at")
+        await db.audit_logs.create_index([("event", 1), ("created_at", -1)])
         logger.info("Mongo indexes ensured")
     except Exception as e:
         logger.warning(f"Index creation skipped (non-fatal): {e}")
