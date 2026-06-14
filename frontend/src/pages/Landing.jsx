@@ -20,12 +20,18 @@ import {
   Star,
   Quote,
 } from "lucide-react";
+import PageMeta from "../components/PageMeta";
 
 export default function Landing() {
   const navigate = useNavigate();
 
   return (
     <div className="min-h-screen bg-white">
+      <PageMeta
+        title="HeDesk — Clinic Management Software for Indian Doctors"
+        description="HeDesk is an all-in-one clinic management platform for Indian doctors: online booking, appointment scheduling, prescriptions, billing, WhatsApp reminders and patient records. Start free."
+        canonical="https://hedesk.help/"
+      />
       {/* Nav */}
       <header className="border-b border-slate-200 bg-white/80 backdrop-blur sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-between">

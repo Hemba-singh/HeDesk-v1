@@ -1,0 +1,24 @@
+# HeDesk — robots.txt
+# https://hedesk.help
+
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /auth/callback
+Disallow: /reset-password
+Disallow: /dashboard
+Disallow: /patients
+Disallow: /appointments
+Disallow: /billing
+Disallow: /settings
+Disallow: /queue
+Disallow: /team
+Disallow: /admin
+
+# Allow public-facing pages explicitly
+Allow: /login
+Allow: /signup
+Allow: /forgot-password
+Allow: /clinic/
+
+Sitemap: https://hedesk.help/sitemap.xml

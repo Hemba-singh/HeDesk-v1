@@ -7,6 +7,7 @@ import { Label } from "../components/ui/label";
 import { Loader2 } from "lucide-react";
 import { formatApiErrorDetail } from "../lib/api";
 import { toast } from "sonner";
+import PageMeta from "../components/PageMeta";
 
 export default function Signup() {
   const { signup } = useAuth();
@@ -48,6 +49,10 @@ export default function Signup() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-sky-50 px-4 py-10">
+      <PageMeta
+        title="Sign up for HeDesk — Free Clinic Management Software"
+        description="Create your free HeDesk account in 60 seconds. Manage appointments, patients, prescriptions and billing in one place. Made for clinics in India."
+      />
       <div className="w-full max-w-md">
         <Link to="/" className="flex items-center justify-center gap-2.5 mb-8" data-testid="signup-logo">
           <div

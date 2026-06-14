@@ -6,6 +6,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Loader2, Mail, ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
+import PageMeta from "../components/PageMeta";
 
 export default function ForgotPassword() {
   const [email, setEmail] = useState("");
@@ -30,6 +31,10 @@ export default function ForgotPassword() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-sky-50 px-4 py-10">
+      <PageMeta
+        title="Reset your HeDesk password"
+        description="Forgot your HeDesk password? Enter your email and we'll send you a secure reset link so you can get back to managing your clinic."
+      />
       <div className="w-full max-w-md">
         <Link to="/" className="flex items-center justify-center gap-2.5 mb-8">
           <div

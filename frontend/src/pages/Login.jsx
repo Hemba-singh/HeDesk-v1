@@ -7,6 +7,7 @@ import { Label } from "../components/ui/label";
 import { Loader2 } from "lucide-react";
 import { formatApiErrorDetail } from "../lib/api";
 import { toast } from "sonner";
+import PageMeta from "../components/PageMeta";
 
 export default function Login() {
   const { login } = useAuth();
@@ -49,6 +50,10 @@ export default function Login() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-sky-50 px-4 py-10">
+      <PageMeta
+        title="Log in to HeDesk — Clinic Dashboard Sign In"
+        description="Sign in to HeDesk to manage your clinic's appointments, patient records, prescriptions and billing. Built for Indian doctors and receptionists."
+      />
       <div className="w-full max-w-md">
         <Link to="/" className="flex items-center justify-center gap-2.5 mb-8" data-testid="login-logo">
           <div
