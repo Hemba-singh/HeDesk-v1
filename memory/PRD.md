@@ -28,6 +28,16 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **`core.py.__all__` is now self-maintaining** — uses `globals()` filter to auto-include every helper/model/constant, so future additions don't need manual `__all__` updates.
 - `server_old.py` retained as rollback reference.
 
+### Premium Landing Page Redesign (2026-06-14)
+- **Complete rewrite** of `/app/frontend/src/pages/Landing.jsx` (~860 lines) — dark glassmorphism aesthetic inspired by Linear/Stripe/Notion/Vercel.
+- **Sections**: animated background (gradient mesh + floating orbs + noise), floating glass navbar (shrinks on scroll), hero with parallax dashboard mockup + 4 floating stat cards with `framer-motion` count-up, 8-card feature grid, 7-step workflow flow, browser-mockup microsite showcase, auto-scrolling testimonial marquee, 3-tier pricing (Pro highlighted), gradient CTA, multi-column footer.
+- **Tech**: installed `framer-motion@12.40.0`. Custom CSS keyframes added to `index.css` (`float-slow`, `float-slower`, `marquee`) with `prefers-reduced-motion` respect.
+- **Animations**: section-reveal fade-up, staggered card entrance, hover lift, scroll-driven dashboard `scale + y + rotateX`, animated number counters using `useInView` + `animate()`, infinite testimonial marquee with edge fade mask.
+- **Design tokens**: `bg-[#05060f]` base, blue→indigo gradient accents, `bg-white/[0.04]` glass surfaces, `backdrop-blur-xl` (24px+), border-white/10, multi-stop radial glows.
+- **Accessibility**: semantic `<header>`/`<aside>`/`<section>`/`<dl>`, ARIA labels on icon-only social links, motion-reduce safe, mobile-first responsive (390 → 1920).
+- **SEO**: PageMeta on root, canonical to `https://hedesk.help/`, dense semantic copy (175+ words on hero alone).
+
+
 ### Public API — Patient self-data endpoints (2026-06-14)
 - `GET /api/public/me/appointments?scope=all|upcoming|past&limit=N` — paginated patient view of their own appointments across every clinic.
 - `GET /api/public/me/prescriptions?limit=N` — all prescriptions written for the patient.

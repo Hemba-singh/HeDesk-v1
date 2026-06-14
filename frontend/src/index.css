@@ -4,6 +4,27 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Landing page animations (premium SaaS look) */
+@keyframes float-slow {
+  0%, 100% { transform: translate3d(0,0,0); }
+  50% { transform: translate3d(20px,-30px,0); }
+}
+@keyframes float-slower {
+  0%, 100% { transform: translate3d(0,0,0); }
+  50% { transform: translate3d(-30px,20px,0); }
+}
+@keyframes marquee {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+.animate-float-slow { animation: float-slow 18s ease-in-out infinite; }
+.animate-float-slower { animation: float-slower 24s ease-in-out infinite; }
+.animate-marquee { animation: marquee 60s linear infinite; width: max-content; }
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-slow, .animate-float-slower, .animate-marquee { animation: none; }
+}
+
+
 body {
     margin: 0;
     font-family: 'IBM Plex Sans', system-ui, sans-serif;
