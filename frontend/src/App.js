@@ -31,6 +31,10 @@ import MicrositeDoctors from "./pages/microsite/MicrositeDoctors";
 import MicrositeServices from "./pages/microsite/MicrositeServices";
 import MicrositeContact from "./pages/microsite/MicrositeContact";
 import MicrositeBook from "./pages/microsite/MicrositeBook";
+import Privacy from "./pages/Privacy";
+import Terms from "./pages/Terms";
+import BlogIndex from "./pages/blog/BlogIndex";
+import BlogPost from "./pages/blog/BlogPost";
 
 // Block receptionist access to billing
 function RoleGuard({ children, allow }) {
@@ -92,6 +96,10 @@ function AppRouter() {
       <Route path="/signup" element={<Signup />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/privacy" element={<Privacy />} />
+      <Route path="/terms" element={<Terms />} />
+      <Route path="/blog" element={<BlogIndex />} />
+      <Route path="/blog/:slug" element={<BlogPost />} />
       <Route path="/invoice/:token" element={<PublicInvoice />} />
       {/* Public clinic microsite */}
       <Route path="/c/:slug" element={<MicrositeLayout />}>

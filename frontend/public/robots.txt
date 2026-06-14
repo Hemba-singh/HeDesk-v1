@@ -19,6 +19,10 @@ Disallow: /admin
 Allow: /login
 Allow: /signup
 Allow: /forgot-password
+Allow: /privacy
+Allow: /terms
+Allow: /blog
+Allow: /blog/
 Allow: /clinic/
 
 Sitemap: https://hedesk.help/sitemap.xml

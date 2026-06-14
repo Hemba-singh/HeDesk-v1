@@ -815,10 +815,10 @@ function Footer() {
           <div>
             <div className="text-xs uppercase tracking-wider text-slate-500 font-semibold mb-3">Company</div>
             <ul className="space-y-2 text-sm">
+              <li><Link to="/blog" className="text-slate-300 hover:text-white">Blog</Link></li>
               <li><a href="#testimonials" className="text-slate-300 hover:text-white">Testimonials</a></li>
-              <li><a href="#" className="text-slate-300 hover:text-white">Blog</a></li>
-              <li><a href="#" className="text-slate-300 hover:text-white">Privacy</a></li>
-              <li><a href="#" className="text-slate-300 hover:text-white">Terms</a></li>
+              <li><Link to="/privacy" className="text-slate-300 hover:text-white">Privacy</Link></li>
+              <li><Link to="/terms" className="text-slate-300 hover:text-white">Terms</Link></li>
             </ul>
           </div>
           <div>
