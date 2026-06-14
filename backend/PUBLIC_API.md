@@ -40,6 +40,9 @@ All endpoints require an `X-API-Key` header. Patient-scoped endpoints additional
 | `POST` | `/public/auth/signup` | Create patient account → returns JWT |
 | `POST` | `/public/auth/login` | Login → returns JWT |
 | `GET` | `/public/auth/me` | Current patient (requires JWT) |
+| `GET` | `/public/me/appointments?scope=all\|upcoming\|past` | List patient's own appointments across all clinics |
+| `GET` | `/public/me/prescriptions` | List patient's prescriptions (newest first) |
+| `GET` | `/public/me/invoices?status=paid\|unpaid` | List patient's invoices (includes `public_share_path` per invoice for PDF download) |
 
 **Signup body:**
 ```json

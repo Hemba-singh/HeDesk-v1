@@ -28,6 +28,15 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **`core.py.__all__` is now self-maintaining** — uses `globals()` filter to auto-include every helper/model/constant, so future additions don't need manual `__all__` updates.
 - `server_old.py` retained as rollback reference.
 
+### Public API — Patient self-data endpoints (2026-06-14)
+- `GET /api/public/me/appointments?scope=all|upcoming|past&limit=N` — paginated patient view of their own appointments across every clinic.
+- `GET /api/public/me/prescriptions?limit=N` — all prescriptions written for the patient.
+- `GET /api/public/me/invoices?status=paid|unpaid&limit=N` — invoices with embedded `public_share_path` link for one-tap PDF download.
+- Each item includes an inlined `clinic: {name, phone, slug}` mini-object so the mobile app can render the card without a second API call.
+- **Cross-tenant isolation**: identity is resolved via `patient_app_user_id` link on `db.patients` (set when booking through API) OR phone-number last-10 match (so existing clinic patients also see their data after signing up). A brand-new patient app user with no matching records sees empty arrays — verified by test.
+- Tests: 29/29 pytest pass (8 new tests covering `/me/*` endpoints + isolation).
+
+
 ### Public Patient App REST API (2026-06-14)
 - **New module** `/app/backend/routes/public_api.py` (~430 lines) — secure REST API for the standalone HeDesk Patient mobile app. Registered in `server.py`.
 - **Endpoints** (all under `/api/public/*`):

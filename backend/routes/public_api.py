@@ -368,6 +368,117 @@ async def patient_login(payload: PatientLogin, request: Request):
 async def patient_me(patient: dict = Depends(get_current_patient)):
     return patient
 
+# ----------------------- Patient self-data (My visits) -----------------------
+async def _clinic_patient_ids_for_user(user: dict) -> list:
+    """Return all clinic-side patient_ids associated with this patient-app user.
+    Links are made via patient_app_user_id on the patient record (set on first booking)
+    OR by phone-number match (last 10 digits) so existing clinic patients also work."""
+    phone_digits = "".join(ch for ch in (user.get("phone") or "") if ch.isdigit())
+    last10 = phone_digits[-10:] if phone_digits else None
+    or_clauses = [{"patient_app_user_id": user["patient_app_user_id"]}]
+    if last10:
+        or_clauses.append({"phone": {"$regex": last10 + "$"}})
+    cursor = db.patients.find({"$or": or_clauses}, {"_id": 0, "patient_id": 1, "clinic_id": 1})
+    return [(p["patient_id"], p["clinic_id"]) async for p in cursor]
+
+async def _clinic_name_map(clinic_ids: list) -> dict:
+    if not clinic_ids:
+        return {}
+    cursor = db.clinics.find({"clinic_id": {"$in": list(set(clinic_ids))}},
+                             {"_id": 0, "clinic_id": 1, "name": 1, "phone": 1, "address": 1, "slug": 1})
+    return {c["clinic_id"]: c async for c in cursor}
+
+@api_router.get("/public/me/appointments",
+                dependencies=[Depends(verify_api_key), Depends(rate_limit("default"))])
+async def my_appointments(
+    request: Request,
+    scope: str = Query(default="all", pattern="^(all|upcoming|past)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    patient: dict = Depends(get_current_patient),
+):
+    """List the patient's own appointments across every clinic they've visited."""
+    pairs = await _clinic_patient_ids_for_user(patient)
+    if not pairs:
+        return {"items": [], "count": 0}
+    pids = [p[0] for p in pairs]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    query = {"patient_id": {"$in": pids}}
+    if scope == "upcoming":
+        query["date_time"] = {"$gte": now_iso}
+    elif scope == "past":
+        query["date_time"] = {"$lt": now_iso}
+    sort_dir = 1 if scope == "upcoming" else -1
+    cursor = db.appointments.find(query, {"_id": 0}).sort("date_time", sort_dir).limit(limit)
+    items = await cursor.to_list(limit)
+    cmap = await _clinic_name_map([a["clinic_id"] for a in items])
+    for a in items:
+        c = cmap.get(a.get("clinic_id"))
+        if c:
+            a["clinic"] = {"name": c.get("name"), "phone": c.get("phone"), "slug": c.get("slug")}
+    await log_audit("public.me.appointments", request,
+                    patient_app_user_id=patient["patient_app_user_id"],
+                    payload_summary={"scope": scope, "count": len(items)})
+    return {"items": items, "count": len(items)}
+
+@api_router.get("/public/me/prescriptions",
+                dependencies=[Depends(verify_api_key), Depends(rate_limit("default"))])
+async def my_prescriptions(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    patient: dict = Depends(get_current_patient),
+):
+    """List the patient's prescriptions across every clinic they've visited."""
+    pairs = await _clinic_patient_ids_for_user(patient)
+    if not pairs:
+        return {"items": [], "count": 0}
+    pids = [p[0] for p in pairs]
+    cursor = db.prescriptions.find(
+        {"patient_id": {"$in": pids}},
+        {"_id": 0},
+    ).sort("date", -1).limit(limit)
+    items = await cursor.to_list(limit)
+    # Attach clinic info + a public PDF link (uses the existing /api/prescriptions/{id}/pdf endpoint with share_token if available; here we just expose the rx id)
+    cmap = await _clinic_name_map([rx.get("clinic_id") for rx in items])
+    for rx in items:
+        c = cmap.get(rx.get("clinic_id"))
+        if c:
+            rx["clinic"] = {"name": c.get("name"), "phone": c.get("phone"), "slug": c.get("slug")}
+    await log_audit("public.me.prescriptions", request,
+                    patient_app_user_id=patient["patient_app_user_id"],
+                    payload_summary={"count": len(items)})
+    return {"items": items, "count": len(items)}
+
+@api_router.get("/public/me/invoices",
+                dependencies=[Depends(verify_api_key), Depends(rate_limit("default"))])
+async def my_invoices(
+    request: Request,
+    status: Optional[str] = Query(default=None, pattern="^(paid|unpaid)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    patient: dict = Depends(get_current_patient),
+):
+    """List the patient's own invoices. Use ?status=unpaid to show outstanding bills."""
+    pairs = await _clinic_patient_ids_for_user(patient)
+    if not pairs:
+        return {"items": [], "count": 0}
+    pids = [p[0] for p in pairs]
+    query = {"patient_id": {"$in": pids}}
+    if status:
+        query["status"] = status
+    cursor = db.invoices.find(query, {"_id": 0}).sort("created_at", -1).limit(limit)
+    items = await cursor.to_list(limit)
+    cmap = await _clinic_name_map([inv.get("clinic_id") for inv in items])
+    # Attach a public share URL for each invoice (uses the existing /public/invoice/{token} endpoint)
+    for inv in items:
+        c = cmap.get(inv.get("clinic_id"))
+        if c:
+            inv["clinic"] = {"name": c.get("name"), "phone": c.get("phone"), "slug": c.get("slug")}
+        if inv.get("share_token"):
+            inv["public_share_path"] = f"/public/invoice/{inv['share_token']}"
+    await log_audit("public.me.invoices", request,
+                    patient_app_user_id=patient["patient_app_user_id"],
+                    payload_summary={"status": status, "count": len(items)})
+    return {"items": items, "count": len(items)}
+
 # ----------------------- Payment + Booking -----------------------
 @api_router.post("/public/payment/order",
                  dependencies=[Depends(verify_api_key), Depends(rate_limit("booking"))])

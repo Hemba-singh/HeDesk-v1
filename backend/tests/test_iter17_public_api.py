@@ -222,3 +222,94 @@ def test_patient_app_appointment_visible_to_clinic():
     db = c["test_database"]
     cnt = db.appointments.count_documents({"source": "patient_app"})
     assert cnt > 0, "No patient_app appointments found (booking flow did not persist)"
+
+
+# ----------------------- Patient self-data (/me) -----------------------
+@pytest.fixture(scope="module")
+def smoke_token():
+    """Reuse the existing smoke-tested patient (papp_smoke@test.com) so we
+    inherit the appointment/invoice the bash smoke test created."""
+    r = requests.post(f"{BASE}/api/public/auth/login", headers=_hdr(),
+                      json={"email": "papp_smoke@test.com", "password": "smoke123"})
+    if r.status_code == 401:
+        # Recreate if it was wiped
+        r = requests.post(f"{BASE}/api/public/auth/signup", headers=_hdr(), json={
+            "email": "papp_smoke@test.com", "password": "smoke123",
+            "name": "Smoke Test", "phone": "+919999955501", "age": 30, "gender": "male",
+        })
+    assert r.status_code == 200, r.text
+    return r.json()["access_token"]
+
+
+def test_me_appointments_returns_only_own(smoke_token):
+    r = requests.get(f"{BASE}/api/public/me/appointments", headers=_hdr(smoke_token))
+    assert r.status_code == 200
+    d = r.json()
+    # Smoke test booked exactly one appointment via the public API
+    assert d["count"] >= 1
+    for a in d["items"]:
+        # Either linked by patient_app_user_id or phone last10 match
+        assert a.get("patient_phone", "").endswith("9999955501") or a.get("patient_app_user_id")
+
+
+def test_me_appointments_scope_upcoming(smoke_token):
+    r = requests.get(f"{BASE}/api/public/me/appointments?scope=upcoming", headers=_hdr(smoke_token))
+    assert r.status_code == 200
+    # All returned must be future-dated
+    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()
+    for a in r.json()["items"]:
+        assert a["date_time"] >= now[:19]
+
+
+def test_me_appointments_requires_token():
+    r = requests.get(f"{BASE}/api/public/me/appointments", headers=_hdr())
+    assert r.status_code == 401
+
+
+def test_me_prescriptions_empty_or_list(smoke_token):
+    r = requests.get(f"{BASE}/api/public/me/prescriptions", headers=_hdr(smoke_token))
+    assert r.status_code == 200
+    assert "items" in r.json()
+
+
+def test_me_invoices_returns_paid_bill(smoke_token):
+    r = requests.get(f"{BASE}/api/public/me/invoices", headers=_hdr(smoke_token))
+    assert r.status_code == 200
+    d = r.json()
+    assert d["count"] >= 1
+    for inv in d["items"]:
+        assert "invoice_id" in inv
+        # Public share path should be exposed for direct download links
+        if inv.get("share_token"):
+            assert inv.get("public_share_path", "").startswith("/public/invoice/")
+
+
+def test_me_invoices_status_filter(smoke_token):
+    r = requests.get(f"{BASE}/api/public/me/invoices?status=paid", headers=_hdr(smoke_token))
+    assert r.status_code == 200
+    for inv in r.json()["items"]:
+        assert inv["status"] == "paid"
+
+
+def test_me_invoices_invalid_status_422(smoke_token):
+    r = requests.get(f"{BASE}/api/public/me/invoices?status=garbage", headers=_hdr(smoke_token))
+    assert r.status_code == 422
+
+
+def test_me_isolation_brand_new_user_sees_nothing():
+    """A freshly-registered patient with no matching clinic patient records
+    must NOT see other patients' data — empty arrays only."""
+    email = f"isol_{uuid.uuid4().hex[:8]}@test.com"
+    # Build a digits-only phone to satisfy validation (uuid hex can contain letters)
+    phone_suffix = str(uuid.uuid4().int)[-7:]
+    phone = f"+91999{phone_suffix}"
+    r = requests.post(f"{BASE}/api/public/auth/signup", headers=_hdr(), json={
+        "email": email, "password": "isol1234", "name": "Isolation User",
+        "phone": phone, "age": 22, "gender": "other",
+    })
+    assert r.status_code == 200, r.text
+    t = r.json()["access_token"]
+    for path in ("/api/public/me/appointments", "/api/public/me/prescriptions", "/api/public/me/invoices"):
+        r = requests.get(f"{BASE}{path}", headers=_hdr(t))
+        assert r.status_code == 200, f"{path} returned {r.status_code}"
+        assert r.json()["count"] == 0, f"{path} leaked data to a new user: {r.json()}"
