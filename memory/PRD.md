@@ -28,6 +28,21 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **`core.py.__all__` is now self-maintaining** — uses `globals()` filter to auto-include every helper/model/constant, so future additions don't need manual `__all__` updates.
 - `server_old.py` retained as rollback reference.
 
+### Quick Actions + WhatsApp + Follow-Up Workflow (2026-06-14)
+- **Backend**: New `POST /api/invoices/{invoice_id}/duplicate` endpoint clones an invoice as a fresh draft (unpaid, new share_token, `duplicated_from` audit field). Multi-tenant safe (9/9 pytest in iter_13). Lives in `routes/billing.py`.
+- **WhatsApp helper** `/app/frontend/src/lib/whatsapp.js`: `buildWhatsAppLink(phone, msg)`, `openWhatsApp`, `formatAppointmentDateTime`, and reusable `TEMPLATES` (appointmentReminder / invoiceShare / generalMessage). Normalises Indian phone to +91.
+- **Global FAB** `/app/frontend/src/components/FloatingActionButton.jsx` mounted in `AppLayout`. Context-aware: Walk-in, New Appointment, New Patient everywhere; on `/patients/{id}` it adds an extra "New visit + invoice" action. Hidden on `/login`, `/`, `/signup`, `/forgot-password`, `/reset-password`. Dispatches `hedesk:fab` CustomEvent for in-page handlers; uses router navigate state for cross-page handoff.
+- **Quick Actions in tables**:
+  - Patients rows → `whatsapp-patient-{id}`, `book-patient-{id}` (before View)
+  - Billing rows → `whatsapp-invoice-{id}`, `duplicate-invoice-{id}` (before share/PDF)
+  - Appointments cards → `whatsapp-{appointment_id}` (replaces old SMS bell)
+  - Dashboard today's schedule → `whatsapp-btn-{appointment_id}` (green icon)
+  - PatientDetail header → `whatsapp-patient-btn` (full button next to Edit)
+- **SMS → WhatsApp swap**: All `reminder-{id}` SMS buttons removed app-wide. Backend MSG91 routes intentionally retained for future automated reminders.
+- **Book Follow-Up modal** `/app/frontend/src/components/FollowUpDialog.jsx`: Appears automatically after saving a new prescription (not on edit). Offers +3 / +7 / +14 / +30 day chips, custom date/time, Skip / Book / Book&WhatsApp actions. Default time 10:00, default chip +7d.
+- **Testing**: iter_15 — 5/5 frontend flows pass at 100%; iter_13 — backend 9/9 pytest pass. Test report at `/app/test_reports/iteration_15.json`.
+
+
 ### Branding Suite — Run 3 (2026-06-11)
 - **DOCX export** — `python-docx` integrated. New endpoints: `GET /api/invoices/{id}/docx` (admin/doctor) and `GET /api/prescriptions/{id}/docx` (all roles). DOCX honors clinic `primary_color` + tagline + license + medicines table for Rx.
 - **Subdomain microsite** — `detectMicrositeSlug()` in `App.js` matches `<slug>.hedesk.in` / `<slug>.hedesk.help` (excluding www/app/admin/api/dashboard). When detected, microsite mounts at root path. `MicrositeLayout` accepts `subdomainSlug` prop and exposes `basePath` via context; child pages use `basePath` for navigation. Path-based `/c/<slug>` continues to work unchanged.
