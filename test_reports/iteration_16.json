@@ -1,0 +1,50 @@
+{
+  "summary": "Iteration 16 — Quick Actions optimization layer: POST /api/invoices, PUT invoices/{id}/status with payment_method, PatientDialog 5-button split-save, QuickBillDialog with method picker, Billing pay-method picker, Dashboard quick action bar, and Patient profile Quick Actions menu. ALL 9 backend tests PASS. ALL 5 frontend flows PASS.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      { "screen": "Multiple Dialogs", "issues": ["Persistent Radix accessibility warning: 'Missing Description or aria-describedby={undefined} for {DialogContent}' (already noted in iter_15). Not blocking. Add DialogDescription to quickbill-dialog and pay-method-dialog."] },
+      { "screen": "Patient dialog", "issues": ["Static text 'Quick next steps · Fee ₹{N}' was NOT found verbatim in dialog innerText; only the ₹ glyph rendered. Label might be split across nodes or wording differs from spec — please verify the label string matches the PRD wording."] }
+    ]
+  },
+  "passing_flows": [
+    { "flow": "Backend POST /api/invoices happy path (UPI paid, 500, paid_at + share_token + patient_name + visit_id=null)", "evidence": "test_create_paid_invoice_upi PASSED" },
+    { "flow": "Backend validation: -1 amount → 400, unknown patient → 404, invalid payment_method → 422, status default unpaid does NOT set paid_at, bank_transfer accepted", "evidence": "5/5 validation tests PASS" },
+    { "flow": "Backend PUT /api/invoices/{id}/status with payment_method=card then flip to unpaid", "evidence": "test_mark_paid_with_card_then_unpaid PASSED" },
+    { "flow": "Backend multi-tenant isolation (POST invoice for foreign patient_id → 404)", "evidence": "test_cross_tenant_patient_404 PASSED" },
+    { "flow": "Backend RBAC receptionist@demo.com POST /api/invoices → 403", "evidence": "test_receptionist_forbidden PASSED" },
+    { "flow": "Frontend Patient dialog 5 quick-save buttons present (patient-submit-btn, patient-save-book, patient-save-queue, patient-save-bill, patient-save-paid). Save & Bill → quickbill-dialog opens with amount prefilled (600 — default_consultation_fee from demo clinic). Submit → 'Invoice created' toast, dialog closes.", "evidence": "Logged: 'PASS: quickbill-dialog opened after Save & Bill', amount=600, 'Invoice created' toast, dialog closes" },
+    { "flow": "Frontend Save & Mark Paid flow with method picker (cash/upi/card/bank_transfer), submit btn 'Mark paid · ₹600', toast '₹600 received · UPI', followup-dialog appears, followup-skip-btn closes it", "evidence": "Logged 'PASS: quickbill-dialog opens for Save & Paid' + all 4 method btns OK + 'PASS: ... ₹600 received · UPI' + followup-dialog appears" },
+    { "flow": "Frontend Billing /billing toggle-paid on UNPAID invoice opens pay-method-dialog with row-pay-method-cash/upi/card/bank_transfer. Click cash → 'Marked paid' toast, method-{invoice_id} tag shows 'CASH'.", "evidence": "invoice_id=inv_72c036687761, tag='CASH', Toast 'Marked paid'=True" },
+    { "flow": "Frontend Billing print-{invoice_id} opens popup (PDF) — popup fired successfully", "evidence": "page.expect_popup() resolved, url present" },
+    { "flow": "Frontend Dashboard /dashboard quick action bar with all 6 items (quick-new-patient/walkin/new-appt/generate-bill/mark-paid/queue). quick-new-patient navigates to /patients + auto-opens patient-dialog; quick-walkin → /appointments + walkin-dialog; quick-queue → /queue + queue-page loaded.", "evidence": "Logged 'PASS' for each item" },
+    { "flow": "Frontend Patient profile Quick Actions menu — patient-quick-actions-trigger opens menu with 7 items (qa-book-appointment, qa-add-to-queue, qa-create-rx, qa-generate-bill, qa-mark-paid, qa-follow-up, qa-view-history). qa-generate-bill → quickbill-dialog (no picker); qa-mark-paid → quickbill-dialog WITH method picker; qa-follow-up → followup-dialog.", "evidence": "All 3 sub-flows logged PASS" }
+  ],
+  "test_report_links": [
+    "/app/backend/tests/test_iter16_invoice_create.py",
+    "/app/test_reports/pytest/iter16_results.xml"
+  ],
+  "action_items": [
+    "(Optional, low-priority) Add DialogDescription / aria-describedby to QuickBillDialog and the pay-method dialog to silence Radix accessibility warnings.",
+    "(Verify) Confirm PatientDialog renders the literal 'Quick next steps · Fee ₹{N}' label exactly as documented — full innerText search did not find the substring; only ₹ glyph was visible. If intentional wording is different, update PRD wording.",
+    "(Cleanup, optional) Test created two patients: QA_PaidFlow_{ts} and QA_QuickSave_{ts} plus a few standalone TEST_ invoices and one Follow-up appointment. Safe to delete by name prefix."
+  ],
+  "critical_code_review_comments": [
+    "InvoiceCreate model uses Literal enum for payment_method (good — gives 422 on bad input).",
+    "POST /api/invoices correctly excludes paid_at when status defaults to unpaid; correctly returns 400 for negative amount and 404 for unknown/foreign patient.",
+    "PUT /api/invoices/{id}/status accepts optional payment_method and only sets it when status='paid' (clean separation).",
+    "billing.py is 930 lines and contains invoices + subscriptions + Stripe + Razorpay + PDF/DOCX generators in one file. Recommend splitting into routes/invoices.py, routes/payments_stripe.py, routes/payments_razorpay.py, services/pdf.py for maintainability (per >700 line rule)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iter16_invoice_create.py (new)"
+  ],
+  "success_rate": { "backend": "100% (9/9)", "frontend": "100% (5/5 flows + dashboard + patient menu sub-flows)" },
+  "test_credentials": "doctor@demo.com / demo123, receptionist@demo.com / demo123 — both working.",
+  "seed_data_creation": "Created 2 test patients (QA_QuickSave_*, QA_PaidFlow_*), several standalone invoices via POST /api/invoices, 1 cross-tenant isolation test clinic + admin, 1 Follow-up appointment from /patients flow. All test invoices are TEST-prefixed-patient invoices and safe to leave.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All Quick Actions optimisation features (POST /api/invoices, QuickBillDialog with method picker, Patient dialog 5-button split-save, Billing pay-method picker, Dashboard quick bar, Patient profile Quick Actions dropdown) are stable. Rerun /app/backend/tests/test_iter16_invoice_create.py for regression; previous iter13 tests (test_iter13_quick_actions.py) cover duplicate-invoice and remain valid.",
+  "rca_of_the_issue": "No bugs found. Only minor cosmetic / wording verification items listed."
+}

@@ -38,12 +38,27 @@ import {
   Download,
   FileText,
   MessageCircle,
+  MoreHorizontal,
+  CalendarPlus,
+  ListOrdered,
+  Receipt,
+  IndianRupee,
+  History as HistoryIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PatientDialog } from "./Patients";
 import PrescriptionDialog from "../components/PrescriptionDialog";
 import FollowUpDialog from "../components/FollowUpDialog";
+import QuickBillDialog from "../components/QuickBillDialog";
 import { openWhatsApp, TEMPLATES } from "../lib/whatsapp";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 import PrescriptionView from "../components/PrescriptionView";
@@ -62,11 +77,16 @@ export default function PatientDetail() {
   const [activeTab, setActiveTab] = useState("visits");
   const [followUpFor, setFollowUpFor] = useState(null); // patient passed when prompt opens
   const [clinicName, setClinicName] = useState("our clinic");
+  const [defaultFee, setDefaultFee] = useState(500);
+  const [billFor, setBillFor] = useState(null); // {mode}
 
-  // Fetch clinic name once (used for WhatsApp message templates)
+  // Fetch clinic name + default fee
   useEffect(() => {
     api.get("/clinic/settings")
-      .then(({ data }) => setClinicName(data?.name || "our clinic"))
+      .then(({ data }) => {
+        setClinicName(data?.name || "our clinic");
+        if (data?.default_consultation_fee != null) setDefaultFee(data.default_consultation_fee);
+      })
       .catch(() => {});
   }, []);
 
@@ -89,6 +109,28 @@ export default function PatientDetail() {
       clinic_name: clinicName,
     });
     openWhatsApp(data.patient.phone, msg);
+  };
+
+  const quickBookAppointment = () => {
+    if (!data?.patient) return;
+    navigate("/appointments", { state: { openBook: true, patient_id: data.patient.patient_id } });
+  };
+
+  const quickAddToQueue = async () => {
+    if (!data?.patient) return;
+    try {
+      const { data: doctors } = await api.get("/doctors");
+      if (!doctors?.length) { toast.error("No doctors available"); return; }
+      const { data: apt } = await api.post("/appointments/walk-in", {
+        patient_id: data.patient.patient_id,
+        doctor_id: doctors[0].user_id,
+        reason: "Walk-in",
+      });
+      toast.success(`Added to queue · Token #${apt.queue_number}`);
+      navigate("/queue");
+    } catch (e) {
+      toast.error("Could not add to queue");
+    }
   };
 
   const load = async () => {
@@ -194,6 +236,39 @@ export default function PatientDetail() {
               <Button variant="outline" onClick={whatsappPatient} className="text-green-600 hover:text-green-700 hover:bg-green-50" data-testid="whatsapp-patient-btn" title="Open WhatsApp">
                 <MessageCircle className="w-4 h-4 mr-2" /> WhatsApp
               </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" data-testid="patient-quick-actions-trigger">
+                    <MoreHorizontal className="w-4 h-4 mr-2" /> Quick actions
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56" data-testid="patient-quick-actions-menu">
+                  <DropdownMenuLabel>Workflow shortcuts</DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={quickBookAppointment} data-testid="qa-book-appointment">
+                    <CalendarPlus className="w-4 h-4 mr-2 text-blue-600" /> Book appointment
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={quickAddToQueue} data-testid="qa-add-to-queue">
+                    <ListOrdered className="w-4 h-4 mr-2 text-purple-600" /> Add to queue
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setRxDialogOpen(true)} data-testid="qa-create-rx">
+                    <Pill className="w-4 h-4 mr-2 text-indigo-600" /> Create prescription
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setBillFor({ mode: "bill" })} data-testid="qa-generate-bill">
+                    <Receipt className="w-4 h-4 mr-2 text-amber-600" /> Generate bill
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setBillFor({ mode: "paid" })} data-testid="qa-mark-paid">
+                    <IndianRupee className="w-4 h-4 mr-2 text-emerald-600" /> Mark paid
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setFollowUpFor(data?.patient)} data-testid="qa-follow-up">
+                    <CalendarPlus className="w-4 h-4 mr-2 text-sky-600" /> Schedule follow-up
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={() => setActiveTab("visits")} data-testid="qa-view-history">
+                    <HistoryIcon className="w-4 h-4 mr-2 text-slate-600" /> View history
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button variant="outline" onClick={() => setEditOpen(true)} data-testid="edit-patient-btn">
                 <Pencil className="w-4 h-4 mr-2" /> Edit
               </Button>
@@ -363,6 +438,17 @@ export default function PatientDetail() {
         patient={followUpFor}
         doctorId={user?.user_id}
         clinicName={clinicName}
+      />
+      <QuickBillDialog
+        open={!!billFor}
+        onOpenChange={(o) => { if (!o) setBillFor(null); }}
+        patient={data?.patient}
+        mode={billFor?.mode || "bill"}
+        defaultAmount={defaultFee}
+        onCompleted={() => {
+          if (billFor?.mode === "paid") setFollowUpFor(data?.patient);
+          setBillFor(null);
+        }}
       />
       <PrescriptionView
         open={rxViewOpen}

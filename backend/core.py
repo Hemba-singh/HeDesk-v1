@@ -250,6 +250,14 @@ class AppointmentStatusUpdate(BaseModel):
 
 class InvoiceUpdate(BaseModel):
     status: Literal["paid", "unpaid"]
+    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer"]] = None
+
+class InvoiceCreate(BaseModel):
+    patient_id: str
+    amount: float
+    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer"]] = None
+    status: Optional[Literal["paid", "unpaid"]] = "unpaid"
+    notes: Optional[str] = None
 
 class SMSReminderRequest(BaseModel):
     appointment_id: str

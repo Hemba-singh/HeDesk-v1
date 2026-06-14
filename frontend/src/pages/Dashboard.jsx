@@ -18,12 +18,28 @@ import {
   PlayCircle,
   Hash,
   ListOrdered,
+  UserPlus,
+  Receipt,
+  IndianRupee,
 } from "lucide-react";
 import { toast } from "sonner";
 import { openWhatsApp, TEMPLATES, formatAppointmentDateTime } from "../lib/whatsapp";
 
-function StatCard({ icon: Icon, label, value, sub, accent = "blue", testid }) {
-  const accents = {
+function QuickAction({ to, state, icon: Icon, label, color, testid }) {
+  return (
+    <Link
+      to={to}
+      state={state}
+      className={`flex items-center gap-2 px-3 py-2.5 rounded-lg font-medium text-sm transition-all ${color}`}
+      data-testid={testid}
+    >
+      <Icon className="w-4 h-4 flex-shrink-0" strokeWidth={2} />
+      <span className="truncate">{label}</span>
+    </Link>
+  );
+}
+
+function StatCard({ icon: Icon, label, value, sub, accent = "blue", testid }) {  const accents = {
     blue: "bg-blue-50 text-blue-600",
     emerald: "bg-emerald-50 text-emerald-600",
     sky: "bg-sky-50 text-sky-600",
@@ -142,6 +158,55 @@ export default function Dashboard() {
             New appointment
           </Button>
         </Link>
+      </div>
+
+      {/* Quick actions bar */}
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-8" data-testid="dashboard-quick-actions">
+        <QuickAction
+          to="/patients"
+          state={{ openNewPatient: true }}
+          icon={UserPlus}
+          label="New patient"
+          color="bg-blue-50 text-blue-700 hover:bg-blue-100"
+          testid="quick-new-patient"
+        />
+        <QuickAction
+          to="/appointments"
+          state={{ openWalkIn: true }}
+          icon={Users}
+          label="Walk-in"
+          color="bg-purple-50 text-purple-700 hover:bg-purple-100"
+          testid="quick-walkin"
+        />
+        <QuickAction
+          to="/appointments"
+          state={{ openBook: true }}
+          icon={Calendar}
+          label="New appointment"
+          color="bg-sky-50 text-sky-700 hover:bg-sky-100"
+          testid="quick-new-appt"
+        />
+        <QuickAction
+          to="/billing"
+          icon={Receipt}
+          label="Generate bill"
+          color="bg-amber-50 text-amber-700 hover:bg-amber-100"
+          testid="quick-generate-bill"
+        />
+        <QuickAction
+          to="/billing"
+          icon={IndianRupee}
+          label="Mark paid"
+          color="bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+          testid="quick-mark-paid"
+        />
+        <QuickAction
+          to="/queue"
+          icon={ListOrdered}
+          label="Today's queue"
+          color="bg-slate-100 text-slate-700 hover:bg-slate-200"
+          testid="quick-queue"
+        />
       </div>
 
       {/* Stats */}

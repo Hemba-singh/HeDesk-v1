@@ -27,9 +27,11 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { Plus, Search, Loader2, ArrowRight, Upload, FileSpreadsheet, CheckCircle2, AlertCircle, Users, MessageCircle, CalendarPlus } from "lucide-react";
+import { Plus, Search, Loader2, ArrowRight, Upload, FileSpreadsheet, CheckCircle2, AlertCircle, Users, MessageCircle, CalendarPlus, ListOrdered, Receipt, IndianRupee } from "lucide-react";
 import { toast } from "sonner";
 import { openWhatsApp, TEMPLATES } from "../lib/whatsapp";
+import QuickBillDialog from "../components/QuickBillDialog";
+import FollowUpDialog from "../components/FollowUpDialog";
 
 const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
 
@@ -40,11 +42,17 @@ export default function Patients() {
   const [open, setOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [clinicName, setClinicName] = useState("our clinic");
+  const [defaultFee, setDefaultFee] = useState(500);
+  const [billFor, setBillFor] = useState(null); // {patient, mode}
+  const [followUpFor, setFollowUpFor] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
 
   useEffect(() => {
-    api.get("/clinic/settings").then(({ data }) => setClinicName(data?.name || "our clinic")).catch(() => {});
+    api.get("/clinic/settings").then(({ data }) => {
+      setClinicName(data?.name || "our clinic");
+      if (data?.default_consultation_fee != null) setDefaultFee(data.default_consultation_fee);
+    }).catch(() => {});
   }, []);
 
   // FAB → "New patient" handler
@@ -76,6 +84,34 @@ export default function Patients() {
 
   const bookForPatient = (p) => {
     navigate("/appointments", { state: { openBook: true, patient_id: p.patient_id } });
+  };
+
+  // Multi-action save handler invoked from PatientDialog after the new patient is created.
+  const handleSavedWithAction = async (savedPatient, action) => {
+    if (!savedPatient?.patient_id) { load(); return; }
+    load();
+    if (action === "book") {
+      navigate("/appointments", { state: { openBook: true, patient_id: savedPatient.patient_id } });
+    } else if (action === "queue") {
+      // Add as walk-in to today's queue (uses first available doctor on backend)
+      try {
+        const { data: doctors } = await api.get("/doctors");
+        if (!doctors?.length) { toast.error("No doctors available"); return; }
+        const { data } = await api.post("/appointments/walk-in", {
+          patient_id: savedPatient.patient_id,
+          doctor_id: doctors[0].user_id,
+          reason: "Walk-in",
+        });
+        toast.success(`Added to queue · Token #${data.queue_number}`);
+        navigate("/queue");
+      } catch (e) {
+        toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not add to queue");
+      }
+    } else if (action === "bill") {
+      setBillFor({ patient: savedPatient, mode: "bill" });
+    } else if (action === "paid") {
+      setBillFor({ patient: savedPatient, mode: "paid" });
+    }
   };
 
   const load = async () => {
@@ -223,8 +259,34 @@ export default function Patients() {
         </CardContent>
       </Card>
 
-      <PatientDialog open={open} onOpenChange={setOpen} onSaved={load} />
+      <PatientDialog
+        open={open}
+        onOpenChange={setOpen}
+        onSaved={load}
+        onSavedWithAction={handleSavedWithAction}
+        defaultFee={defaultFee}
+      />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} onDone={load} />
+      <QuickBillDialog
+        open={!!billFor}
+        onOpenChange={(o) => { if (!o) setBillFor(null); }}
+        patient={billFor?.patient}
+        mode={billFor?.mode || "bill"}
+        defaultAmount={defaultFee}
+        onCompleted={(inv) => {
+          // After paid → prompt follow-up
+          if (billFor?.mode === "paid" && billFor?.patient) {
+            setFollowUpFor(billFor.patient);
+          }
+          setBillFor(null);
+        }}
+      />
+      <FollowUpDialog
+        open={!!followUpFor}
+        onOpenChange={(o) => { if (!o) setFollowUpFor(null); }}
+        patient={followUpFor}
+        clinicName={clinicName}
+      />
     </div>
   );
 }
@@ -393,7 +455,7 @@ function KPI({ label, value, color = "text-slate-900" }) {
   );
 }
 
-export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
+export function PatientDialog({ open, onOpenChange, onSaved, onSavedWithAction, initial, defaultFee }) {
   const isEdit = !!initial;
   const [form, setForm] = useState({
     name: "",
@@ -405,6 +467,7 @@ export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
     aadhar_number: "",
   });
   const [submitting, setSubmitting] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -423,41 +486,64 @@ export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
         setForm({ name: "", age: "", gender: "male", phone: "+91 ", address: "", blood_group: "", aadhar_number: "" });
       }
       setError("");
+      setSubmittingAction(null);
     }
   }, [open, initial]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setSubmitting(true);
-    setError("");
-    try {
-      // Validate aadhar (12 digits, optional)
-      const aad = (form.aadhar_number || "").replace(/\s/g, "");
-      if (aad && !/^\d{12}$/.test(aad)) {
-        setError("Aadhar must be 12 digits.");
-        setSubmitting(false);
-        return;
-      }
-      const payload = { ...form, aadhar_number: aad, age: parseInt(form.age) };
-      if (isEdit) {
-        await api.put(`/patients/${initial.patient_id}`, payload);
-        toast.success("Patient updated");
-      } else {
-        await api.post("/patients", payload);
-        toast.success("Patient added");
-      }
-      onOpenChange(false);
-      onSaved && onSaved();
-    } catch (e) {
-      setError(formatApiErrorDetail(e.response?.data?.detail) || "Failed");
-    } finally {
-      setSubmitting(false);
+  const savePatient = async () => {
+    // Returns the saved patient (created or updated) or throws.
+    const aad = (form.aadhar_number || "").replace(/\s/g, "");
+    if (aad && !/^\d{12}$/.test(aad)) {
+      throw new Error("Aadhar must be 12 digits.");
+    }
+    const payload = { ...form, aadhar_number: aad, age: parseInt(form.age) };
+    if (isEdit) {
+      const { data } = await api.put(`/patients/${initial.patient_id}`, payload);
+      return data;
+    } else {
+      const { data } = await api.post("/patients", payload);
+      return data;
     }
   };
 
+  const handleSubmitWithAction = async (action) => {
+    setError("");
+    setSubmitting(true);
+    setSubmittingAction(action);
+    try {
+      const saved = await savePatient();
+      toast.success(isEdit ? "Patient updated" : "Patient added");
+      onOpenChange(false);
+      if (action === "save") {
+        onSaved && onSaved(saved);
+      } else if (onSavedWithAction) {
+        onSavedWithAction(saved, action);
+      } else {
+        onSaved && onSaved(saved);
+      }
+    } catch (e) {
+      setError(e.message || formatApiErrorDetail(e.response?.data?.detail) || "Failed");
+    } finally {
+      setSubmitting(false);
+      setSubmittingAction(null);
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    handleSubmitWithAction("save");
+  };
+
+  const QUICK_ACTIONS = [
+    { key: "book", label: "Save & Book", icon: CalendarPlus, color: "bg-blue-600 hover:bg-blue-700 text-white" },
+    { key: "queue", label: "Save & Queue", icon: ListOrdered, color: "bg-purple-600 hover:bg-purple-700 text-white" },
+    { key: "bill", label: "Save & Bill", icon: Receipt, color: "bg-amber-600 hover:bg-amber-700 text-white" },
+    { key: "paid", label: "Save & Paid", icon: IndianRupee, color: "bg-emerald-600 hover:bg-emerald-700 text-white" },
+  ];
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="patient-dialog" className="sm:max-w-lg">
+      <DialogContent data-testid="patient-dialog" className="sm:max-w-lg max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle style={{ fontFamily: "Manrope" }}>{isEdit ? "Edit patient" : "Add patient"}</DialogTitle>
         </DialogHeader>
@@ -521,10 +607,39 @@ export function PatientDialog({ open, onOpenChange, onSaved, initial }) {
           {error && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>
           )}
-          <DialogFooter>
+
+          {!isEdit && (
+            <div className="pt-2 border-t border-slate-100">
+              <div className="text-xs uppercase tracking-wider text-slate-500 font-semibold mb-2">
+                Quick next steps {defaultFee ? <span className="text-slate-400 font-normal normal-case">· Fee ₹{defaultFee}</span> : null}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {QUICK_ACTIONS.map((a) => (
+                  <Button
+                    key={a.key}
+                    type="button"
+                    onClick={() => handleSubmitWithAction(a.key)}
+                    disabled={submitting}
+                    className={`h-10 text-sm font-medium ${a.color}`}
+                    data-testid={`patient-save-${a.key}`}
+                  >
+                    {submitting && submittingAction === a.key ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <>
+                        <a.icon className="w-4 h-4 mr-1.5" /> {a.label}
+                      </>
+                    )}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="pt-2">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={submitting} className="bg-blue-600 hover:bg-blue-700" data-testid="patient-submit-btn">
-              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : (isEdit ? "Save" : "Add patient")}
+            <Button type="submit" disabled={submitting} className="bg-slate-900 hover:bg-slate-800" data-testid="patient-submit-btn">
+              {submitting && submittingAction === "save" ? <Loader2 className="w-4 h-4 animate-spin" /> : (isEdit ? "Save" : "Save only")}
             </Button>
           </DialogFooter>
         </form>

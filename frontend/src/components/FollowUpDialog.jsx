@@ -51,14 +51,23 @@ export default function FollowUpDialog({ open, onOpenChange, patient, doctorId, 
   const [time, setTime] = useState("10:00");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [resolvedDoctorId, setResolvedDoctorId] = useState(doctorId || "");
 
   useEffect(() => {
     if (open) {
       setDate(isoDate(addDays(new Date(), 7)));
       setTime("10:00");
       setError("");
+      if (doctorId) {
+        setResolvedDoctorId(doctorId);
+      } else {
+        // Fetch first available doctor for clinics without a default
+        api.get("/doctors").then(({ data }) => {
+          if (data?.length) setResolvedDoctorId(data[0].user_id);
+        }).catch(() => {});
+      }
     }
-  }, [open]);
+  }, [open, doctorId]);
 
   const pickPreset = (days) => {
     setDate(isoDate(addDays(new Date(), days)));
@@ -67,13 +76,14 @@ export default function FollowUpDialog({ open, onOpenChange, patient, doctorId, 
   const handleBook = async () => {
     setError("");
     if (!date || !time) { setError("Pick date and time"); return; }
-    if (!patient?.patient_id || !doctorId) { setError("Missing patient or doctor"); return; }
+    if (!patient?.patient_id) { setError("Missing patient"); return; }
+    if (!resolvedDoctorId) { setError("No doctor available"); return; }
     setSubmitting(true);
     try {
       const dt = new Date(`${date}T${time}:00`);
       await api.post("/appointments", {
         patient_id: patient.patient_id,
-        doctor_id: doctorId,
+        doctor_id: resolvedDoctorId,
         date_time: dt.toISOString(),
         duration_minutes: 30,
         reason: "Follow-up",
@@ -90,12 +100,13 @@ export default function FollowUpDialog({ open, onOpenChange, patient, doctorId, 
   const handleBookAndShare = async () => {
     setError("");
     if (!date || !time) { setError("Pick date and time"); return; }
+    if (!resolvedDoctorId) { setError("No doctor available"); return; }
     setSubmitting(true);
     try {
       const dt = new Date(`${date}T${time}:00`);
       await api.post("/appointments", {
         patient_id: patient.patient_id,
-        doctor_id: doctorId,
+        doctor_id: resolvedDoctorId,
         date_time: dt.toISOString(),
         duration_minutes: 30,
         reason: "Follow-up",

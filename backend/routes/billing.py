@@ -62,6 +62,8 @@ async def update_invoice_status(
     update_doc = {"status": payload.status}
     if payload.status == "paid":
         update_doc["paid_at"] = datetime.now(timezone.utc).isoformat()
+        if payload.payment_method:
+            update_doc["payment_method"] = payload.payment_method
     res = await db.invoices.update_one(
         {"invoice_id": invoice_id, "clinic_id": user["clinic_id"]},
         {"$set": update_doc},
@@ -70,6 +72,41 @@ async def update_invoice_status(
         raise HTTPException(status_code=404, detail="Invoice not found")
     inv = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
     return inv
+
+@api_router.post("/invoices")
+async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_admin_or_doctor)):
+    """Create a standalone invoice (not tied to a visit). Used by Quick Actions
+    'Save & Bill', 'Save & Mark Paid', 'Generate Bill' across the app."""
+    patient = await db.patients.find_one(
+        {"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]},
+        {"_id": 0},
+    )
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if payload.amount is None or payload.amount < 0:
+        raise HTTPException(status_code=400, detail="Amount must be >= 0")
+    invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    doc = {
+        "invoice_id": invoice_id,
+        "visit_id": None,
+        "patient_id": payload.patient_id,
+        "patient_name": patient["name"],
+        "clinic_id": user["clinic_id"],
+        "amount": float(payload.amount),
+        "status": payload.status or "unpaid",
+        "share_token": secrets.token_urlsafe(16),
+        "created_at": now_iso,
+    }
+    if payload.payment_method:
+        doc["payment_method"] = payload.payment_method
+    if payload.status == "paid":
+        doc["paid_at"] = now_iso
+    if payload.notes:
+        doc["notes"] = payload.notes
+    await db.invoices.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
 
 @api_router.get("/billing/summary")
 async def billing_summary(user: dict = Depends(require_admin_or_doctor)):

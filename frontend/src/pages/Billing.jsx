@@ -12,9 +12,11 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt, MessageCircle, FilePlus } from "lucide-react";
+import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt, MessageCircle, FilePlus, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { buildWhatsAppLink, TEMPLATES } from "../lib/whatsapp";
+import { MethodPicker, PAYMENT_METHODS } from "../components/QuickBillDialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "../components/ui/dialog";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
@@ -25,6 +27,7 @@ export default function Billing() {
   const [copiedId, setCopiedId] = useState(null);
   const [clinicName, setClinicName] = useState("our clinic");
   const [patientPhones, setPatientPhones] = useState({});
+  const [payMethodFor, setPayMethodFor] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -87,14 +90,41 @@ export default function Billing() {
   };
 
   const togglePaid = async (inv) => {
+    if (inv.status === "paid") {
+      try {
+        await api.put(`/invoices/${inv.invoice_id}/status`, { status: "unpaid" });
+        toast.success("Marked as unpaid");
+        load();
+      } catch (e) {
+        toast.error("Failed");
+      }
+    } else {
+      // Open method picker
+      setPayMethodFor(inv);
+    }
+  };
+
+  const markPaidWithMethod = async (inv, method) => {
     try {
-      const newStatus = inv.status === "paid" ? "unpaid" : "paid";
-      await api.put(`/invoices/${inv.invoice_id}/status`, { status: newStatus });
-      toast.success(`Marked as ${newStatus}`);
+      await api.put(`/invoices/${inv.invoice_id}/status`, { status: "paid", payment_method: method });
+      toast.success(`Marked paid · ${method.toUpperCase()}`);
+      setPayMethodFor(null);
       load();
     } catch (e) {
-      toast.error("Failed");
+      toast.error("Failed to mark paid");
     }
+  };
+
+  const printInvoice = (invoice_id) => {
+    const url = `${BACKEND_URL}/api/invoices/${invoice_id}/pdf`;
+    fetch(url, { credentials: "include" })
+      .then((r) => r.blob())
+      .then((blob) => {
+        const u = URL.createObjectURL(blob);
+        const w = window.open(u, "_blank");
+        if (w) w.addEventListener("load", () => { try { w.print(); } catch {} });
+      })
+      .catch(() => toast.error("Print failed"));
   };
 
   const copyShareLink = async (invoice_id) => {
@@ -275,7 +305,14 @@ export default function Billing() {
                     <TableCell className="text-right font-semibold">{formatINR(inv.amount)}</TableCell>
                     <TableCell>
                       {inv.status === "paid" ? (
-                        <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200">Paid</Badge>
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200">Paid</Badge>
+                          {inv.payment_method && (
+                            <span className="text-[10px] uppercase tracking-wider text-slate-500 font-medium" data-testid={`method-${inv.invoice_id}`}>
+                              {inv.payment_method === "bank_transfer" ? "BANK" : inv.payment_method}
+                            </span>
+                          )}
+                        </div>
                       ) : (
                         <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">Unpaid</Badge>
                       )}
@@ -291,6 +328,16 @@ export default function Billing() {
                           className="h-8 w-8 p-0 text-green-600 hover:bg-green-50 hover:text-green-700"
                         >
                           <MessageCircle className="w-4 h-4" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => printInvoice(inv.invoice_id)}
+                          title="Print invoice"
+                          data-testid={`print-${inv.invoice_id}`}
+                          className="h-8 w-8 p-0"
+                        >
+                          <Printer className="w-4 h-4" />
                         </Button>
                         <Button
                           size="sm"
@@ -350,6 +397,28 @@ export default function Billing() {
           )}
         </CardContent>
       </Card>
+
+      {/* Payment method picker — opens when user clicks "Mark paid" on an unpaid invoice */}
+      <Dialog open={!!payMethodFor} onOpenChange={(o) => { if (!o) setPayMethodFor(null); }}>
+        <DialogContent className="max-w-sm" data-testid="pay-method-dialog">
+          <DialogHeader>
+            <DialogTitle style={{ fontFamily: "Manrope" }}>Collect payment</DialogTitle>
+            <DialogDescription>
+              {payMethodFor?.patient_name} · {formatINR(payMethodFor?.amount || 0)}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-2">
+            <MethodPicker
+              value=""
+              onChange={(method) => markPaidWithMethod(payMethodFor, method)}
+              testidPrefix="row-pay-method"
+            />
+            <div className="text-xs text-slate-400 text-center mt-3">
+              Tap a method to mark this bill as paid.
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
