@@ -646,16 +646,16 @@ function Testimonials() {
    ========================================================= */
 const PLANS = [
   {
-    name: "Starter",
-    price: "Free",
-    sub: "forever",
-    desc: "Perfect for a single-doctor practice testing the waters.",
-    features: ["1 doctor + 1 receptionist", "Up to 100 patients", "Online booking microsite", "WhatsApp reminders", "PDF invoices"],
-    cta: "Start free",
+    name: "Basic",
+    price: "₹699",
+    sub: "/month",
+    desc: "Perfect for a single-doctor practice getting started.",
+    features: ["1 doctor + 1 receptionist", "Up to 500 patients", "Online booking microsite", "WhatsApp reminders", "PDF invoices"],
+    cta: "Start free trial",
   },
   {
     name: "Pro",
-    price: "₹699",
+    price: "₹899",
     sub: "/month",
     desc: "Everything growing clinics need to run on autopilot.",
     features: ["Unlimited doctors & staff", "Unlimited patients", "Custom subdomain", "Razorpay payments", "DOCX exports", "Priority support"],
@@ -663,12 +663,13 @@ const PLANS = [
     featured: true,
   },
   {
-    name: "Scale",
-    price: "₹1,799",
-    sub: "/month",
-    desc: "Multi-location chains with deep reporting needs.",
+    name: "Enterprise",
+    price: "Coming soon",
+    sub: "",
+    desc: "Multi-location chains with custom workflows and SLAs.",
     features: ["Multi-location dashboard", "Patient mobile app API", "Custom roles & audit logs", "Advanced reports", "Dedicated success manager"],
-    cta: "Talk to sales",
+    cta: "Notify me",
+    comingSoon: true,
   },
 ];
 
@@ -678,9 +679,9 @@ function Pricing() {
       <SectionHeader
         eyebrow="Pricing"
         title="Honest pricing. No per-patient fees, ever."
-        subtitle="Start free, upgrade when you're ready. Cancel any time."
+        subtitle="Pick the plan that fits your clinic. Cancel any time, no contracts."
       />
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-5xl mx-auto">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-5xl mx-auto items-stretch">
         {PLANS.map((p, i) => (
           <motion.div
             key={p.name}
@@ -688,10 +689,12 @@ function Pricing() {
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, margin: "-50px" }}
             transition={{ duration: 0.6, delay: i * 0.08 }}
-            whileHover={{ y: -6 }}
-            className={`relative p-6 rounded-3xl border backdrop-blur-xl overflow-hidden ${
+            whileHover={p.comingSoon ? {} : { y: -6 }}
+            className={`relative flex flex-col p-6 rounded-3xl border backdrop-blur-xl overflow-hidden ${
               p.featured
                 ? "bg-gradient-to-b from-blue-600/30 to-indigo-700/10 border-blue-400/40 shadow-2xl shadow-blue-600/40"
+                : p.comingSoon
+                ? "bg-white/[0.02] border-white/10 border-dashed"
                 : "bg-white/[0.03] border-white/10"
             }`}
             data-testid={`plan-${p.name.toLowerCase()}`}
@@ -701,29 +704,50 @@ function Pricing() {
                 Recommended
               </div>
             )}
+            {p.comingSoon && (
+              <div className="absolute top-4 right-4 px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-[10px] uppercase tracking-wider font-semibold text-amber-200">
+                Coming soon
+              </div>
+            )}
             <div className="text-sm font-semibold text-slate-300">{p.name}</div>
-            <div className="mt-2 flex items-baseline gap-1">
-              <div className="text-4xl font-bold text-white" style={{ fontFamily: "Manrope" }}>{p.price}</div>
-              <div className="text-sm text-slate-400">{p.sub}</div>
+            <div className="mt-2 flex items-baseline gap-1 min-h-[3rem]">
+              {p.comingSoon ? (
+                <div className="text-2xl font-bold text-slate-300" style={{ fontFamily: "Manrope" }}>Coming soon</div>
+              ) : (
+                <>
+                  <div className="text-4xl font-bold text-white" style={{ fontFamily: "Manrope" }}>{p.price}</div>
+                  <div className="text-sm text-slate-400">{p.sub}</div>
+                </>
+              )}
             </div>
             <p className="mt-2 text-sm text-slate-400">{p.desc}</p>
-            <ul className="mt-6 space-y-2.5">
+            <ul className="mt-6 space-y-2.5 flex-1">
               {p.features.map((f) => (
                 <li key={f} className="flex items-start gap-2 text-sm text-slate-200">
-                  <CheckCircle2 className="w-4 h-4 text-blue-400 mt-0.5 flex-shrink-0" />
+                  <CheckCircle2 className={`w-4 h-4 mt-0.5 flex-shrink-0 ${p.comingSoon ? "text-slate-500" : "text-blue-400"}`} />
                   {f}
                 </li>
               ))}
             </ul>
-            <Link to="/signup" className="block mt-7">
-              <button className={`w-full h-11 rounded-xl text-sm font-semibold transition-all ${
-                p.featured
-                  ? "bg-gradient-to-b from-white to-slate-100 text-slate-900 hover:from-slate-50 hover:to-white shadow-lg"
-                  : "bg-white/[0.06] text-white border border-white/10 hover:bg-white/[0.10]"
-              }`}>
+            {p.comingSoon ? (
+              <button
+                disabled
+                className="mt-7 w-full h-11 rounded-xl text-sm font-semibold bg-white/[0.04] text-slate-400 border border-white/10 cursor-not-allowed"
+                data-testid={`plan-cta-${p.name.toLowerCase()}`}
+              >
                 {p.cta}
               </button>
-            </Link>
+            ) : (
+              <Link to="/signup" className="block mt-7" data-testid={`plan-cta-${p.name.toLowerCase()}`}>
+                <button className={`w-full h-11 rounded-xl text-sm font-semibold transition-all ${
+                  p.featured
+                    ? "bg-gradient-to-b from-white to-slate-100 text-slate-900 hover:from-slate-50 hover:to-white shadow-lg"
+                    : "bg-white/[0.06] text-white border border-white/10 hover:bg-white/[0.10]"
+                }`}>
+                  {p.cta}
+                </button>
+              </Link>
+            )}
           </motion.div>
         ))}
       </div>
