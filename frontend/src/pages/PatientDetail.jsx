@@ -37,6 +37,7 @@ import {
   Eye,
   Download,
   FileText,
+  MessageCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PatientDialog } from "./Patients";

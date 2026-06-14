@@ -1,0 +1,37 @@
+{
+  "summary": "Iteration 15 RETEST after iteration_14 fixes (3 missing imports/state declarations). ALL 5 FLOWS PASS. /patients and /patients/{id} render without crashing. Quick action buttons (whatsapp-patient-{id}, book-patient-{id}) appear BEFORE view-patient-{id} in DOM order. Booking quick action navigates to /appointments with book-appointment-dialog auto-opening. Prescription save triggers FollowUpDialog with all 4 presets; +7 days follow-up successfully created in backend (verified via /api/appointments). FAB on patient detail shows all 4 actions including fab-visit which opens the New Visit dialog. Seeded appointment apt_779ebc3feb65 renders whatsapp-apt_779ebc3feb65 button on /appointments and zero reminder-* buttons remain. /billing whatsapp-invoice-{id} click fires WITHOUT any ReferenceError (0 pageerrors captured); duplicate-invoice-{id} increments row count from 14 to 15.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      { "screen": "Multiple Dialogs", "issues": ["Console warnings: 'Missing Description or aria-describedby={undefined} for {DialogContent}' for several dialogs (visit-dialog, followup-dialog). Accessibility nit only, not blocking."] }
+    ]
+  },
+  "passing_flows": [
+    { "flow": "Flow 1 — Patients quick actions + book navigation", "evidence": "Order: ['whatsapp-patient-pat_a6c7174361e1','book-patient-pat_a6c7174361e1','view-patient-pat_a6c7174361e1']. Click book → /appointments → book-appointment-dialog auto-opened." },
+    { "flow": "Flow 2 — Billing duplicate + whatsapp", "evidence": "Rows 14 → 15 after duplicate-invoice-inv_f5cb7de47d17. whatsapp-invoice-inv_f5cb7de47d17 click produced 0 ReferenceError / 0 pageerror." },
+    { "flow": "Flow 3 — Follow-Up after Rx save", "evidence": "rx-name-0=Paracetamol → rx-submit-btn → followup-dialog opened with all 4 presets (3/7/14/30). preset-7 → followup-book-btn → dialog closed, toast 'Follow-up booked'. Backend GET /api/appointments?start=now&end=+14d returns 1 Follow-up: apt_c3356453256c, pat_a6c7174361e1, 2026-06-21T10:00:00Z (exactly +7 days)." },
+    { "flow": "Flow 4 — Appointments WhatsApp + reminder removed", "evidence": "whatsapp-apt_779ebc3feb65 present on /appointments. reminder-* count = 0 across all pages tested." },
+    { "flow": "Flow 5 — FAB on patient detail", "evidence": "fab-toggle opens menu showing fab-walkin, fab-appointment, fab-patient, AND fab-visit. Click fab-visit → visit-dialog opened with visit-symptoms-input visible." }
+  ],
+  "test_report_links": [],
+  "action_items": [
+    "(Optional, low-priority) Add DialogDescription or aria-describedby to visit-dialog and any other DialogContent that emits Radix accessibility warnings in console.",
+    "(Optional) Add yarn lint to dev/CI gate to catch no-undef class of bugs (iter 14 root cause)."
+  ],
+  "critical_code_review_comments": [
+    "All three iteration_14 fixes are correctly applied: Patients.jsx line 30 imports MessageCircle+CalendarPlus from lucide-react and line 32 adds `import { openWhatsApp, TEMPLATES } from '../lib/whatsapp';`; PatientDetail.jsx line 40 imports MessageCircle; Billing.jsx lines 26-27 declare clinicName/setClinicName and patientPhones/setPatientPhones with useState.",
+    "FollowUpDialog and Quick Action JSX are working end-to-end and persisting follow-ups to backend correctly with the right reason='Follow-up' tag.",
+    "Three pages (Patients, PatientDetail, Billing) each independently fetch /clinic/settings on mount — minor DRY violation; consider a shared useClinicName() hook or ClinicContext.",
+    "Two unrelated 422 errors observed on a /billing-adjacent network call (likely the seeded follow-up appointments endpoint with permissive query). Not blocking; UI never surfaces them. Worth a glance if main agent wants 100% clean console."
+  ],
+  "updated_files": [],
+  "success_rate": { "backend": "n/a (frontend-only retest)", "frontend": "100% (5/5 flows pass)" },
+  "test_credentials": "doctor@demo.com / demo123 — login worked.",
+  "seed_data_creation": "Flow 2 duplicated invoice inv_f5cb7de47d17 — billing row count went 14 → 15 (TEST_CSV_Commit_61e36b_A patient). Flow 3 booked one new Follow-up appointment apt_c3356453256c for pat_a6c7174361e1 at 2026-06-21T10:00 UTC.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All Quick Actions + WhatsApp + FollowUp suite features now work. If further changes land, just rerun the iteration_15 script — all 5 flows are stable and idempotent (Flow 2 increments invoice count, Flow 3 creates a fresh Follow-up each run — both safe for cleanup later by filtering on reason='Follow-up' or duplicate-source).",
+  "rca_of_the_issue": "Iteration 14 RCA (missing lucide-react / whatsapp-helper imports in Patients.jsx and PatientDetail.jsx; missing useState declarations in Billing.jsx) has been fully resolved by the main agent. Verified by direct file inspection and live runtime testing — 0 PAGEERROR events captured across the entire 5-flow run, including the previously crashing /patients, /patients/{id} routes and the whatsapp-invoice-{id} click path."
+}

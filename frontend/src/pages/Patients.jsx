@@ -27,8 +27,9 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { Plus, Search, Loader2, ArrowRight, Upload, FileSpreadsheet, CheckCircle2, AlertCircle, Users } from "lucide-react";
+import { Plus, Search, Loader2, ArrowRight, Upload, FileSpreadsheet, CheckCircle2, AlertCircle, Users, MessageCircle, CalendarPlus } from "lucide-react";
 import { toast } from "sonner";
+import { openWhatsApp, TEMPLATES } from "../lib/whatsapp";
 
 const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
 

@@ -23,6 +23,8 @@ export default function Billing() {
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState(null);
+  const [clinicName, setClinicName] = useState("our clinic");
+  const [patientPhones, setPatientPhones] = useState({});
 
   const load = async () => {
     setLoading(true);
