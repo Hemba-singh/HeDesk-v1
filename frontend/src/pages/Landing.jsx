@@ -36,34 +36,24 @@ function AnimatedBackground() {
     <div className="fixed inset-0 -z-10 overflow-hidden pointer-events-none">
       {/* Base */}
       <div className="absolute inset-0 bg-[#05060f]" />
-      {/* Grid */}
+      {/* Subtle grid mask */}
       <div
-        className="absolute inset-0 opacity-[0.08]"
+        className="absolute inset-0 opacity-[0.04]"
         style={{
           backgroundImage:
             "linear-gradient(rgba(255,255,255,.1) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.1) 1px, transparent 1px)",
-          backgroundSize: "64px 64px",
-          maskImage: "radial-gradient(ellipse 80% 60% at 50% 0%, black 30%, transparent 80%)",
+          backgroundSize: "80px 80px",
+          maskImage: "radial-gradient(ellipse 90% 70% at 50% 0%, black 20%, transparent 70%)",
         }}
       />
-      {/* Orbs */}
-      <div className="absolute top-[-200px] left-[10%] w-[600px] h-[600px] rounded-full bg-blue-600/20 blur-[120px] animate-float-slow" />
-      <div className="absolute top-[20%] right-[5%] w-[500px] h-[500px] rounded-full bg-indigo-500/20 blur-[120px] animate-float-slower" />
-      <div className="absolute bottom-[-200px] left-[40%] w-[700px] h-[700px] rounded-full bg-sky-500/15 blur-[140px] animate-float-slow" />
-      {/* Noise */}
-      <div
-        className="absolute inset-0 opacity-[0.03] mix-blend-overlay"
-        style={{
-          backgroundImage:
-            "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E\")",
-        }}
-      />
+      {/* Single ambient orb top */}
+      <div className="absolute -top-[300px] left-1/2 -translate-x-1/2 w-[900px] h-[600px] rounded-full bg-blue-600/15 blur-[120px]" />
     </div>
   );
 }
 
 /* =========================================================
-   Floating glass navbar
+   Full-width navbar — logo LEFT · links CENTER · CTA RIGHT
    ========================================================= */
 function Navbar() {
   const [scrolled, setScrolled] = useState(false);
@@ -75,47 +65,51 @@ function Navbar() {
   }, []);
   const links = [
     { href: "#features", label: "Features" },
-    { href: "#workflow", label: "Solutions" },
     { href: "#pricing", label: "Pricing" },
-    { href: "#testimonials", label: "Testimonials" },
+    { href: "#testimonials", label: "Reviews" },
   ];
   return (
     <motion.header
-      initial={{ y: -40, opacity: 0 }}
+      initial={{ y: -20, opacity: 0 }}
       animate={{ y: 0, opacity: 1 }}
       transition={{ duration: 0.6, ease: "easeOut" }}
-      className={`fixed top-3 sm:top-5 left-1/2 -translate-x-1/2 z-50 w-[calc(100%-1.5rem)] sm:w-auto transition-all duration-300`}
+      className={`fixed top-0 inset-x-0 z-50 transition-all duration-300 ${
+        scrolled ? "py-3 bg-[#05060f]/70 backdrop-blur-xl border-b border-white/[0.06]" : "py-5 bg-transparent"
+      }`}
     >
-      <div
-        className={`flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-2 rounded-full border border-white/10 shadow-2xl shadow-blue-900/20 backdrop-blur-xl transition-all duration-300 ${
-          scrolled ? "bg-white/[0.04] scale-95" : "bg-white/[0.06] scale-100"
-        }`}
-        style={{ WebkitBackdropFilter: "blur(24px)" }}
-      >
-        <Link to="/" className="flex items-center gap-2 pl-2 pr-1 sm:pr-3" data-testid="nav-logo">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold shadow-lg shadow-blue-500/40">
+      <div className="max-w-7xl mx-auto px-5 sm:px-8 grid grid-cols-[1fr_auto_1fr] items-center gap-4">
+        {/* Logo — far left */}
+        <Link to="/" className="flex items-center gap-2.5 justify-self-start" data-testid="nav-logo">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold shadow-lg shadow-blue-500/40">
             H
           </div>
-          <span className="text-white font-semibold tracking-tight hidden sm:block" style={{ fontFamily: "Manrope" }}>
+          <span className="text-white font-semibold tracking-tight text-base" style={{ fontFamily: "Manrope" }}>
             HeDesk
           </span>
         </Link>
-        <nav className="hidden md:flex items-center gap-1">
+        {/* Links — center */}
+        <nav className="hidden md:flex items-center justify-center gap-8 justify-self-center">
           {links.map((l) => (
             <a
               key={l.href}
               href={l.href}
-              className="px-3 py-1.5 text-sm text-slate-300 hover:text-white rounded-full hover:bg-white/[0.06] transition-colors"
+              className="text-sm text-slate-300 hover:text-white transition-colors"
             >
               {l.label}
             </a>
           ))}
         </nav>
-        <Link to="/signup" className="ml-auto sm:ml-2" data-testid="nav-cta">
-          <button className="px-4 py-2 rounded-full text-sm font-medium text-white bg-gradient-to-b from-blue-500 to-blue-600 shadow-lg shadow-blue-600/40 hover:shadow-blue-600/60 hover:from-blue-400 hover:to-blue-500 transition-all whitespace-nowrap">
-            Book Demo
-          </button>
-        </Link>
+        {/* CTA — far right */}
+        <div className="justify-self-end flex items-center gap-3">
+          <Link to="/login" className="hidden sm:inline text-sm text-slate-300 hover:text-white transition-colors" data-testid="nav-login">
+            Log in
+          </Link>
+          <Link to="/signup" data-testid="nav-cta">
+            <button className="px-4 py-2 rounded-lg text-sm font-medium text-white bg-white/[0.08] border border-white/[0.12] backdrop-blur-md hover:bg-white/[0.14] transition-all whitespace-nowrap">
+              Get started
+            </button>
+          </Link>
+        </div>
       </div>
     </motion.header>
   );
@@ -155,94 +149,87 @@ function Hero() {
     target: dashboardRef,
     offset: ["start end", "end start"],
   });
-  const scale = useTransform(scrollYProgress, [0, 0.5, 1], [0.92, 1.0, 0.94]);
-  const y = useTransform(scrollYProgress, [0, 1], [40, -80]);
-  const rotateX = useTransform(scrollYProgress, [0, 0.5, 1], [12, 0, -8]);
+  const scale = useTransform(scrollYProgress, [0, 0.5, 1], [0.94, 1.0, 0.96]);
+  const y = useTransform(scrollYProgress, [0, 1], [40, -40]);
   return (
-    <section className="relative pt-32 sm:pt-40 pb-32 px-4 sm:px-6 overflow-hidden">
-      <div className="max-w-6xl mx-auto text-center relative z-10">
-        <motion.div
-          initial={{ opacity: 0, y: 24 }}
+    <section className="relative pt-36 sm:pt-44 pb-16 px-4 sm:px-6 overflow-hidden">
+      {/* Vertical light beam behind dashboard — Agex-style */}
+      <div className="pointer-events-none absolute inset-x-0 top-[28%] flex justify-center -z-0">
+        <div className="w-[1px] h-[600px] bg-gradient-to-b from-blue-300 via-blue-500/30 to-transparent shadow-[0_0_120px_60px_rgba(59,130,246,0.35)]" />
+      </div>
+      <div className="absolute left-1/2 -translate-x-1/2 top-[20%] w-[800px] h-[400px] rounded-full bg-blue-500/15 blur-[120px] -z-0" />
+
+      <div className="max-w-5xl mx-auto text-center relative z-10">
+        {/* Pill badge */}
+        <motion.a
+          href="#features"
+          initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.7, ease: "easeOut" }}
-          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] border border-white/10 backdrop-blur-md text-slate-200 text-xs font-medium mb-6"
+          transition={{ duration: 0.6 }}
+          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.05] border border-white/[0.08] backdrop-blur-md text-slate-300 text-xs font-medium mb-7 hover:bg-white/[0.08] transition-colors"
         >
           <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-          Built for Indian clinics · Now powering 800+ practices
-        </motion.div>
+          Patient mobile app API is now live
+          <ChevronRight className="w-3 h-3 opacity-60" />
+        </motion.a>
 
         <motion.h1
-          initial={{ opacity: 0, y: 32 }}
+          initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.8, ease: "easeOut", delay: 0.1 }}
-          className="text-4xl sm:text-6xl lg:text-7xl font-bold text-white tracking-tight leading-[1.05]"
+          transition={{ duration: 0.7, delay: 0.05 }}
+          className="text-5xl sm:text-7xl lg:text-[88px] font-bold text-white tracking-[-0.02em] leading-[1.02]"
           style={{ fontFamily: "Manrope" }}
         >
           Run your clinic faster<br />
-          <span className="bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-400 bg-clip-text text-transparent">
-            with one simple system.
-          </span>
+          with one simple system.
         </motion.h1>
 
         <motion.p
-          initial={{ opacity: 0, y: 24 }}
+          initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.8, ease: "easeOut", delay: 0.2 }}
-          className="mt-6 text-base sm:text-lg text-slate-300 max-w-2xl mx-auto leading-relaxed"
+          transition={{ duration: 0.7, delay: 0.15 }}
+          className="mt-6 text-base sm:text-lg text-slate-400 max-w-xl mx-auto leading-relaxed"
         >
-          Appointments, patients, billing, prescriptions, reminders, and online booking — all in one calm, professional platform built for Indian doctors and receptionists.
+          Appointments, patients, billing, prescriptions, reminders and online booking — all in one platform built for Indian clinics.
         </motion.p>
 
         <motion.div
-          initial={{ opacity: 0, y: 16 }}
+          initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.7, ease: "easeOut", delay: 0.3 }}
-          className="mt-9 flex flex-col sm:flex-row items-center justify-center gap-3"
+          transition={{ duration: 0.7, delay: 0.25 }}
+          className="mt-8 flex items-center justify-center"
         >
           <Link to="/signup" data-testid="hero-primary-cta">
-            <button className="px-6 h-12 rounded-xl text-base font-semibold text-white bg-gradient-to-b from-blue-500 to-blue-600 shadow-xl shadow-blue-600/40 hover:shadow-blue-600/70 hover:from-blue-400 hover:to-blue-500 transition-all inline-flex items-center gap-2 group">
-              Start free trial
+            <button className="px-6 h-12 rounded-full text-base font-semibold text-white bg-gradient-to-b from-blue-500 to-blue-600 shadow-[0_10px_40px_-5px_rgba(59,130,246,0.6)] hover:shadow-[0_15px_50px_-5px_rgba(59,130,246,0.8)] hover:from-blue-400 hover:to-blue-500 transition-all inline-flex items-center gap-2 group">
+              Get started now
               <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
             </button>
           </Link>
-          <a href="#workflow" data-testid="hero-secondary-cta">
-            <button className="px-6 h-12 rounded-xl text-base font-semibold text-white bg-white/[0.06] border border-white/10 backdrop-blur-md hover:bg-white/[0.10] transition-all inline-flex items-center gap-2">
-              <Play className="w-4 h-4" />
-              Book demo
-            </button>
-          </a>
-        </motion.div>
-
-        {/* Trust badges */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.7, delay: 0.5 }}
-          className="mt-8 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-xs text-slate-400"
-        >
-          <span className="inline-flex items-center gap-1.5"><CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> No credit card</span>
-          <span className="inline-flex items-center gap-1.5"><ShieldCheck className="w-3.5 h-3.5 text-blue-400" /> HIPAA-ready</span>
-          <span className="inline-flex items-center gap-1.5"><Clock className="w-3.5 h-3.5 text-indigo-400" /> Setup in 2 minutes</span>
         </motion.div>
       </div>
 
-      {/* Dashboard showcase */}
-      <div className="mt-16 sm:mt-24 max-w-6xl mx-auto relative" ref={dashboardRef} style={{ perspective: "1500px" }}>
-        <motion.div
-          style={{ scale, y, rotateX }}
-          className="relative"
-        >
-          {/* Glow ring */}
-          <div className="absolute -inset-x-8 -inset-y-12 bg-gradient-to-b from-blue-500/30 to-indigo-500/0 blur-3xl rounded-[3rem] -z-10" />
-          {/* Dashboard mockup */}
+      {/* Dashboard showcase — clean, no floating stat cards */}
+      <div
+        className="mt-16 sm:mt-20 max-w-6xl mx-auto relative z-10"
+        ref={dashboardRef}
+      >
+        <motion.div style={{ scale, y }} className="relative">
           <DashboardMockup />
         </motion.div>
+      </div>
 
-        {/* Floating stat cards */}
-        <FloatingStat top="6%" left="-3%" delay={0.4} label="Patients today" value={47} testid="stat-patients" icon={Users} accent="blue" />
-        <FloatingStat top="22%" right="-4%" delay={0.6} label="Revenue" value={42850} prefix="₹" testid="stat-revenue" icon={Receipt} accent="emerald" />
-        <FloatingStat bottom="20%" left="-5%" delay={0.8} label="Appointments" value={128} testid="stat-appts" icon={Calendar} accent="indigo" />
-        <FloatingStat bottom="2%" right="-3%" delay={1.0} label="Follow-ups" value={18} testid="stat-followups" icon={Clock} accent="sky" />
+      {/* Trust bar — grayscale brand mentions */}
+      <div className="mt-16 sm:mt-20 max-w-5xl mx-auto relative z-10">
+        <p className="text-center text-xs uppercase tracking-[0.2em] text-slate-500 mb-7">
+          Trusted by 800+ clinics across India
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-x-10 gap-y-4 opacity-60">
+          {["Apollo Care", "MediTrust", "Sanjeevan", "NovaHealth", "VitalCare"].map((b) => (
+            <span key={b} className="text-slate-400 text-base font-semibold tracking-tight" style={{ fontFamily: "Manrope" }}>
+              {b}
+            </span>
+          ))}
+        </div>
       </div>
     </section>
   );
