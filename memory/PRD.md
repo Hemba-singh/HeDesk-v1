@@ -28,6 +28,22 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **`core.py.__all__` is now self-maintaining** — uses `globals()` filter to auto-include every helper/model/constant, so future additions don't need manual `__all__` updates.
 - `server_old.py` retained as rollback reference.
 
+### Workflow Optimisation — Quick Actions everywhere (2026-06-14)
+- **Backend**:
+  - New `POST /api/invoices` — standalone invoice creation (no visit_id required). Validates patient ownership; supports optional `payment_method` and `status` so it can also create a paid invoice in one call.
+  - `InvoiceUpdate` model extended with optional `payment_method` enum (`cash` | `upi` | `card` | `bank_transfer`); `PUT /api/invoices/{id}/status` persists it on transition to paid.
+- **Frontend — Patient creation split-save** (`PatientDialog`): 5 actions after filling the form — `Save only` + grid of 4 quick buttons: `Save & Book`, `Save & Queue` (walk-in), `Save & Bill`, `Save & Paid`. The parent `Patients` page chains the secondary action (navigate to /appointments with patient pre-selected, POST walk-in, open `QuickBillDialog`).
+- **Frontend — `QuickBillDialog`** (`/app/frontend/src/components/QuickBillDialog.jsx`): Shared modal used from Patient dialog, Patient profile menu, Dashboard, etc. Two modes: `bill` (just create) and `paid` (create + collect with method picker). Amount prefilled from `clinic.default_consultation_fee`; falls back to ₹500. Method picker exports `MethodPicker` + `PAYMENT_METHODS` constant for reuse.
+- **Frontend — Billing**:
+  - `Mark paid` now opens a `pay-method-dialog` with Cash / UPI / Card / Bank picker. One tap marks paid and persists the method.
+  - Each invoice row shows the payment method tag (CASH / UPI / CARD / BANK) next to the Paid badge.
+  - Added `Printer` button (`print-{id}`) — opens the PDF in a new tab and triggers `window.print()`.
+- **Frontend — Dashboard**: New 6-item quick action bar (`dashboard-quick-actions`) above the stats — New Patient, Walk-in, New Appointment, Generate Bill, Mark Paid, Today's Queue. Each uses router state to auto-open the destination dialog on landing.
+- **Frontend — Patient Profile**: Added a "Quick actions" dropdown (`patient-quick-actions-trigger`) with 7 workflow shortcuts — Book Appointment, Add to Queue, Create Prescription, Generate Bill, Mark Paid, Schedule Follow-up, View History.
+- **Frontend — Follow-up trigger expanded**: Now also fires after `Save & Paid` and `Mark Paid` on patient profile (previously only after prescription save).
+- **Testing**: iter_16 — backend 9/9, frontend 5/5 pass.
+
+
 ### Quick Actions + WhatsApp + Follow-Up Workflow (2026-06-14)
 - **Backend**: New `POST /api/invoices/{invoice_id}/duplicate` endpoint clones an invoice as a fresh draft (unpaid, new share_token, `duplicated_from` audit field). Multi-tenant safe (9/9 pytest in iter_13). Lives in `routes/billing.py`.
 - **WhatsApp helper** `/app/frontend/src/lib/whatsapp.js`: `buildWhatsAppLink(phone, msg)`, `openWhatsApp`, `formatAppointmentDateTime`, and reusable `TEMPLATES` (appointmentReminder / invoiceShare / generalMessage). Normalises Indian phone to +91.
