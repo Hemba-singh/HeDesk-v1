@@ -188,14 +188,21 @@ export default function Billing() {
 
   return (
     <div className="p-6 lg:p-10 max-w-7xl mx-auto fade-in" data-testid="billing-page">
-      <div className="mb-8">
-        <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2">
-          Finance
+      <div className="mb-8 flex items-end justify-between gap-3 flex-wrap">
+        <div>
+          <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2">
+            Finance
+          </div>
+          <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+            Billing
+          </h1>
+          <p className="text-slate-600 mt-1">Track invoices and revenue.</p>
         </div>
-        <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-          Billing
-        </h1>
-        <p className="text-slate-600 mt-1">Track invoices and revenue.</p>
+        <Link to="/billing/new">
+          <Button className="bg-blue-600 hover:bg-blue-700 h-11" data-testid="open-billing-new">
+            <FilePlus className="w-4 h-4 mr-2" /> New bill
+          </Button>
+        </Link>
       </div>
 
       {/* Summary cards */}
@@ -289,6 +296,7 @@ export default function Billing() {
               </Link>
             </div>
           ) : (
+            <div className="overflow-x-auto -mx-4 sm:mx-0">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -414,6 +422,7 @@ export default function Billing() {
                 ))}
               </TableBody>
             </Table>
+            </div>
           )}
         </CardContent>
       </Card>

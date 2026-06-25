@@ -215,6 +215,31 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - Tests: 6/6 pytest in `/app/backend/tests/test_iter18_upi_templates.py` PASS (UPI persist, types list, upload+preview+render+delete, reject non-docx, reject bad zip, tenant isolation).
 - Verified by testing agent (iteration_17.json) — 100% backend, 100% frontend tested flows including the hard-requirement override behavior.
 
+### Billing v2 — Phase 1 (2026-06-25)
+- **New page `/billing/new`** (`/app/frontend/src/pages/BillingNew.jsx`) — 3-column workflow tailored for receptionists handling high patient volumes.
+  - **Col 1 — Patient**: instant typeahead search (name/phone), select → card with recent-bills list; one-click "Duplicate previous" pre-fills items, discount, tax.
+  - **Col 2 — Quick service**: favorites + recents chips, full catalog search, Enter-to-add top result. Custom charge button. Line-item editor with description / qty × unit_price / amount + remove. Discount (₹ or %) + GST(%) inline.
+  - **Col 3 — Live preview + checkout**: real-time invoice preview, 4-method payment buttons + "Split / partial payment" dialog for mixed/UPI/cash/card combinations, "Show UPI QR for ₹X" CTA when UPI tendered. Big "Collect ₹X & generate bill" submit.
+- **Keyboard shortcuts**: `/` focus patient search, `Enter` add top service, `⌘/Ctrl+S` save, `⌘/Ctrl+P` print, `?` show shortcuts dialog, `Esc` close.
+- **Auto-save draft** to `localStorage` (`hedesk:billing-draft:<clinic_id>`); restored on next visit (toast notifies). Cleared after successful bill.
+- **Auto-issued patient token**: `token_number` (sequential per clinic per day) printed prominently in the Success dialog after payment; included in WhatsApp share.
+- **Success modal**: Print / WhatsApp (with token + receipt link) / PDF / "Collect balance via UPI QR" (if balance > 0).
+- **Receptionist access**: `/billing` + `/billing/new` now allowed for receptionist role (sidebar item + RoleGuard).
+- **Backend `clinic_services` collection + `/api/services/*` module** — CRUD, search, per-user favorites (toggled, stored on `users.favorite_service_ids`), recents driven by `usage_count` + `last_used_at` (bumped on each invoice that references the service). Auto-seeds 10 common services on first GET if catalog is empty.
+- **Backend invoice schema (extended, backwards-compatible)**:
+  - `items: [{description, quantity, unit_price, amount, service_id?}]`
+  - `discount: {kind: "amount"|"percent", value, amount}`
+  - `tax_pct`, `tax_amount`, `subtotal`, `total`
+  - `payments: [{method, amount, ref?, paid_at}]` — multi-method
+  - `paid_amount`, `balance_due`
+  - `status: "paid"|"unpaid"|"partial"` (new partial state)
+  - `payment_method`: headline — `"mixed"` when multiple methods
+  - `token_number`, `token_date` — issued on first payment (full or partial), stable across subsequent settlements
+- **New endpoint `POST /api/invoices/{id}/payments`** — record subsequent (partial) payments, recomputes balance + status + headline method; preserves token_number.
+- **Backwards compatibility**: legacy flat-amount `POST /api/invoices` payloads still create valid invoices (synthesized as a single "Consultation" line item).
+- Tests: **7/7 new pytest cases** in `/app/backend/tests/test_iter19_billing_v2.py` PASS (auto-seed, recents/favorites, CRUD, rich invoice with discount+tax+mixed, full payment, partial-then-settle, legacy compat). Combined regression run: **22/22 pytest pass** across iter16+iter18+iter19. Frontend smoke-tested with Playwright — patient search → service add via Enter → UPI tap → submit → token #5 issued in Success dialog.
+
+
 
 ## Backlog (P0/P1/P2)
 

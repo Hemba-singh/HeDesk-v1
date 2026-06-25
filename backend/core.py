@@ -252,14 +252,50 @@ class AppointmentStatusUpdate(BaseModel):
 
 class InvoiceUpdate(BaseModel):
     status: Literal["paid", "unpaid"]
-    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer"]] = None
+    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "mixed"]] = None
+
+class InvoiceLineItem(BaseModel):
+    description: str
+    quantity: Optional[float] = 1
+    unit_price: float
+    amount: Optional[float] = None  # if omitted = quantity * unit_price
+    service_id: Optional[str] = None
+
+class InvoiceDiscount(BaseModel):
+    kind: Literal["amount", "percent"] = "amount"
+    value: float = 0
+
+class InvoicePayment(BaseModel):
+    method: Literal["cash", "upi", "card", "bank_transfer"]
+    amount: float
+    ref: Optional[str] = None  # txn ref/last4
+    paid_at: Optional[str] = None  # ISO; defaults to now
 
 class InvoiceCreate(BaseModel):
     patient_id: str
-    amount: float
-    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer"]] = None
-    status: Optional[Literal["paid", "unpaid"]] = "unpaid"
+    amount: Optional[float] = None  # legacy flat amount; ignored if `items` provided
+    items: Optional[List[InvoiceLineItem]] = None
+    discount: Optional[InvoiceDiscount] = None
+    tax_pct: Optional[float] = 0
+    payments: Optional[List[InvoicePayment]] = None
+    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "mixed"]] = None
+    status: Optional[Literal["paid", "unpaid", "partial"]] = "unpaid"
     notes: Optional[str] = None
+
+class ServiceCreate(BaseModel):
+    name: str
+    default_price: float
+    category: Optional[str] = None
+    tax_pct: Optional[float] = 0
+    code: Optional[str] = None
+
+class ServiceUpdate(BaseModel):
+    name: Optional[str] = None
+    default_price: Optional[float] = None
+    category: Optional[str] = None
+    tax_pct: Optional[float] = None
+    code: Optional[str] = None
+    is_active: Optional[bool] = None
 
 class SMSReminderRequest(BaseModel):
     appointment_id: str

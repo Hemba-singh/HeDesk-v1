@@ -34,6 +34,7 @@ from routes import (
     seed,           # /seed/demo, /upload, /public/files/*
     public_api,     # /public/clinics, /public/doctors, /public/slots, /public/book-appointment, /public/auth/*
     templates,      # /templates/* — clinic-uploaded DOCX templates + render/preview
+    services,       # /services/* — clinic services catalog + favorites/recents
 )
 
 # Health check

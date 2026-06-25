@@ -59,52 +59,238 @@ async def update_invoice_status(
     payload: InvoiceUpdate,
     user: dict = Depends(require_admin_or_doctor),
 ):
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+
     update_doc = {"status": payload.status}
     if payload.status == "paid":
-        update_doc["paid_at"] = datetime.now(timezone.utc).isoformat()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        update_doc["paid_at"] = now_iso
         if payload.payment_method:
             update_doc["payment_method"] = payload.payment_method
-    res = await db.invoices.update_one(
+        # Settle balance with a single payment entry covering the remaining balance.
+        balance = float(inv.get("balance_due", inv.get("amount", 0)))
+        if balance > 0:
+            method = payload.payment_method or "cash"
+            update_doc["payments"] = list(inv.get("payments") or []) + [{
+                "method": method,
+                "amount": balance,
+                "paid_at": now_iso,
+            }]
+            update_doc["paid_amount"] = round(float(inv.get("paid_amount") or 0) + balance, 2)
+            update_doc["balance_due"] = 0
+        if not inv.get("token_number"):
+            update_doc["token_number"] = await _next_token_number(user["clinic_id"])
+            update_doc["token_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    elif payload.status == "unpaid":
+        # Clearing paid state — drop payments + token (rarely used; mostly for corrections)
+        update_doc["payments"] = []
+        update_doc["paid_amount"] = 0
+        update_doc["balance_due"] = float(inv.get("total", inv.get("amount", 0)))
+        update_doc["paid_at"] = None
+    await db.invoices.update_one(
         {"invoice_id": invoice_id, "clinic_id": user["clinic_id"]},
         {"$set": update_doc},
     )
-    if res.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Invoice not found")
     inv = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
     return inv
 
+
+class InvoicePaymentRecord(BaseModel):
+    method: Literal["cash", "upi", "card", "bank_transfer"]
+    amount: float
+    ref: Optional[str] = None
+
+
+@api_router.post("/invoices/{invoice_id}/payments")
+async def record_payment(invoice_id: str, payload: InvoicePaymentRecord, user: dict = Depends(require_admin_or_doctor)):
+    """Record a (partial) payment. Updates balance_due, payments[], paid_amount, status."""
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if payload.amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be > 0")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    total = float(inv.get("total", inv.get("amount", 0)))
+    paid = float(inv.get("paid_amount", 0))
+    new_paid = round(paid + payload.amount, 2)
+    new_balance = round(max(total - new_paid, 0), 2)
+    new_payments = list(inv.get("payments") or []) + [{
+        "method": payload.method,
+        "amount": float(payload.amount),
+        "ref": payload.ref,
+        "paid_at": now_iso,
+    }]
+    methods = list({p["method"] for p in new_payments})
+    headline_method = "mixed" if len(methods) > 1 else methods[0]
+    status = "paid" if new_paid + 0.01 >= total else "partial"
+    update_doc = {
+        "payments": new_payments,
+        "paid_amount": new_paid,
+        "balance_due": new_balance,
+        "payment_method": headline_method,
+        "status": status,
+        "paid_at": now_iso if status in ("paid", "partial") else inv.get("paid_at"),
+    }
+    if not inv.get("token_number") and status in ("paid", "partial"):
+        update_doc["token_number"] = await _next_token_number(user["clinic_id"])
+        update_doc["token_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    await db.invoices.update_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"$set": update_doc})
+    fresh = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
+    return fresh
+
+def _compute_invoice_totals(items, discount, tax_pct):
+    """Compute subtotal → discount → tax → total. Returns (subtotal, discount_amount, tax_amount, total, normalized_items)."""
+    normalized = []
+    subtotal = 0.0
+    for it in items or []:
+        qty = float(it.get("quantity") or 1)
+        unit = float(it.get("unit_price") or 0)
+        amt = it.get("amount")
+        amt = float(amt) if amt is not None else round(qty * unit, 2)
+        subtotal += amt
+        normalized.append({
+            "description": (it.get("description") or "").strip()[:120] or "Service",
+            "quantity": qty,
+            "unit_price": unit,
+            "amount": amt,
+            "service_id": it.get("service_id"),
+        })
+    subtotal = round(subtotal, 2)
+    disc_amount = 0.0
+    if discount:
+        kind = discount.get("kind", "amount")
+        val = float(discount.get("value") or 0)
+        if val > 0:
+            if kind == "percent":
+                disc_amount = round(subtotal * (val / 100.0), 2)
+            else:
+                disc_amount = round(min(val, subtotal), 2)
+    taxable = max(subtotal - disc_amount, 0)
+    tax_amount = round(taxable * (float(tax_pct or 0) / 100.0), 2) if tax_pct else 0.0
+    total = round(taxable + tax_amount, 2)
+    return subtotal, disc_amount, tax_amount, total, normalized
+
+
+async def _next_token_number(clinic_id: str) -> int:
+    """Sequential payment token per clinic per day. Used as 'token' shown to patient after payment."""
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    res = await db.token_counters.find_one_and_update(
+        {"clinic_id": clinic_id, "date": today},
+        {"$inc": {"counter": 1}},
+        upsert=True,
+        return_document=True,
+    )
+    # motor returns the updated doc when return_document=True (ReturnDocument.AFTER not imported, but upsert path
+    # still yields a dict in v3+). Fallback for older drivers:
+    if not res or "counter" not in res:
+        res = await db.token_counters.find_one({"clinic_id": clinic_id, "date": today})
+    return int(res.get("counter") or 1)
+
+
 @api_router.post("/invoices")
 async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_admin_or_doctor)):
-    """Create a standalone invoice (not tied to a visit). Used by Quick Actions
-    'Save & Bill', 'Save & Mark Paid', 'Generate Bill' across the app."""
+    """Create a standalone invoice. Supports both legacy flat-amount payloads and the
+    new rich shape (items + discount + tax + payments) used by the Billing v2 UI.
+    Auto-generates a `token_number` on full or partial payment."""
     patient = await db.patients.find_one(
         {"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]},
         {"_id": 0},
     )
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
-    if payload.amount is None or payload.amount < 0:
-        raise HTTPException(status_code=400, detail="Amount must be >= 0")
-    invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
+
+    # Build items (rich) or synthesize from legacy `amount`.
+    items_raw = [it.model_dump() for it in (payload.items or [])]
+    if not items_raw:
+        if payload.amount is None or payload.amount < 0:
+            raise HTTPException(status_code=400, detail="Provide either `items` or a non-negative `amount`")
+        items_raw = [{
+            "description": "Consultation",
+            "quantity": 1,
+            "unit_price": float(payload.amount),
+            "amount": float(payload.amount),
+        }]
+
+    discount = payload.discount.model_dump() if payload.discount else None
+    tax_pct = float(payload.tax_pct or 0)
+    subtotal, disc_amount, tax_amount, total, normalized_items = _compute_invoice_totals(items_raw, discount, tax_pct)
+
+    # Payments
+    payments = []
+    if payload.payments:
+        for p in payload.payments:
+            p_dict = p.model_dump()
+            p_dict["amount"] = float(p_dict["amount"])
+            if not p_dict.get("paid_at"):
+                p_dict["paid_at"] = datetime.now(timezone.utc).isoformat()
+            payments.append(p_dict)
+    paid_sum = round(sum(p["amount"] for p in payments), 2)
+
+    # Determine status + headline payment_method
+    if payments:
+        if paid_sum + 0.01 >= total:
+            status = "paid"
+        else:
+            status = "partial"
+        methods = list({p["method"] for p in payments})
+        headline_method = "mixed" if len(methods) > 1 else methods[0]
+    else:
+        status = payload.status or "unpaid"
+        headline_method = payload.payment_method
+        if status == "paid" and headline_method and total > 0:
+            # Legacy compat: single-method, full-paid via payment_method
+            payments.append({
+                "method": headline_method if headline_method != "mixed" else "cash",
+                "amount": total,
+                "paid_at": datetime.now(timezone.utc).isoformat(),
+            })
+            paid_sum = total
+
     now_iso = datetime.now(timezone.utc).isoformat()
+    invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
     doc = {
         "invoice_id": invoice_id,
         "visit_id": None,
         "patient_id": payload.patient_id,
         "patient_name": patient["name"],
         "clinic_id": user["clinic_id"],
-        "amount": float(payload.amount),
-        "status": payload.status or "unpaid",
+        "items": normalized_items,
+        "subtotal": subtotal,
+        "discount": {"kind": (discount or {}).get("kind", "amount"), "value": (discount or {}).get("value", 0), "amount": disc_amount} if disc_amount > 0 else None,
+        "tax_pct": tax_pct if tax_pct else 0,
+        "tax_amount": tax_amount,
+        "amount": total,  # keep legacy `amount` = grand total
+        "total": total,
+        "balance_due": round(max(total - paid_sum, 0), 2),
+        "paid_amount": paid_sum,
+        "payments": payments,
+        "status": status,
         "share_token": secrets.token_urlsafe(16),
         "created_at": now_iso,
+        "created_by": user.get("user_id"),
     }
-    if payload.payment_method:
-        doc["payment_method"] = payload.payment_method
-    if payload.status == "paid":
+    if headline_method:
+        doc["payment_method"] = headline_method
+    if status in ("paid", "partial"):
         doc["paid_at"] = now_iso
+        # Token issued whenever money was received (full or partial).
+        doc["token_number"] = await _next_token_number(user["clinic_id"])
+        doc["token_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     if payload.notes:
         doc["notes"] = payload.notes
+
     await db.invoices.insert_one(doc)
+
+    # Bump service usage counters for "Recent" list
+    try:
+        from routes.services import bump_service_usage
+        await bump_service_usage(user["clinic_id"], [i["service_id"] for i in normalized_items if i.get("service_id")])
+    except Exception:
+        pass
+
     doc.pop("_id", None)
     return doc
 

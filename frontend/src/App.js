@@ -20,6 +20,7 @@ import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 import Settings from "./pages/Settings";
 import DocumentTemplates from "./pages/DocumentTemplates";
+import BillingNew from "./pages/BillingNew";
 import Team from "./pages/Team";
 import Schedules from "./pages/Schedules";
 import Reports from "./pages/Reports";
@@ -176,8 +177,18 @@ function AppRouter() {
         path="/billing"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor"]}>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
               <AppLayout><Billing /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/billing/new"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+              <AppLayout><BillingNew /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
         }
