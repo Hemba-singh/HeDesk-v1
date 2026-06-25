@@ -191,6 +191,31 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **Subscription page** with Razorpay (UPI/Card) primary + Stripe (international) secondary
 - SMS button shows toast with 'Upgrade' action when Pro-gated
 
+### UPI QR Payments (in-clinic, manual) — 2026-06-25
+- **Settings**: new "UPI payments" card (`upi_vpa`, `upi_payee_name`) — clinic-level, persisted.
+- **Component**: `/app/frontend/src/components/UpiQrDialog.jsx` — generates standard `upi://pay?pa=...` deep link, renders QR via `qrcode.react`, shows payee + masked VPA + amount, has "Copy" + "Open in UPI app" (mobile) + "I've received payment" CTA. Empty state when VPA not configured links to Settings.
+- **Touchpoints**: violet QR icon button on every unpaid invoice row in Billing list; secondary "Show UPI QR" button inside QuickBillDialog (bill mode) that creates an unpaid invoice and immediately swaps to QR view.
+- **Mark paid**: in-modal CTA flips invoice to `status=paid, payment_method=upi`; toast confirms.
+- **Zero fees** — direct bank-to-bank UPI; receptionist confirms receipt manually.
+- Backend: `upi_vpa` + `upi_payee_name` added to `ClinicSettingsUpdate` (core.py).
+
+### Document Templates — clinic-uploaded DOCX (2026-06-25)
+- **New module**: `/app/backend/routes/templates.py` (~630 lines) — full CRUD + render/preview/download.
+- **API**: `POST /api/templates` (multipart, doc_type + .docx + set_default), `GET /api/templates`, `GET /api/templates/{id}`, `GET /api/templates/{id}/preview?format=docx|pdf`, `POST /api/templates/{id}/render` (prescription_id/invoice_id), `GET /api/templates/{id}/download`, `PUT /api/templates/{id}` (rename + set_default), `DELETE /api/templates/{id}` (soft).
+- **Doc types**: Prescription, Invoice, Receipt, Certificate, Referral, Other + free-form custom slugs (`/api/templates/types` exposes known + used).
+- **Engine**: `docxtpl` with Jinja support inside the .docx (variables + loops + conditions). Sandboxed Jinja env (`SandboxedEnvironment`) hardens against template injection.
+- **Placeholder detection**: zip-parse `word/document.xml` + headers/footers, scan `<w:t>` runs joined per-paragraph for `{{ ... }}` and `{% ... %}` tokens; surfaced in UI as "X placeholders detected".
+- **PDF export**: Headless LibreOffice (`soffice --headless --convert-to pdf -env:UserInstallation=...`) on each request; isolated profile per call to avoid LO collisions.
+- **Storage**: original DOCX stored in object storage at `{APP_NAME}/templates/{clinic_id}/{file_id}.docx`; metadata in MongoDB `document_templates` collection.
+- **Override**: built-in `/api/prescriptions/{id}/pdf` and `/api/invoices/{id}/pdf` now route through custom template + LibreOffice when a default exists; fall back to built-in ReportLab when none. Verified via pdfminer text extraction (unique marker test).
+- **Context builders**: `build_prescription_context()` and `build_invoice_context()` expose clinic/patient/doctor/appointment/medicines as nested dicts — same shape as the sample preview data.
+- **Frontend**: new page `/settings/templates` (DocumentTemplates.jsx) — list grouped by doc type with "Auto-used on Print/Share PDF" badge for overridable types, Upload dialog with doc-type selector (incl. + Custom), Placeholder Guide dialog (click-to-copy cheatsheet), Preview (PDF) / Download / Set Default / Delete row actions.
+- **Frontend shortcut**: Settings page now has a "Document templates" card linking to the new page.
+- **System dep**: `libreoffice-core` + `libreoffice-writer` apt-installed in pod. `docxtpl==0.20.2` added to requirements.txt.
+- Tests: 6/6 pytest in `/app/backend/tests/test_iter18_upi_templates.py` PASS (UPI persist, types list, upload+preview+render+delete, reject non-docx, reject bad zip, tenant isolation).
+- Verified by testing agent (iteration_17.json) — 100% backend, 100% frontend tested flows including the hard-requirement override behavior.
+
+
 ## Backlog (P0/P1/P2)
 
 ### P1 — Next phase
