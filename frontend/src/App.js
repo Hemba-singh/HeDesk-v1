@@ -19,6 +19,7 @@ import AdminDashboard from "./pages/AdminDashboard";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 import Settings from "./pages/Settings";
+import DocumentTemplates from "./pages/DocumentTemplates";
 import Team from "./pages/Team";
 import Schedules from "./pages/Schedules";
 import Reports from "./pages/Reports";
@@ -237,6 +238,16 @@ function AppRouter() {
           <ProtectedRoute>
             <RoleGuard allow={["admin", "doctor"]}>
               <AppLayout><Settings /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/settings/templates"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor"]}>
+              <AppLayout><DocumentTemplates /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
         }

@@ -78,6 +78,8 @@ export default function PatientDetail() {
   const [followUpFor, setFollowUpFor] = useState(null); // patient passed when prompt opens
   const [clinicName, setClinicName] = useState("our clinic");
   const [defaultFee, setDefaultFee] = useState(500);
+  const [upiVpa, setUpiVpa] = useState("");
+  const [upiPayeeName, setUpiPayeeName] = useState("");
   const [billFor, setBillFor] = useState(null); // {mode}
 
   // Fetch clinic name + default fee
@@ -86,6 +88,8 @@ export default function PatientDetail() {
       .then(({ data }) => {
         setClinicName(data?.name || "our clinic");
         if (data?.default_consultation_fee != null) setDefaultFee(data.default_consultation_fee);
+        setUpiVpa(data?.upi_vpa || "");
+        setUpiPayeeName(data?.upi_payee_name || data?.name || "");
       })
       .catch(() => {});
   }, []);
@@ -445,9 +449,11 @@ export default function PatientDetail() {
         patient={data?.patient}
         mode={billFor?.mode || "bill"}
         defaultAmount={defaultFee}
-        onCompleted={() => {
-          if (billFor?.mode === "paid") setFollowUpFor(data?.patient);
-          setBillFor(null);
+        upiVpa={upiVpa}
+        upiPayeeName={upiPayeeName}
+        onCompleted={(_inv, opts) => {
+          if ((billFor?.mode === "paid" || opts?.paid)) setFollowUpFor(data?.patient);
+          if (!opts?.keepOpen) setBillFor(null);
         }}
       />
       <PrescriptionView

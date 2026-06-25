@@ -43,6 +43,8 @@ export default function Patients() {
   const [importOpen, setImportOpen] = useState(false);
   const [clinicName, setClinicName] = useState("our clinic");
   const [defaultFee, setDefaultFee] = useState(500);
+  const [upiVpa, setUpiVpa] = useState("");
+  const [upiPayeeName, setUpiPayeeName] = useState("");
   const [billFor, setBillFor] = useState(null); // {patient, mode}
   const [followUpFor, setFollowUpFor] = useState(null);
   const navigate = useNavigate();
@@ -52,6 +54,8 @@ export default function Patients() {
     api.get("/clinic/settings").then(({ data }) => {
       setClinicName(data?.name || "our clinic");
       if (data?.default_consultation_fee != null) setDefaultFee(data.default_consultation_fee);
+      setUpiVpa(data?.upi_vpa || "");
+      setUpiPayeeName(data?.upi_payee_name || data?.name || "");
     }).catch(() => {});
   }, []);
 
@@ -273,12 +277,14 @@ export default function Patients() {
         patient={billFor?.patient}
         mode={billFor?.mode || "bill"}
         defaultAmount={defaultFee}
-        onCompleted={(inv) => {
+        upiVpa={upiVpa}
+        upiPayeeName={upiPayeeName}
+        onCompleted={(inv, opts) => {
           // After paid → prompt follow-up
-          if (billFor?.mode === "paid" && billFor?.patient) {
+          if ((billFor?.mode === "paid" || opts?.paid) && billFor?.patient) {
             setFollowUpFor(billFor.patient);
           }
-          setBillFor(null);
+          if (!opts?.keepOpen) setBillFor(null);
         }}
       />
       <FollowUpDialog

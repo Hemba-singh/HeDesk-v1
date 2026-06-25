@@ -587,6 +587,26 @@ async def download_prescription_pdf(prescription_id: str, user: dict = Depends(g
     presc = await db.prescriptions.find_one({"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not presc:
         raise HTTPException(status_code=404, detail="Prescription not found")
+
+    # If clinic has uploaded a custom default prescription template, use it.
+    try:
+        from routes.templates import get_default_template_for, _load_template_bytes, build_prescription_context, _render_docx_bytes, _convert_docx_to_pdf
+        custom = await get_default_template_for(user["clinic_id"], "prescription")
+        if custom:
+            tpl_bytes = await _load_template_bytes(custom)
+            ctx = await build_prescription_context(prescription_id, user["clinic_id"])
+            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
+            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
+            )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
+
     patient = await db.patients.find_one({"patient_id": presc.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
     clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
     doctor = None
@@ -604,6 +624,26 @@ async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_adm
     inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
+
+    # If clinic has uploaded a custom default invoice template, use it.
+    try:
+        from routes.templates import get_default_template_for, _load_template_bytes, build_invoice_context, _render_docx_bytes, _convert_docx_to_pdf
+        custom = await get_default_template_for(user["clinic_id"], "invoice") or await get_default_template_for(user["clinic_id"], "receipt")
+        if custom:
+            tpl_bytes = await _load_template_bytes(custom)
+            ctx = await build_invoice_context(invoice_id, user["clinic_id"])
+            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
+            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            return StreamingResponse(
+                io.BytesIO(pdf_bytes),
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename=invoice-{invoice_id[-8:]}.pdf'},
+            )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"Custom invoice template render failed, falling back to built-in: {e}")
+
     clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
     visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None

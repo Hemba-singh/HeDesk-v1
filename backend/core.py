@@ -293,6 +293,8 @@ class ClinicSettingsUpdate(BaseModel):
     primary_color: Optional[str] = None  # hex string like "#2563EB"
     tagline: Optional[str] = None
     pdf_theme: Optional[Literal["classic", "modern", "bold"]] = None
+    upi_vpa: Optional[str] = None  # e.g. "clinic@upi"
+    upi_payee_name: Optional[str] = None  # human-friendly payee name shown in UPI apps
 
 class ClinicStatusUpdate(BaseModel):
     status: Literal["open", "closed", "holiday", "emergency"]

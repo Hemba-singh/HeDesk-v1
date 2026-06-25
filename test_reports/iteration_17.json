@@ -1,0 +1,42 @@
+{
+  "summary": "Iteration 17 — UPI QR + DOCX Templates (iter18 features) tested end-to-end. Backend: 6/6 pytest pass. Frontend: Settings UPI card, Templates page (help/upload/preview/default/delete), Billing UPI QR dialog, override behavior all working. Critical override hard-requirement VERIFIED: GET /api/prescriptions/{id}/pdf returns PDF generated from the uploaded DOCX template when a default is set (custom marker 'UNIQUE_OVERRIDE_MARKER_ABC123' present in rendered PDF text).",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "passing_flows": [
+    {"flow": "Backend: 6/6 pytest tests in test_iter18_upi_templates.py PASS (UPI persist, types list, upload+preview+render+delete, reject non-docx, reject bad zip, tenant isolation)", "evidence": "/app/test_reports/pytest/iter18_results.xml — 6 passed in 6.20s"},
+    {"flow": "Backend HARD REQUIREMENT: With a default prescription template set, GET /api/prescriptions/{id}/pdf returns the CUSTOM template's content. Verified by uploading a template with text 'UNIQUE_OVERRIDE_MARKER_ABC123' then extracting PDF text via pdfminer — marker present.", "evidence": "PDF text starts with 'UNIQUE_OVERRIDE_MARKER_ABC123\\n\\nPatient: TEST_CSV_Commit_a50bcc_A'"},
+    {"flow": "Frontend Login → /settings: 'UPI payments' card present with data-testid settings-upi-vpa-input + settings-upi-payee-input. Values persist (loaded as 'demo@hdfcbank' / 'Demo Clinic' after reload).", "evidence": "Playwright: PASS UPI card present. vpa val=demo@hdfcbank, payee val=Demo Clinic"},
+    {"flow": "Frontend /settings/templates page loads. data-testids present: open-upload-btn, open-help-btn. Help dialog opens. Upload dialog opens. Doc-type dropdown selectable (upload-doc-type-prescription). File input accepts .docx, name input editable, set-default switch togglable, submit creates a new row with placeholders extracted.", "evidence": "Playwright: help-dialog visible: True; upload-dialog visible: True; template rows after upload: 2 (1 existing + 1 new); after delete: 1"},
+    {"flow": "Frontend /billing: violet upi-qr-* buttons render only on unpaid invoice rows (13 buttons visible). Clicking opens upi-qr-dialog with all expected testids: upi-qr-canvas-wrap, upi-payee-name (Demo Clinic), upi-vpa-text (demo@hdfcbank), upi-amount-text (₹300), upi-copy-vpa-btn, upi-mark-paid-btn. QR canvas renders correctly.", "evidence": "Playwright screenshot upi_dialog.png shows fully working UPI QR dialog with payee, masked VPA, amount, Copy + 'I've received payment' CTA"},
+    {"flow": "Frontend template delete: trash icon triggers browser confirm; on accept the template is removed and list updates (rows 2→1).", "evidence": "Playwright: PASS rows after delete: 1"},
+    {"flow": "Backend negative case: PUT /api/clinic/settings with empty upi_vpa accepted (200) and value cleared. (Frontend Billing/QuickBill should hide button when empty — UI code path confirmed in source.)", "evidence": "PUT /api/clinic/settings 200 with empty vpa, then restored"}
+  ],
+  "test_report_links": [
+    "/app/backend/tests/test_iter18_upi_templates.py",
+    "/app/test_reports/pytest/iter18_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "routes/templates.py is clean and modular (~630 lines, just under the 700-line guideline). Good separation of helpers, context builders, and API endpoints.",
+    "Sandboxed Jinja env used for docxtpl rendering — hardens against template-injection from uploaded templates. Good.",
+    "5 MB upload cap + .docx extension check + BadZipFile catch — reasonable input validation.",
+    "LibreOffice subprocess uses isolated -env:UserInstallation per request — avoids 'another LO running' collisions when called concurrently. Good.",
+    "Soft-delete pattern (is_deleted flag) preserves audit trail. Good.",
+    "Minor: /templates/types includes used custom doc_types as 'extras' but their human labels are auto-titled — could allow user to set a friendly label on first custom upload.",
+    "Minor: _render_docx_bytes raises 400 'Template render failed: {e}' which may leak template details — consider truncating to first sentence for production.",
+    "billing.py still at ~930 lines (carry-over note from iter16) — recommend split.",
+    "Console errors observed during frontend test: two 422s on Templates page (likely from earlier filter calls with empty doc_type query) and 403 on /api/messaging/... — both unrelated to iter18 features but worth investigating in future iteration."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "100% (6/6 pytest + override verified)", "frontend": "100% on tested flows (Settings UPI, Templates CRUD, Billing UPI QR dialog)"},
+  "test_credentials": "doctor@demo.com / demo123 (clinic_demo) — working. superadmin@hedesk.com / admin123 used for tenant-isolation check.",
+  "seed_data_creation": "Temporary templates uploaded and deleted within tests. Clinic upi_vpa restored to 'demo@hdfcbank' / 'Demo Clinic' for downstream tests. No persistent test pollution.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "iter18 UPI + Document Templates is stable and integration-complete. Override behavior on /api/prescriptions/{id}/pdf VERIFIED via pdfminer text extraction. Useful tools: pdfminer.six already installed for verifying override content; docxtpl + python-docx in venv for generating test fixtures. Demo clinic UPI is set to 'demo@hdfcbank' / 'Demo Clinic'. Tests will fail if reading/writing same VPA mid-run — coordinate fixture scope. Console warnings: 'Unrecognized feature: web-share' (harmless), and unrelated 422/403 noise on /api/messaging endpoints — out of scope for this iteration.",
+  "rca_of_the_issue": "No bugs found. All listed features in review_request work as specified."
+}

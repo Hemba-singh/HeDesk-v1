@@ -12,11 +12,12 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt, MessageCircle, FilePlus, Printer } from "lucide-react";
+import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt, MessageCircle, FilePlus, Printer, ScanLine } from "lucide-react";
 import { toast } from "sonner";
 import { buildWhatsAppLink, TEMPLATES } from "../lib/whatsapp";
 import { MethodPicker, PAYMENT_METHODS } from "../components/QuickBillDialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "../components/ui/dialog";
+import UpiQrDialog from "../components/UpiQrDialog";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
@@ -26,8 +27,11 @@ export default function Billing() {
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState(null);
   const [clinicName, setClinicName] = useState("our clinic");
+  const [upiVpa, setUpiVpa] = useState("");
+  const [upiPayeeName, setUpiPayeeName] = useState("");
   const [patientPhones, setPatientPhones] = useState({});
   const [payMethodFor, setPayMethodFor] = useState(null);
+  const [qrInvoice, setQrInvoice] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -49,7 +53,11 @@ export default function Billing() {
 
   // Fetch clinic name + patient phones once
   useEffect(() => {
-    api.get("/clinic/settings").then(({ data }) => setClinicName(data?.name || "our clinic")).catch(() => {});
+    api.get("/clinic/settings").then(({ data }) => {
+      setClinicName(data?.name || "our clinic");
+      setUpiVpa(data?.upi_vpa || "");
+      setUpiPayeeName(data?.upi_payee_name || data?.name || "");
+    }).catch(() => {});
     api.get("/patients", { params: { limit: 500 } }).then(({ data }) => {
       const list = data.items || data;
       const map = {};
@@ -319,6 +327,18 @@ export default function Billing() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
+                        {inv.status !== "paid" && upiVpa && upiVpa.includes("@") && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setQrInvoice(inv)}
+                            title="Show UPI QR"
+                            data-testid={`upi-qr-${inv.invoice_id}`}
+                            className="h-8 w-8 p-0 text-violet-600 hover:bg-violet-50 hover:text-violet-700"
+                          >
+                            <ScanLine className="w-4 h-4" />
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="ghost"
@@ -419,6 +439,16 @@ export default function Billing() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* UPI QR dialog for unpaid invoices */}
+      <UpiQrDialog
+        open={!!qrInvoice}
+        onOpenChange={(o) => { if (!o) setQrInvoice(null); }}
+        invoice={qrInvoice}
+        upiVpa={upiVpa}
+        upiPayeeName={upiPayeeName}
+        onPaid={() => { setQrInvoice(null); load(); }}
+      />
     </div>
   );
 }

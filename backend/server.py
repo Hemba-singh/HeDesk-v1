@@ -30,6 +30,7 @@ from routes import (
     admin,          # /super-admin/*, /dashboard/*
     seed,           # /seed/demo, /upload, /public/files/*
     public_api,     # /public/clinics, /public/doctors, /public/slots, /public/book-appointment, /public/auth/*
+    templates,      # /templates/* — clinic-uploaded DOCX templates + render/preview
 )
 
 # Health check

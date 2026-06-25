@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
-import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink } from "lucide-react";
+import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink, Smartphone, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -40,6 +40,8 @@ export default function Settings() {
     primary_color: "#2563EB",
     tagline: "",
     pdf_theme: "classic",
+    upi_vpa: "",
+    upi_payee_name: "",
   });
   const [logoFileId, setLogoFileId] = useState(null);
   const [bannerFileId, setBannerFileId] = useState(null);
@@ -75,6 +77,8 @@ export default function Settings() {
         primary_color: data.primary_color || "#2563EB",
         tagline: data.tagline || "",
         pdf_theme: data.pdf_theme || "classic",
+        upi_vpa: data.upi_vpa || "",
+        upi_payee_name: data.upi_payee_name || "",
       });
       setLogoFileId(data.logo_file_id || null);
       setBannerFileId(data.banner_file_id || null);
@@ -243,6 +247,24 @@ export default function Settings() {
             <Button variant="outline" size="sm" data-testid="settings-manage-plan-btn">Manage subscription</Button>
           </Link>
         </CardContent>
+      </Card>
+
+      {/* Document Templates shortcut */}
+      <Card className="border-slate-200 mb-6" data-testid="templates-shortcut-card">
+        <Link to="/settings/templates" className="block group">
+          <CardContent className="p-5 flex items-center gap-4 hover:bg-slate-50/60 transition-colors">
+            <div className="w-10 h-10 rounded-lg bg-violet-50 flex items-center justify-center">
+              <FileText className="w-5 h-5 text-violet-600" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-medium text-slate-900">Document templates</div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                Upload your own .docx prescriptions, invoices and certificates. We merge in real data when you print.
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition-colors" />
+          </CardContent>
+        </Link>
       </Card>
 
       {/* Public Microsite URL card */}
@@ -427,6 +449,56 @@ export default function Settings() {
                 <Input type="number" min="0" step="50" value={form.default_consultation_fee} onChange={(e) => setForm({ ...form, default_consultation_fee: e.target.value })} placeholder="500" data-testid="settings-fee-input" className="mt-1.5 h-11" />
               </div>
             </div>
+          </CardContent>
+        </Card>
+
+        {/* UPI payments card */}
+        <Card className="border-slate-200 mb-6" data-testid="upi-card">
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
+              <Smartphone className="w-5 h-5 text-violet-500" /> UPI payments
+            </CardTitle>
+            <p className="text-xs text-slate-500 mt-1">
+              Add your clinic&apos;s UPI ID to show a scannable QR at the billing desk. Patients pay directly from any UPI app (GPay/PhonePe/Paytm) into your bank — no platform fees.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <Label>UPI ID (VPA)</Label>
+                <Input
+                  value={form.upi_vpa}
+                  onChange={(e) => setForm({ ...form, upi_vpa: e.target.value.trim().toLowerCase() })}
+                  placeholder="clinic@upi"
+                  data-testid="settings-upi-vpa-input"
+                  className="mt-1.5 h-11 font-mono"
+                  maxLength={64}
+                />
+                <p className="text-xs text-slate-400 mt-1.5">Format: <span className="font-mono">name@bank</span> · e.g. <span className="font-mono">drsharma@hdfcbank</span></p>
+              </div>
+              <div>
+                <Label>Payee name (shown in UPI app)</Label>
+                <Input
+                  value={form.upi_payee_name}
+                  onChange={(e) => setForm({ ...form, upi_payee_name: e.target.value })}
+                  placeholder={form.name || "Clinic name"}
+                  data-testid="settings-upi-payee-input"
+                  className="mt-1.5 h-11"
+                  maxLength={50}
+                />
+                <p className="text-xs text-slate-400 mt-1.5">Leave blank to use your clinic name.</p>
+              </div>
+            </div>
+            {form.upi_vpa && form.upi_vpa.includes("@") && (
+              <div className="mt-4 p-3 rounded-lg bg-violet-50/50 border border-violet-100 text-xs text-violet-800">
+                <strong className="font-semibold">Ready:</strong> A "Show UPI QR" button will appear on the Quick Bill dialog and unpaid invoices in Billing.
+              </div>
+            )}
+            {form.upi_vpa && !form.upi_vpa.includes("@") && (
+              <div className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                UPI ID must contain <span className="font-mono">@</span> — e.g. <span className="font-mono">drsharma@hdfcbank</span>
+              </div>
+            )}
           </CardContent>
         </Card>
 
