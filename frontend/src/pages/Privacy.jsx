@@ -29,10 +29,10 @@ export default function Privacy() {
 
         <H2>1. Who we are</H2>
         <P>
-          HeDesk is operated by <strong>[TO FILL — Legal entity name, e.g. &ldquo;HeDesk Technologies Pvt. Ltd.&rdquo;]</strong>,
-          with its registered office at <strong>[TO FILL — full address]</strong>.
+          HeDesk is operated by <strong> hemba.</strong>,
+          with its registered office at <strong> sabantongba awang leikai,thoubal Manipur -795138</strong>.
           For any privacy-related question or request, write to{" "}
-          <a href="mailto:privacy@hedesk.help" className="text-blue-400">privacy@hedesk.help</a>.
+          <a href="mailto:hedesk.app@gmail.com" className="text-blue-400">privacy@hedesk.help</a>.
         </P>
 
         <H2>2. What we collect</H2>
@@ -91,7 +91,7 @@ export default function Privacy() {
         </Ul>
         <P>
           To exercise any right, email{" "}
-          <a href="mailto:privacy@hedesk.help" className="text-blue-400">privacy@hedesk.help</a>
+          <a href="mailto:hedesk.app@gmail.com" className="text-blue-400">privacy@hedesk.help</a>
           {" "}from the email address on your account.
         </P>
 

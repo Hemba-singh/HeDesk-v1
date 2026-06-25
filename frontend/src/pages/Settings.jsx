@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
-import { Loader2, Upload, Save, Building2, Crown, MessageSquare, AlertTriangle, CheckCircle2, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink } from "lucide-react";
+import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -55,7 +55,6 @@ export default function Settings() {
   const [savingStatus, setSavingStatus] = useState(false);
   const [plan, setPlan] = useState(null);
   const [planExpiresAt, setPlanExpiresAt] = useState(null);
-  const [integrations, setIntegrations] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -65,11 +64,7 @@ export default function Settings() {
   const load = async () => {
     setLoading(true);
     try {
-      const [settingsRes, intRes] = await Promise.all([
-        api.get("/clinic/settings"),
-        api.get("/system/integrations").catch(() => ({ data: null })),
-      ]);
-      const data = settingsRes.data;
+      const { data } = await api.get("/clinic/settings");
       setForm({
         name: data.name || "",
         address: data.address || "",
@@ -83,6 +78,8 @@ export default function Settings() {
       });
       setLogoFileId(data.logo_file_id || null);
       setBannerFileId(data.banner_file_id || null);
+      setSlug(data.slug || "");
+      setSlugDraft(data.slug || "");
       setStatusForm({
         status: data.status || "open",
         status_message: data.status_message || "",
@@ -91,7 +88,6 @@ export default function Settings() {
       });
       setPlan(data.current_plan || data.plan);
       setPlanExpiresAt(data.plan_expires_at);
-      setIntegrations(intRes.data);
     } catch (e) {
       toast.error("Failed to load settings");
     } finally {
@@ -249,72 +245,66 @@ export default function Settings() {
         </CardContent>
       </Card>
 
-      {/* SMS / MSG91 status */}
-      {integrations && (
-        <Card className="border-slate-200 mb-6" data-testid="settings-sms-card">
-          <CardContent className="p-5 flex items-start justify-between flex-wrap gap-3">
-            <div className="flex items-start gap-3">
-              <div className={`w-10 h-10 rounded-lg flex items-center justify-center ${integrations.msg91?.configured ? "bg-emerald-50" : "bg-amber-50"}`}>
-                <MessageSquare className={`w-5 h-5 ${integrations.msg91?.configured ? "text-emerald-600" : "text-amber-600"}`} />
-              </div>
-              <div>
-                <div className="text-sm font-medium text-slate-900 flex items-center gap-2">
-                  SMS reminders (MSG91)
-                  {integrations.msg91?.configured ? (
-                    <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200">
-                      <CheckCircle2 className="w-3 h-3 mr-1" /> Connected
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200">
-                      <AlertTriangle className="w-3 h-3 mr-1" /> Not configured
-                    </Badge>
-                  )}
-                </div>
-                <div className="text-xs text-slate-500 mt-1 max-w-md">
-                  {integrations.msg91?.configured
-                    ? "MSG91 is connected. Pro plan clinics can send SMS reminders to patients."
-                    : "Add MSG91_AUTH_KEY and a DLT-approved MSG91_TEMPLATE_ID in backend .env to enable SMS. MSG91 requires your server IP to be whitelisted."}
-                </div>
-              </div>
-            </div>
-            {!integrations.msg91?.configured && (
-              <a href="https://control.msg91.com" target="_blank" rel="noreferrer">
-                <Button variant="outline" size="sm" data-testid="settings-msg91-setup-btn">Get MSG91 keys</Button>
-              </a>
-            )}
-          </CardContent>
-        </Card>
-      )}
-
       {/* Public Microsite URL card */}
       <Card className="border-slate-200 mb-6" data-testid="microsite-card">
         <CardHeader>
           <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
             <Globe className="w-5 h-5 text-slate-500" /> Public microsite
           </CardTitle>
+          <p className="text-xs text-slate-500 mt-1">
+            Your patients can find you, learn about your clinic, and book appointments — all from a custom URL you own. Lowercase letters, numbers, and hyphens only.
+          </p>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-5">
           <div>
-            <Label>Your microsite URL</Label>
+            <Label>Microsite identifier (slug)</Label>
             <div className="mt-1.5 flex items-center gap-2 flex-wrap">
               <div className="flex items-center gap-1 px-3 py-2 rounded-md bg-slate-100 border border-slate-200 text-sm text-slate-500 font-mono">
-                <span>{window.location.origin}/c/</span>
                 <Input
                   value={slugDraft}
                   onChange={(e) => setSlugDraft(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
                   maxLength={48}
                   placeholder="your-clinic"
-                  className="h-7 px-1 bg-transparent border-0 focus-visible:ring-0 font-mono text-sm text-slate-900 w-44"
+                  className="h-7 px-1 bg-transparent border-0 focus-visible:ring-0 font-mono text-sm text-slate-900 w-40"
                   data-testid="settings-slug-input"
                 />
+                <span>.hedesk.help</span>
               </div>
               {slugDraft !== slug && (
                 <Button onClick={handleSlugSave} size="sm" disabled={savingSlug || slugDraft.length < 3} data-testid="save-slug-btn">
                   {savingSlug ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Save className="w-3 h-3 mr-1" />} Save
                 </Button>
               )}
-              {slugDraft === slug && slug && (
-                <>
+            </div>
+            {slugDraft.length > 0 && slugDraft.length < 3 && (
+              <p className="text-xs text-amber-600 mt-1.5">Slug must be at least 3 characters.</p>
+            )}
+          </div>
+
+          {slug && slugDraft === slug && (
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div className="p-3 rounded-lg bg-blue-50/40 border border-blue-100">
+                <div className="text-[10px] uppercase tracking-wider text-blue-700 font-semibold mb-1">Subdomain (recommended)</div>
+                <div className="text-sm font-mono text-slate-900 break-all">{slug}.hedesk.help</div>
+                <div className="mt-2 flex items-center gap-2">
+                  <Button size="sm" variant="outline" onClick={() => { navigator.clipboard?.writeText(`https://${slug}.hedesk.help`); toast.success("Subdomain copied"); }} data-testid="copy-subdomain-btn">
+                    <Copy className="w-3 h-3 mr-1" /> Copy
+                  </Button>
+                  <a
+                    href={`https://${slug}.hedesk.help`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center text-xs text-blue-600 hover:underline gap-1"
+                    data-testid="open-subdomain-link"
+                  >
+                    Open <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-1">Path-based fallback</div>
+                <div className="text-sm font-mono text-slate-900 break-all">hedesk.help/c/{slug}</div>
+                <div className="mt-2 flex items-center gap-2">
                   <Button size="sm" variant="outline" onClick={copyMicrositeUrl} data-testid="copy-microsite-btn">
                     <Copy className="w-3 h-3 mr-1" /> Copy
                   </Button>
@@ -322,16 +312,15 @@ export default function Settings() {
                     href={`/c/${slug}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center text-sm text-blue-600 hover:underline gap-1"
+                    className="inline-flex items-center text-xs text-blue-600 hover:underline gap-1"
                     data-testid="open-microsite-link"
                   >
                     Open <ExternalLink className="w-3 h-3" />
                   </a>
-                </>
-              )}
+                </div>
+              </div>
             </div>
-            <p className="text-xs text-slate-400 mt-2">Share this URL with patients to let them book online. Lowercase letters, numbers, and hyphens only.</p>
-          </div>
+          )}
         </CardContent>
       </Card>
 
@@ -390,19 +379,9 @@ export default function Settings() {
                   />
                 </div>
               </div>
-              <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/60 cursor-pointer hover:bg-slate-50">
-                <input
-                  type="checkbox"
-                  checked={statusForm.notify_patients}
-                  onChange={(e) => setStatusForm((s) => ({ ...s, notify_patients: e.target.checked }))}
-                  className="mt-1 w-4 h-4"
-                  data-testid="status-notify-checkbox"
-                />
-                <div>
-                  <div className="text-sm font-medium text-slate-900">Notify affected patients via SMS</div>
-                  <div className="text-xs text-slate-500">Sends MSG91 SMS to patients with scheduled appointments in the closure window. Requires MSG91 configured.</div>
-                </div>
-              </label>
+              <div className="p-3 rounded-lg border border-blue-100 bg-blue-50/40 text-xs text-blue-800">
+                <strong className="font-semibold">Tip:</strong> after saving, use the WhatsApp Quick Action on each affected appointment to notify patients individually — free and instant.
+              </div>
             </>
           )}
           <div className="flex justify-end">

@@ -29,7 +29,7 @@ export default function Terms() {
         <H2>1. The agreement</H2>
         <P>
           These Terms form a binding contract between you (or the legal entity you represent) and{" "}
-          <strong>[TO FILL — Legal entity name]</strong> (&ldquo;HeDesk&rdquo;, &ldquo;we&rdquo;, &ldquo;our&rdquo;).
+          <strong> hemba. </strong> (&ldquo;HeDesk&rdquo;, &ldquo;we&rdquo;, &ldquo;our&rdquo;).
         </P>
 
         <H2>2. The service</H2>
@@ -107,7 +107,7 @@ export default function Terms() {
         <H2>12. Governing law &amp; disputes</H2>
         <P>
           These Terms are governed by the laws of India. Disputes will be resolved exclusively in the courts
-          of <strong>[TO FILL — city, e.g. &ldquo;Bengaluru, Karnataka&rdquo;]</strong>.
+          of <strong>Thoubal, Manipur - 795138</strong>.
         </P>
 
         <H2>13. Changes to these terms</H2>
@@ -118,7 +118,7 @@ export default function Terms() {
 
         <H2>14. Contact</H2>
         <P>
-          <a href="mailto:hello@hedesk.help" className="text-blue-400">hello@hedesk.help</a>
+          <a href="mailto:hedesk.app@gmail.com" className="text-blue-400">hello@hedesk.help</a>
         </P>
       </article>
     </MarketingShell>
