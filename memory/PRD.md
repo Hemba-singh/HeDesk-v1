@@ -220,6 +220,14 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ### P1 — Next phase
 - **Twilio SMS real integration** — wire credentials when user provides
+
+### LibreOffice auto-install on backend boot (2026-06-25)
+- **Why**: The pod base image (`fastapi_react_mongo_shadcn_base_image_cloud_arm:release-17042026-1`) does not ship LibreOffice; without it the DOCX→PDF conversion path for custom templates can't run.
+- **What**: New async startup task in `server.py` (`_ensure_libreoffice_installed`) — checks `shutil.which("soffice")`, otherwise runs `apt-get install -y --no-install-recommends libreoffice-core libreoffice-writer` in the background. Idempotent, non-blocking, env-gated via `DISABLE_LIBREOFFICE_AUTOINSTALL=1` for opt-out.
+- **Graceful degradation while installing**: `templates._convert_docx_to_pdf` now raises HTTP 503 with a friendly message when `soffice` is missing. The override branches in `billing.py` (`/api/prescriptions/{id}/pdf` and `/api/invoices/{id}/pdf`) catch the 503 specifically and silently fall back to the built-in ReportLab PDF — users never see a hard error during the install window.
+- **New status endpoint field**: `GET /api/system/integrations` now reports `pdf_conversion.configured` so the UI can surface install state if needed.
+- Verified: backend restart logs show `"LibreOffice already present — DOCX→PDF conversion ready"`; pytest suite 6/6 still pass.
+
 - **Razorpay** — alternate Indian payment provider alongside Stripe
 - **Stripe webhook secret** — currently using emergent test key; production needs real webhook signing secret
 - **Email domain verification** — Resend currently in test mode (only verified emails); verify hedesk.com domain to send to anyone

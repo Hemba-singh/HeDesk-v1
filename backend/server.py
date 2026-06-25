@@ -17,6 +17,9 @@ Refactor history: server.py was 3360 lines pre-refactor. See `server_old.py`
 from core import app, api_router, db, client, logger, datetime, timezone, _ensure_clinic_slug, get_clinic_plan, get_current_user, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY
 from fastapi import HTTPException, Depends
 from starlette.middleware.cors import CORSMiddleware
+import asyncio
+import shutil
+import os
 
 # Side-effect imports register decorated route handlers on api_router
 from routes import (
@@ -57,6 +60,10 @@ async def system_integrations(user: dict = Depends(get_current_user)):
         "resend": {"configured": bool(RESEND_API_KEY)},
         "object_storage": {"configured": bool(EMERGENT_LLM_KEY)},
         "patient_app_api": {"configured": bool(PATIENT_APP_API_KEY)},
+        "pdf_conversion": {
+            "configured": bool(shutil.which(os.environ.get("SOFFICE_BIN", "soffice"))),
+            "note": "LibreOffice is required to convert custom .docx templates to PDF. Auto-installs in background on first boot.",
+        },
     }
 
 # Mount routes
@@ -104,6 +111,39 @@ async def on_startup():
             await _ensure_clinic_slug(c)
     except Exception as e:
         logger.warning(f"Slug backfill skipped: {e}")
+
+    # Background install of LibreOffice if missing — required by /api/templates PDF conversion.
+    # Idempotent; non-blocking. Logs progress; on failure leaves graceful-degrade path in place
+    # (custom-template PDFs fall back to built-in ReportLab when soffice is unavailable).
+    asyncio.create_task(_ensure_libreoffice_installed())
+
+
+async def _ensure_libreoffice_installed():
+    soffice_bin = os.environ.get("SOFFICE_BIN", "soffice")
+    if shutil.which(soffice_bin):
+        logger.info("LibreOffice already present (%s) — DOCX→PDF conversion ready", shutil.which(soffice_bin))
+        return
+    if os.environ.get("DISABLE_LIBREOFFICE_AUTOINSTALL") == "1":
+        logger.warning("LibreOffice missing and DISABLE_LIBREOFFICE_AUTOINSTALL=1 — skipping auto-install. Custom template PDFs will fall back to ReportLab.")
+        return
+    logger.info("LibreOffice not found — auto-installing in background (one-shot)…")
+    try:
+        env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+        proc = await asyncio.create_subprocess_shell(
+            "apt-get update -y >/tmp/lo-install.log 2>&1 && "
+            "apt-get install -y --no-install-recommends libreoffice-core libreoffice-writer >>/tmp/lo-install.log 2>&1",
+            env=env,
+        )
+        await proc.communicate()
+        if proc.returncode == 0 and shutil.which(soffice_bin):
+            logger.info("LibreOffice installed successfully — DOCX→PDF conversion now active")
+        else:
+            logger.warning(
+                "LibreOffice auto-install exit=%s. Custom template PDFs will fall back to built-in ReportLab. See /tmp/lo-install.log",
+                proc.returncode,
+            )
+    except Exception as e:
+        logger.warning("LibreOffice auto-install raised %s — falling back to built-in ReportLab for custom templates", e)
 
 
 @app.on_event("shutdown")

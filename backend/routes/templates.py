@@ -117,7 +117,13 @@ def _render_docx_bytes(template_bytes: bytes, context: Dict[str, Any]) -> bytes:
 
 
 def _convert_docx_to_pdf(docx_bytes: bytes, timeout_s: int = 60) -> bytes:
-    """Convert DOCX -> PDF using headless LibreOffice. Returns PDF bytes."""
+    """Convert DOCX -> PDF using headless LibreOffice. Returns PDF bytes.
+    Raises 503 if LibreOffice is not installed (callers may catch and fall back to DOCX)."""
+    if not shutil.which(SOFFICE_BIN):
+        raise HTTPException(
+            status_code=503,
+            detail="PDF conversion temporarily unavailable (LibreOffice is being installed in the background — try again in ~1 minute, or download the DOCX in the meantime)",
+        )
     workdir = tempfile.mkdtemp(prefix="docx2pdf_")
     docx_path = os.path.join(workdir, "doc.docx")
     try:

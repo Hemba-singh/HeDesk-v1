@@ -602,8 +602,11 @@ async def download_prescription_pdf(prescription_id: str, user: dict = Depends(g
                 media_type="application/pdf",
                 headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
             )
-    except HTTPException:
-        raise
+    except HTTPException as he:
+        # 503 = LibreOffice still installing → fall through to built-in ReportLab so users never see a hard error.
+        if he.status_code != 503:
+            raise
+        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for prescription {prescription_id}")
     except Exception as e:
         logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
 
@@ -639,8 +642,11 @@ async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_adm
                 media_type="application/pdf",
                 headers={"Content-Disposition": f'attachment; filename=invoice-{invoice_id[-8:]}.pdf'},
             )
-    except HTTPException:
-        raise
+    except HTTPException as he:
+        # 503 = LibreOffice still installing → fall through to built-in ReportLab so users never see a hard error.
+        if he.status_code != 503:
+            raise
+        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for invoice {invoice_id}")
     except Exception as e:
         logger.warning(f"Custom invoice template render failed, falling back to built-in: {e}")
 
