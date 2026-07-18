@@ -21,6 +21,36 @@ export function openWhatsApp(phone, message) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+// Auto-send helpers (WaSender-powered via backend).
+// These wrap the /api/whatsapp/* endpoints. Callers should render both the manual
+// wa.me button (existing) AND an auto-send button; auto-send only shows a warning
+// when WaSender is not configured (checked via /api/whatsapp/status).
+import { api, formatApiErrorDetail } from "./api";
+import { toast } from "sonner";
+
+async function _autoSend(endpoint, body) {
+  try {
+    const { data } = await api.post(endpoint, body);
+    toast.success("WhatsApp sent");
+    return data;
+  } catch (e) {
+    const detail = formatApiErrorDetail(e.response?.data?.detail) || "Failed to send";
+    toast.error(detail);
+    throw e;
+  }
+}
+
+export const wa = {
+  status: () => api.get("/whatsapp/status").then((r) => r.data),
+  sendText: (phone, text, patient_id, type = "manual") => _autoSend("/whatsapp/send-text", { phone, text, patient_id, type }),
+  sendInvoice: (invoice_id) => _autoSend(`/whatsapp/invoice/${invoice_id}`, { origin: window.location.origin }),
+  sendPrescription: (prescription_id, attachPdf = false) => _autoSend(`/whatsapp/prescription/${prescription_id}`, { origin: window.location.origin, attach_pdf: attachPdf }),
+  sendAppointmentReminder: (appointment_id) => _autoSend("/whatsapp/appointment-reminder", { appointment_id }),
+  sendBookingConfirmation: (appointment_id) => _autoSend("/whatsapp/booking-confirmation", { appointment_id }),
+  sendToken: (invoice_id) => _autoSend("/whatsapp/token", { invoice_id }),
+};
+
+
 // Templates (kept here so future SMS/email integration can reuse the same data shape)
 export const TEMPLATES = {
   appointmentReminder: ({ patient_name, clinic_name, appointment_date, appointment_time }) =>

@@ -14,11 +14,11 @@ import {
 import {
   Search, Plus, Trash2, User, Sparkles, Star, Banknote, Smartphone, CreditCard, Building2,
   Receipt, Loader2, Printer, MessageCircle, Share2, ScanLine, X, KeyboardIcon,
-  CheckCircle2, RotateCcw, ArrowLeft, History, Pencil, Tag,
+  CheckCircle2, RotateCcw, ArrowLeft, History, Pencil, Tag, Send,
 } from "lucide-react";
 import { toast } from "sonner";
 import UpiQrDialog from "../components/UpiQrDialog";
-import { buildWhatsAppLink, TEMPLATES } from "../lib/whatsapp";
+import { buildWhatsAppLink, TEMPLATES, wa } from "../lib/whatsapp";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
@@ -76,6 +76,7 @@ export default function BillingNew() {
   const [successInvoice, setSuccessInvoice] = useState(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [qrInvoice, setQrInvoice] = useState(null);
+  const [waConfigured, setWaConfigured] = useState(false);
 
   const patientInputRef = useRef(null);
   const serviceInputRef = useRef(null);
@@ -92,6 +93,7 @@ export default function BillingNew() {
       setFavs(data.favorites || []);
       setRecents(data.recent || []);
     }).catch(() => {});
+    wa.status().then((s) => setWaConfigured(!!s.configured)).catch(() => {});
 
     // Restore draft if any
     const d = loadDraft(clinicId);
@@ -812,9 +814,20 @@ export default function BillingNew() {
         upiVpa={upiVpa}
         upiPayeeName={upiPayeeName}
         patient={patient}
+        waConfigured={waConfigured}
         onClose={() => { setSuccessInvoice(null); resetForm(); }}
         onPrint={() => successInvoice && printInvoice(successInvoice.invoice_id)}
         onShareWhatsApp={() => successInvoice && shareWhatsApp(successInvoice)}
+        onAutoSendWhatsApp={async () => {
+          if (!successInvoice) return;
+          try {
+            await wa.sendInvoice(successInvoice.invoice_id);
+            if (successInvoice.token_number) {
+              // Fire-and-forget token message too
+              wa.sendToken(successInvoice.invoice_id).catch(() => {});
+            }
+          } catch (_e) { /* toast already shown by lib */ }
+        }}
         onShowQrForBalance={() => setQrInvoice(successInvoice)}
       />
     </div>
@@ -967,7 +980,7 @@ function SplitPaymentDialog({ open, onOpenChange, total, initial, onApply, upiVp
   );
 }
 
-function SuccessDialog({ invoice, clinicName, upiVpa, upiPayeeName, patient, onClose, onPrint, onShareWhatsApp, onShowQrForBalance }) {
+function SuccessDialog({ invoice, clinicName, upiVpa, upiPayeeName, patient, waConfigured, onClose, onPrint, onShareWhatsApp, onAutoSendWhatsApp, onShowQrForBalance }) {
   if (!invoice) return null;
   const total = invoice.total ?? invoice.amount ?? 0;
   const balance = invoice.balance_due ?? 0;
@@ -993,12 +1006,23 @@ function SuccessDialog({ invoice, clinicName, upiVpa, upiPayeeName, patient, onC
             {invoice.paid_amount > 0 && <div className="flex justify-between"><span className="text-slate-500">Paid</span><span className="font-semibold text-emerald-700">{formatINR(invoice.paid_amount)}</span></div>}
             {balance > 0 && <div className="flex justify-between"><span className="text-slate-500">Balance due</span><span className="font-semibold text-amber-700">{formatINR(balance)}</span></div>}
           </div>
+
+          {waConfigured && patient?.phone && (
+            <Button
+              onClick={onAutoSendWhatsApp}
+              className="w-full bg-green-600 hover:bg-green-700 text-white"
+              data-testid="success-auto-whatsapp"
+            >
+              <Send className="w-4 h-4 mr-2" /> Auto-send on WhatsApp{invoice.token_number ? " (incl. token)" : ""}
+            </Button>
+          )}
+
           <div className="grid grid-cols-3 gap-2">
             <Button variant="outline" onClick={onPrint} className="text-xs" data-testid="success-print">
               <Printer className="w-4 h-4 mr-1.5" /> Print
             </Button>
-            <Button variant="outline" onClick={onShareWhatsApp} disabled={!patient?.phone} className="text-xs text-green-700 hover:bg-green-50" data-testid="success-whatsapp">
-              <MessageCircle className="w-4 h-4 mr-1.5" /> WhatsApp
+            <Button variant="outline" onClick={onShareWhatsApp} disabled={!patient?.phone} className="text-xs text-green-700 hover:bg-green-50" data-testid="success-whatsapp" title="Open WhatsApp on this device">
+              <MessageCircle className="w-4 h-4 mr-1.5" /> Manual
             </Button>
             {balance > 0 && upiVpa?.includes("@") ? (
               <Button variant="outline" onClick={onShowQrForBalance} className="text-xs text-violet-700 hover:bg-violet-50" data-testid="success-collect-balance">

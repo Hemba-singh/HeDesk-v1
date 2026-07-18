@@ -14,7 +14,7 @@ All API routes, models, helpers, and document generators live in:
 Refactor history: server.py was 3360 lines pre-refactor. See `server_old.py`
 (retained as rollback reference) and PRD.md for the migration log.
 """
-from core import app, api_router, db, client, logger, datetime, timezone, _ensure_clinic_slug, get_clinic_plan, get_current_user, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY
+from core import app, api_router, db, client, logger, datetime, timezone, _ensure_clinic_slug, get_clinic_plan, get_current_user, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY, WASENDER_API_KEY
 from fastapi import HTTPException, Depends
 from starlette.middleware.cors import CORSMiddleware
 import asyncio
@@ -35,6 +35,7 @@ from routes import (
     public_api,     # /public/clinics, /public/doctors, /public/slots, /public/book-appointment, /public/auth/*
     templates,      # /templates/* — clinic-uploaded DOCX templates + render/preview
     services,       # /services/* — clinic services catalog + favorites/recents
+    whatsapp,       # /whatsapp/* — WaSender WhatsApp auto-send
 )
 
 # Health check
@@ -61,6 +62,11 @@ async def system_integrations(user: dict = Depends(get_current_user)):
         "resend": {"configured": bool(RESEND_API_KEY)},
         "object_storage": {"configured": bool(EMERGENT_LLM_KEY)},
         "patient_app_api": {"configured": bool(PATIENT_APP_API_KEY)},
+        "whatsapp": {
+            "configured": bool(WASENDER_API_KEY),
+            "provider": "wasender",
+            "note": "WaSender WhatsApp API — auto-send prescriptions, invoices, reminders, tokens.",
+        },
         "pdf_conversion": {
             "configured": bool(shutil.which(os.environ.get("SOFFICE_BIN", "soffice"))),
             "note": "LibreOffice is required to convert custom .docx templates to PDF. Auto-installs in background on first boot.",

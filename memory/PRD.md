@@ -253,6 +253,27 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 - **New status endpoint field**: `GET /api/system/integrations` now reports `pdf_conversion.configured` so the UI can surface install state if needed.
 - Verified: backend restart logs show `"LibreOffice already present — DOCX→PDF conversion ready"`; pytest suite 6/6 still pass.
 
+### WaSender WhatsApp integration (2026-06-25)
+- Verified API key: hitting `POST wasenderapi.com/api/send-message` with `{}` returns 422 (validation) instead of 401 → key is valid.
+- **Env**: `WASENDER_API_KEY` + `WASENDER_BASE_URL` (`https://wasenderapi.com/api`) in `/app/backend/.env`. **Global** (one key across all clinics).
+- **New backend module** `/app/backend/routes/whatsapp.py`:
+  - `GET /api/whatsapp/status` — reports `configured: bool` for the UI to toggle the auto-send button.
+  - `POST /api/whatsapp/send-text` — generic sender (used for custom messages).
+  - `POST /api/whatsapp/invoice/{invoice_id}` — invoice share (text + patient-facing link; includes token line if present).
+  - `POST /api/whatsapp/prescription/{prescription_id}` — prescription share (link, or `attach_pdf: true` to send the actual PDF via `documentUrl`).
+  - `POST /api/whatsapp/appointment-reminder` — reminder for an appointment.
+  - `POST /api/whatsapp/booking-confirmation` — confirmation message.
+  - `POST /api/whatsapp/token` — sends the patient their queue token after payment.
+- Every send is logged to `whatsapp_messages` MongoDB collection (`clinic_id, patient_id, phone, type, payload, response, success, sent_by, sent_at, provider`) for audit / delivery-tracking / bulk reporting.
+- Phone-number normalizer accepts 10-digit / +91 / 91XXX / 0XXX formats and outputs `+91XXXXXXXXXX`.
+- Error handling: 401 → clear "invalid API key"; 422 → validation detail; 429 → rate-limit message; 5xx → 502 upstream.
+- **Frontend `wa` helper** in `/app/frontend/src/lib/whatsapp.js` — `wa.status()`, `wa.sendInvoice(id)`, `wa.sendPrescription(id, attachPdf?)`, `wa.sendAppointmentReminder`, `wa.sendBookingConfirmation`, `wa.sendToken`, plus generic `wa.sendText`.
+- **UI touchpoints (fallback preserved)**:
+  - `/billing` list: violet Send icon **auto-send** button appears next to the existing green WhatsApp icon (which still opens `wa.me` on the receptionist's device); auto-send visible only when `waConfigured=true`.
+  - `/billing/new` Success dialog: prominent green "Auto-send on WhatsApp (incl. token)" primary CTA plus a smaller "Manual" button using the existing `wa.me` flow.
+- `GET /api/system/integrations` now reports the `whatsapp` block with configured + provider fields.
+
+
 - **Razorpay** — alternate Indian payment provider alongside Stripe
 - **Stripe webhook secret** — currently using emergent test key; production needs real webhook signing secret
 - **Email domain verification** — Resend currently in test mode (only verified emails); verify hedesk.com domain to send to anyone

@@ -12,9 +12,9 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt, MessageCircle, FilePlus, Printer, ScanLine } from "lucide-react";
+import { TrendingUp, IndianRupee, AlertCircle, Loader2, Share2, Download, Copy, Check, Receipt, MessageCircle, FilePlus, Printer, ScanLine, Send } from "lucide-react";
 import { toast } from "sonner";
-import { buildWhatsAppLink, TEMPLATES } from "../lib/whatsapp";
+import { buildWhatsAppLink, TEMPLATES, wa } from "../lib/whatsapp";
 import { MethodPicker, PAYMENT_METHODS } from "../components/QuickBillDialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "../components/ui/dialog";
 import UpiQrDialog from "../components/UpiQrDialog";
@@ -29,6 +29,7 @@ export default function Billing() {
   const [clinicName, setClinicName] = useState("our clinic");
   const [upiVpa, setUpiVpa] = useState("");
   const [upiPayeeName, setUpiPayeeName] = useState("");
+  const [waConfigured, setWaConfigured] = useState(false);
   const [patientPhones, setPatientPhones] = useState({});
   const [payMethodFor, setPayMethodFor] = useState(null);
   const [qrInvoice, setQrInvoice] = useState(null);
@@ -58,6 +59,7 @@ export default function Billing() {
       setUpiVpa(data?.upi_vpa || "");
       setUpiPayeeName(data?.upi_payee_name || data?.name || "");
     }).catch(() => {});
+    wa.status().then((s) => setWaConfigured(!!s.configured)).catch(() => {});
     api.get("/patients", { params: { limit: 500 } }).then(({ data }) => {
       const list = data.items || data;
       const map = {};
@@ -347,11 +349,23 @@ export default function Billing() {
                             <ScanLine className="w-4 h-4" />
                           </Button>
                         )}
+                        {waConfigured && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => wa.sendInvoice(inv.invoice_id)}
+                            title="Auto-send invoice via WhatsApp"
+                            data-testid={`whatsapp-auto-invoice-${inv.invoice_id}`}
+                            className="h-8 w-8 p-0 text-green-700 hover:bg-green-50 hover:text-green-800"
+                          >
+                            <Send className="w-4 h-4" />
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="ghost"
                           onClick={() => sendInvoiceWhatsApp(inv)}
-                          title="Send via WhatsApp"
+                          title="Open WhatsApp on this device"
                           data-testid={`whatsapp-invoice-${inv.invoice_id}`}
                           className="h-8 w-8 p-0 text-green-600 hover:bg-green-50 hover:text-green-700"
                         >
