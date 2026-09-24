@@ -313,3 +313,13 @@ See `/app/memory/test_credentials.md` for demo doctor login.
 
 ### Earlier (previous session) — Billing v2 Phase 1/2/3, DOCX templates, UPI QR, Wasender WhatsApp
 - All implemented and backend-tested (17/17 pytest cases in `test_iter18/19/20`).
+
+### 2026-02 — Sidebar height fix + skills install
+- Fixed: expanding the profile menu pushed the sidebar past the viewport so the profile row
+  (toggle) went off-screen and could not be clicked again to collapse. Fix in `AppLayout.jsx`:
+  aside = `h-screen max-h-screen overflow-hidden`, nav = `flex-1 min-h-0 overflow-y-auto`,
+  footer = `shrink-0`. Nav list now scrolls internally; the profile footer stays pinned.
+  Verified by testing agent at 1280x600 / 1366x650 / 1440x720 and mobile 390x680 — 100% pass
+  (`/app/test_reports/iteration_21.json`).
+- Installed the `Leonxlnx/taste-skill` skill pack into `/app/.agents/skills` (13 design skills:
+  brandkit, design-taste-frontend, high-end-visual-design, minimalist-ui, image-to-code, etc.).

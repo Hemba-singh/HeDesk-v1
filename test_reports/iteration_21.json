@@ -1,0 +1,23 @@
+{
+  "summary": "Frontend-only regression test for sidebar/profile accordion (AppLayout.jsx). Verified: (1) main nav contains only Dashboard/Appointments/Queue/Patients/Schedules/Reports/Billing for doctor; (2) Team/Subscription/Settings hidden until profile-toggle clicked; (3) BUG REGRESSION FIX CONFIRMED — at 1280x600, 1366x650, 1440x720 the profile-toggle stays inside viewport after expansion (bottoms 588/638/708 vs winH 600/650/720) and 2nd click collapses menu; (4) mobile 390x680 drawer: profile-toggle stays visible after expand and 2nd click collapses; (5) navigation to /team, /billing/upgrade, /settings works and menu closes; on mobile drawer also closes; (6) logout from profile menu returns to /login; (7) receptionist sees no Team/Subscription/Settings but has working Logout and collapse; (8) smoke check Dashboard/Patients/Billing pages render without errors.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "AppLayout.jsx is clean and well-structured; role filtering for PROFILE_NAV correctly excludes receptionist.",
+    "Sidebar layout uses flex-1 min-h-0 overflow-y-auto on nav + shrink-0 footer + h-screen overflow-hidden aside — correct pattern that keeps profile footer pinned; nav list scrolls internally as expected."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "N/A", "frontend": "100%"},
+  "test_credentials": "doctor@demo.com/demo123, receptionist@demo.com/demo123 (from request)",
+  "seed_data_creation": "none",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Sidebar profile accordion regression fix is verified across 1280x600, 1366x650, 1440x720 and mobile 390x680. All bounding boxes measured via page.evaluate confirm profile-toggle remains in viewport after expansion.",
+  "rca of the issue": "Previous bug: expanding profile menu pushed footer off-screen. Fix applied by main agent: aside got 'h-screen max-h-screen overflow-hidden sticky top-0', nav got 'flex-1 min-h-0 overflow-y-auto', footer got 'shrink-0'. This constrains total sidebar height to viewport, letting nav scroll internally while keeping the profile footer (and toggle) always visible. Verified at 3 short desktop heights + mobile."
+}
