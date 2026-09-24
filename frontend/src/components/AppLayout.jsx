@@ -70,7 +70,7 @@ export default function AppLayout({ children }) {
 
   const Sidebar = (
     <aside
-      className="w-64 bg-white border-r border-slate-200 flex flex-col h-screen sticky top-0"
+      className="w-64 bg-white border-r border-slate-200 flex flex-col h-screen max-h-screen overflow-hidden sticky top-0"
       data-testid="app-sidebar"
     >
       <div className="px-6 py-6 border-b border-slate-200 flex items-center gap-2.5" data-testid="sidebar-brand">
@@ -87,7 +87,7 @@ export default function AppLayout({ children }) {
         </div>
       </div>
 
-      <nav className="flex-1 px-3 py-4 space-y-1">
+      <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-1">
         {/* Global search trigger */}
         <button
           type="button"
@@ -119,9 +119,9 @@ export default function AppLayout({ children }) {
         ))}
       </nav>
 
-      <div className="p-3 border-t border-slate-200">
+      <div className="shrink-0 p-3 border-t border-slate-200 bg-white">
         {profileOpen && (
-          <div className="mb-2 space-y-1" data-testid="profile-menu">
+          <div className="mb-2 space-y-1 max-h-[45vh] overflow-y-auto" data-testid="profile-menu">
             {profileItems.map((item) => (
               <NavLink
                 key={item.to}
