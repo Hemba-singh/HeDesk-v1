@@ -81,6 +81,11 @@ export default function BillingNew() {
   const patientInputRef = useRef(null);
   const serviceInputRef = useRef(null);
 
+  // ----- AI-lite service suggestions -----
+  const [suggestions, setSuggestions] = useState([]);
+  // ----- Clinic-wide recent bills (when no patient selected) -----
+  const [clinicRecents, setClinicRecents] = useState([]);
+
   // ----- Load clinic settings + services + draft -----
   useEffect(() => {
     api.get("/clinic/settings").then(({ data }) => {
@@ -94,8 +99,9 @@ export default function BillingNew() {
       setRecents(data.recent || []);
     }).catch(() => {});
     wa.status().then((s) => setWaConfigured(!!s.configured)).catch(() => {});
+    api.get("/invoices/recent?limit=6").then(({ data }) => setClinicRecents(data.items || [])).catch(() => {});
 
-    // Restore draft if any
+    // Restore draft — prefer localStorage (instant), fall back to backend (cross-device).
     const d = loadDraft(clinicId);
     if (d) {
       setPatient(d.patient || null);
@@ -104,6 +110,17 @@ export default function BillingNew() {
       setTaxPct(d.taxPct || 0);
       setPayments(d.payments || []);
       if (d.patient) toast.info("Restored unsaved draft", { duration: 2500 });
+    } else {
+      api.get("/billing/draft").then(({ data }) => {
+        if (data && !data.empty && (data.patient || (data.items || []).length > 0)) {
+          setPatient(data.patient || null);
+          setItems(data.items || []);
+          setDiscount(data.discount || { kind: "amount", value: 0 });
+          setTaxPct(data.taxPct || 0);
+          setPayments(data.payments || []);
+          toast.info("Restored draft from another device", { duration: 2500 });
+        }
+      }).catch(() => {});
     }
     setTimeout(() => patientInputRef.current?.focus(), 100);
   }, []);
@@ -119,17 +136,29 @@ export default function BillingNew() {
 
   // ----- Patient invoice history for "Duplicate previous" -----
   useEffect(() => {
-    if (!patient?.patient_id) { setPatientHistory([]); return; }
+    if (!patient?.patient_id) { setPatientHistory([]); setSuggestions([]); return; }
     api.get("/invoices", { params: { limit: 10 } }).then(({ data }) => {
       const list = (data.items || []).filter((x) => x.patient_id === patient.patient_id).slice(0, 5);
       setPatientHistory(list);
     }).catch(() => {});
+    api.get(`/services/suggest?patient_id=${patient.patient_id}&limit=4`).then(({ data }) => {
+      setSuggestions(data.suggestions || []);
+    }).catch(() => {});
   }, [patient?.patient_id]);
 
-  // ----- Auto-save draft -----
+  // ----- Auto-save draft (localStorage + backend, debounced) -----
   useEffect(() => {
     saveDraft(clinicId, { patient, items, discount, taxPct, payments });
   }, [clinicId, patient, items, discount, taxPct, payments]);
+
+  useEffect(() => {
+    // Debounced backend draft persistence — survives device switch / browser wipe.
+    const t = setTimeout(() => {
+      if (!patient && items.length === 0) return; // nothing worth saving
+      api.put("/billing/draft", { patient, items, discount, taxPct, payments }).catch(() => {});
+    }, 1200);
+    return () => clearTimeout(t);
+  }, [patient, items, discount, taxPct, payments]);
 
   // ----- Totals -----
   const subtotal = useMemo(
@@ -246,12 +275,14 @@ export default function BillingNew() {
       };
       const { data } = await api.post("/invoices", body);
       clearDraft(clinicId);
+      api.delete("/billing/draft").catch(() => {});
       setSuccessInvoice(data);
-      // refresh recents
+      // refresh recents + clinic recents
       api.get("/services/recent").then((r) => {
         setFavs(r.data.favorites || []);
         setRecents(r.data.recent || []);
       }).catch(() => {});
+      api.get("/invoices/recent?limit=6").then((r) => setClinicRecents(r.data.items || [])).catch(() => {});
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Failed to create invoice");
     } finally {
@@ -268,6 +299,7 @@ export default function BillingNew() {
     setPayments([]);
     setSuccessInvoice(null);
     clearDraft(clinicId);
+    api.delete("/billing/draft").catch(() => {});
     setTimeout(() => patientInputRef.current?.focus(), 80);
   };
 
@@ -424,6 +456,44 @@ export default function BillingNew() {
                   {dq && patientResults.length === 0 && (
                     <div className="text-xs text-slate-400 px-1 py-2">No matches. <Link to="/patients" className="text-blue-600 hover:underline">Create new patient</Link></div>
                   )}
+                  {!dq && clinicRecents.length > 0 && (
+                    <div className="pt-2">
+                      <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 mb-1.5 flex items-center gap-1.5">
+                        <History className="w-3 h-3" /> Recent bills (clinic)
+                      </div>
+                      <div className="space-y-1 max-h-56 overflow-auto" data-testid="clinic-recents">
+                        {clinicRecents.map((b) => (
+                          <button
+                            key={b.invoice_id}
+                            onClick={async () => {
+                              try {
+                                // Fetch full patient object to load into the form
+                                if (b.patient_id) {
+                                  const { data } = await api.get(`/patients/${b.patient_id}`);
+                                  setPatient(data);
+                                  duplicateFromPrev(b);
+                                }
+                              } catch {
+                                toast.error("Could not load patient");
+                              }
+                            }}
+                            className="w-full text-left px-2 py-1.5 rounded-md hover:bg-slate-50 flex items-center justify-between gap-2"
+                            data-testid={`clinic-recent-${b.invoice_id}`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-800 truncate">{b.patient_name}</div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {formatINR(b.total ?? b.amount)}
+                                {b.token_number ? ` · Token #${b.token_number}` : ""}
+                                {" · "}{(b.created_at || "").slice(11, 16)}
+                              </div>
+                            </div>
+                            <Plus className="w-3 h-3 text-blue-600 shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3" data-testid="selected-patient">
@@ -494,6 +564,30 @@ export default function BillingNew() {
                   data-testid="service-search-input"
                 />
               </div>
+
+              {/* AI-lite suggestions (patient-scoped when possible) */}
+              {suggestions.length > 0 && (
+                <div data-testid="suggestions-block">
+                  <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 mb-1.5 flex items-center gap-1.5">
+                    <Sparkles className="w-3 h-3 text-violet-500" />
+                    {patient ? `Suggested for ${patient.name?.split(" ")[0]}` : "Suggested"}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {suggestions.map((s) => (
+                      <button
+                        key={s.service_id}
+                        onClick={() => addServiceLine(s)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-violet-50 border border-violet-200 text-xs font-medium text-violet-800 hover:bg-violet-100 transition-colors"
+                        title={s.reason || ""}
+                        data-testid={`suggestion-${s.service_id}`}
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        {s.name} · {formatINR(s.default_price)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Favorites + Recents */}
               {favs.length > 0 && (

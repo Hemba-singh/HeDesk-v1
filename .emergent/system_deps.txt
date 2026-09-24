@@ -1,0 +1,2 @@
+libreoffice-core=4:7.4.7-1+deb12u14
+libreoffice-writer=4:7.4.7-1+deb12u14

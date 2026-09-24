@@ -1,0 +1,11 @@
+line-length = 120
+
+[lint]
+ignore = ["E402", "E701", "E741"]
+
+[lint.per-file-ignores]
+# Route modules intentionally re-use the shared app context via `from core import *`
+# (api_router, db, auth dependencies, pydantic models). Star-import warnings are expected.
+"backend/routes/*.py" = ["F403", "F405"]
+"backend/server.py" = ["F403", "F405"]
+"backend/tests/*.py" = ["F403", "F405"]

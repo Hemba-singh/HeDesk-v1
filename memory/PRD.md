@@ -297,3 +297,19 @@ Tech: FastAPI + React + MongoDB. Mobile responsive. Indian context (₹, +91 pho
 
 ## Credentials
 See `/app/memory/test_credentials.md` for demo doctor login.
+
+## Changelog
+
+### 2026-02 — Sidebar profile menu
+- Moved **Team**, **Subscription**, **Settings** out of the main sidebar nav into an
+  expandable profile menu at the bottom of the sidebar (`AppLayout.jsx`).
+  Clicking the avatar/name row (`data-testid="profile-toggle"`) toggles an inline
+  accordion (`data-testid="profile-menu"`) containing Team / Subscription / Settings /
+  Logout. Logout now lives inside that menu. Role filtering preserved (admin + doctor only
+  for the three account links). All existing testids (`nav-team`, `nav-subscription`,
+  `nav-settings`, `logout-btn`) unchanged.
+- Added `/app/ruff.toml` with per-file ignores for `F403/F405` in `backend/routes/*` since
+  route modules intentionally share the app context via `from core import *`.
+
+### Earlier (previous session) — Billing v2 Phase 1/2/3, DOCX templates, UPI QR, Wasender WhatsApp
+- All implemented and backend-tested (17/17 pytest cases in `test_iter18/19/20`).

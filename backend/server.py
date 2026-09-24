@@ -35,6 +35,7 @@ from routes import (
     public_api,     # /public/clinics, /public/doctors, /public/slots, /public/book-appointment, /public/auth/*
     templates,      # /templates/* — clinic-uploaded DOCX templates + render/preview
     services,       # /services/* — clinic services catalog + favorites/recents
+    billing_v2,     # /services/suggest, /invoices/recent, /billing/draft — Phase 2+3
     whatsapp,       # /whatsapp/* — WaSender WhatsApp auto-send
 )
 
@@ -133,8 +134,26 @@ async def _ensure_libreoffice_installed():
     if os.environ.get("DISABLE_LIBREOFFICE_AUTOINSTALL") == "1":
         logger.warning("LibreOffice missing and DISABLE_LIBREOFFICE_AUTOINSTALL=1 — skipping auto-install. Custom template PDFs will fall back to ReportLab.")
         return
-    logger.info("LibreOffice not found — auto-installing in background (one-shot)…")
+    # Lockfile guard so concurrent boots (e.g. supervisor restart during install) don't race
+    # on the dpkg frontend lock and cascade-fail all package extractions.
+    lock_path = "/tmp/hedesk-lo-install.lock"
     try:
+        # O_EXCL creates atomically; fails immediately if another process is already installing.
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        logger.info("LibreOffice install already in progress by another process — waiting for it to finish.")
+        # Poll for soffice to appear (up to ~5 minutes).
+        for _ in range(60):
+            await asyncio.sleep(5)
+            if shutil.which(soffice_bin):
+                logger.info("LibreOffice became available from concurrent install.")
+                return
+        logger.warning("LibreOffice concurrent install did not complete in 5 minutes; giving up.")
+        return
+    try:
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        logger.info("LibreOffice not found — auto-installing in background (one-shot)…")
         env = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
         proc = await asyncio.create_subprocess_shell(
             "apt-get update -y >/tmp/lo-install.log 2>&1 && "
@@ -151,6 +170,11 @@ async def _ensure_libreoffice_installed():
             )
     except Exception as e:
         logger.warning("LibreOffice auto-install raised %s — falling back to built-in ReportLab for custom templates", e)
+    finally:
+        try:
+            os.unlink(lock_path)
+        except OSError:
+            pass
 
 
 @app.on_event("shutdown")

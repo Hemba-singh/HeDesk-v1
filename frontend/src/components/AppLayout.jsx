@@ -17,6 +17,7 @@ import {
   BarChart3,
   ListOrdered,
   Search,
+  ChevronUp,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import SearchPalette from "./SearchPalette";
@@ -30,6 +31,10 @@ const ALL_NAV = [
   { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor"] },
   { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor"] },
   { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor", "receptionist"] },
+];
+
+// Account-level links, shown inside the expandable profile menu at the bottom of the sidebar
+const PROFILE_NAV = [
   { to: "/team", label: "Team", icon: UsersRound, testid: "nav-team", roles: ["admin", "doctor"] },
   { to: "/billing/upgrade", label: "Subscription", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor"] },
   { to: "/settings", label: "Settings", icon: SettingsIcon, testid: "nav-settings", roles: ["admin", "doctor"] },
@@ -40,8 +45,10 @@ export default function AppLayout({ children }) {
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const navItems = ALL_NAV.filter((n) => !user?.role || n.roles.includes(user.role));
+  const profileItems = PROFILE_NAV.filter((n) => !user?.role || n.roles.includes(user.role));
 
   const handleLogout = async () => {
     await logout();
@@ -112,9 +119,52 @@ export default function AppLayout({ children }) {
         ))}
       </nav>
 
-      <div className="p-4 border-t border-slate-200">
-        <div className="flex items-center gap-3 mb-3">
-          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center text-white font-semibold">
+      <div className="p-3 border-t border-slate-200">
+        {profileOpen && (
+          <div className="mb-2 space-y-1" data-testid="profile-menu">
+            {profileItems.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                data-testid={item.testid}
+                onClick={() => {
+                  setMobileOpen(false);
+                  setProfileOpen(false);
+                }}
+                className={({ isActive }) =>
+                  `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
+                    isActive
+                      ? "bg-blue-50 text-blue-700"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  }`
+                }
+              >
+                <item.icon className="w-5 h-5" strokeWidth={1.75} />
+                {item.label}
+              </NavLink>
+            ))}
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-red-50 hover:text-red-600 transition-colors"
+              data-testid="logout-btn"
+            >
+              <LogOut className="w-5 h-5" strokeWidth={1.75} />
+              Logout
+            </button>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setProfileOpen((v) => !v)}
+          aria-expanded={profileOpen}
+          className={`w-full flex items-center gap-3 px-2 py-2 rounded-lg transition-colors text-left ${
+            profileOpen ? "bg-slate-100" : "hover:bg-slate-50"
+          }`}
+          data-testid="profile-toggle"
+        >
+          <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center text-white font-semibold shrink-0">
             {user?.name?.charAt(0)?.toUpperCase() || "U"}
           </div>
           <div className="flex-1 min-w-0">
@@ -123,17 +173,12 @@ export default function AppLayout({ children }) {
             </div>
             <div className="text-xs text-slate-500 capitalize">{user?.role}</div>
           </div>
-        </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={handleLogout}
-          className="w-full justify-start text-slate-600 hover:text-red-600 hover:bg-red-50"
-          data-testid="logout-btn"
-        >
-          <LogOut className="w-4 h-4 mr-2" />
-          Logout
-        </Button>
+          <ChevronUp
+            className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+              profileOpen ? "" : "rotate-180"
+            }`}
+          />
+        </button>
       </div>
     </aside>
   );
