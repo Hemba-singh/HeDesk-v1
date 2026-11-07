@@ -187,14 +187,16 @@ class TestQueueStatusUpdate:
 
 
 class TestCallNext:
-    def test_call_next_promotes_waiting_to_in_progress(self, doctor_session):
+    """Queue v2: CALL NEXT only calls — completing a consultation is an explicit action.
+    The old one-click 'complete + promote' behaviour now lives at /queue/call-next-legacy."""
+
+    def test_call_next_calls_waiting_patient(self, doctor_session):
         sess, user = doctor_session
-        # ensure clean queue by marking any in_progress as done first
+        # start clean: complete anything still open for this doctor
         q = sess.get(f"{API}/queue/today", params={"doctor_id": user["user_id"]}, timeout=20).json()
         if q.get("now_serving"):
             sess.put(f"{API}/appointments/{q['now_serving']['appointment_id']}/queue-status",
                      json={"queue_status": "done"}, timeout=20)
-        # also mark all current waiting as done so we start clean
         for w in sess.get(f"{API}/queue/today", params={"doctor_id": user["user_id"]}, timeout=20).json().get("waiting", []):
             sess.put(f"{API}/appointments/{w['appointment_id']}/queue-status",
                      json={"queue_status": "done"}, timeout=20)
@@ -206,24 +208,29 @@ class TestCallNext:
         r = sess.post(f"{API}/queue/call-next", params={"doctor_id": user["user_id"]}, timeout=20)
         assert r.status_code == 200, f"{r.status_code} {r.text}"
         d = r.json()
-        assert d["now_serving"] is not None
-        assert d["now_serving"]["queue_status"] == "in_progress"
-        # The one with lower queue_number (w1) should be served first
-        assert d["now_serving"]["appointment_id"] == w1["appointment_id"]
+        assert d["called"] is not None
+        assert d["called"]["queue_status"] == "called"
+        # lowest token first
+        assert d["called"]["appointment_id"] == w1["appointment_id"]
 
-        # call-next again — moves w1 to done, promotes w2
+        # calling again while someone is already called must be refused
         r2 = sess.post(f"{API}/queue/call-next", params={"doctor_id": user["user_id"]}, timeout=20)
-        assert r2.status_code == 200
-        d2 = r2.json()
-        assert d2["now_serving"]["appointment_id"] == w2["appointment_id"]
-        assert d2["previous_done"]["appointment_id"] == w1["appointment_id"]
+        assert r2.status_code == 409
 
-        # call-next when empty — finishes w2, returns null now_serving
+        # start + complete w1 explicitly, then w2 can be called
+        assert sess.post(f"{API}/queue/{w1['appointment_id']}/start", timeout=20).status_code == 200
+        assert sess.post(f"{API}/queue/{w1['appointment_id']}/complete", timeout=20).status_code == 200
         r3 = sess.post(f"{API}/queue/call-next", params={"doctor_id": user["user_id"]}, timeout=20)
         assert r3.status_code == 200
-        d3 = r3.json()
-        assert d3["now_serving"] is None
-        assert d3["previous_done"]["appointment_id"] == w2["appointment_id"]
+        assert r3.json()["called"]["appointment_id"] == w2["appointment_id"]
+
+        # clean up w2 and confirm the empty-queue response
+        sess.post(f"{API}/queue/{w2['appointment_id']}/start", timeout=20)
+        sess.post(f"{API}/queue/{w2['appointment_id']}/complete", timeout=20)
+        r4 = sess.post(f"{API}/queue/call-next", params={"doctor_id": user["user_id"]}, timeout=20)
+        assert r4.status_code == 200
+        assert r4.json()["called"] is None
+        assert r4.json()["queue_empty"] is True
 
 
 class TestPhaseARegression:

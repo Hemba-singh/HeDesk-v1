@@ -12,7 +12,7 @@ from pydantic import BaseModel
 async def list_invoices(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
-    user: dict = Depends(require_admin_or_doctor),
+    user: dict = Depends(require_billing_access),
 ):
     query = clinic_filter(user)
     total = await db.invoices.count_documents(query)
@@ -26,7 +26,7 @@ async def list_invoices(
     return {"items": invoices, "total": total, "skip": skip, "limit": limit}
 
 @api_router.post("/invoices/{invoice_id}/duplicate")
-async def duplicate_invoice(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+async def duplicate_invoice(invoice_id: str, user: dict = Depends(require_billing_access)):
     """Create a new draft (unpaid) invoice cloned from an existing one. Used by the
     Billing 'Duplicate' Quick Action for repeat consultations / recurring charges."""
     src = await db.invoices.find_one(
@@ -57,14 +57,28 @@ async def duplicate_invoice(invoice_id: str, user: dict = Depends(require_admin_
 async def update_invoice_status(
     invoice_id: str,
     payload: InvoiceUpdate,
-    user: dict = Depends(require_admin_or_doctor),
+    user: dict = Depends(require_billing_access),
 ):
     inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    update_doc = {"status": payload.status}
-    if payload.status == "paid":
+    target = _canonical_invoice_status(payload.status)
+    if inv.get("status") == "cancelled" and target != "cancelled":
+        raise HTTPException(status_code=400, detail="Invoice is cancelled — create a new invoice instead")
+
+    update_doc = {"status": target}
+    settle_entry = None
+    if target == "cancelled":
+        if float(inv.get("paid_amount") or 0) > 0:
+            raise HTTPException(status_code=400, detail="Invoice already has payments — cannot cancel")
+        update_doc.update({
+            "cancelled_at": datetime.now(timezone.utc).isoformat(),
+            "cancelled_by": user.get("user_id"),
+            "cancel_reason": payload.cancel_reason,
+            "balance_due": 0,
+        })
+    elif target == "paid":
         now_iso = datetime.now(timezone.utc).isoformat()
         update_doc["paid_at"] = now_iso
         if payload.payment_method:
@@ -73,17 +87,19 @@ async def update_invoice_status(
         balance = float(inv.get("balance_due", inv.get("amount", 0)))
         if balance > 0:
             method = payload.payment_method or "cash"
-            update_doc["payments"] = list(inv.get("payments") or []) + [{
-                "method": method,
+            settle_entry = {
+                "method": method if method != "mixed" else "cash",
                 "amount": balance,
                 "paid_at": now_iso,
-            }]
+                "received_by": user.get("user_id"),
+            }
+            update_doc["payments"] = list(inv.get("payments") or []) + [settle_entry]
             update_doc["paid_amount"] = round(float(inv.get("paid_amount") or 0) + balance, 2)
             update_doc["balance_due"] = 0
         if not inv.get("token_number"):
             update_doc["token_number"] = await _next_token_number(user["clinic_id"])
             update_doc["token_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    elif payload.status == "unpaid":
+    elif target in ("unpaid", "draft"):
         # Clearing paid state — drop payments + token (rarely used; mostly for corrections)
         update_doc["payments"] = []
         update_doc["paid_amount"] = 0
@@ -93,36 +109,104 @@ async def update_invoice_status(
         {"invoice_id": invoice_id, "clinic_id": user["clinic_id"]},
         {"$set": update_doc},
     )
+    if settle_entry:
+        await _record_payment_ledger(user, inv, settle_entry)
+    await log_audit(user, f"billing.invoice_{target}", "invoice", invoice_id, {
+        "patient_id": inv.get("patient_id"), "payment_method": payload.payment_method,
+    })
+    if inv.get("appointment_id") or inv.get("visit_id"):
+        await bump_queue_version(user["clinic_id"])
     inv = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
     return inv
 
 
 class InvoicePaymentRecord(BaseModel):
-    method: Literal["cash", "upi", "card", "bank_transfer"]
+    method: Literal["cash", "upi", "card", "bank_transfer", "other"]
     amount: float
     ref: Optional[str] = None
+    transaction_reference: Optional[str] = None  # UTR / txn id (alias of `ref`)
+    client_payment_id: Optional[str] = None      # idempotency key — blocks duplicate rows
+
+
+PARTIAL_STATUSES = ("partial", "partially_paid")
+
+
+def _canonical_invoice_status(status: Optional[str]) -> Optional[str]:
+    """`partially_paid` (spec vocabulary) and `partial` (stored value) are the same state."""
+    if status == "partially_paid":
+        return "partial"
+    return status
+
+
+async def _record_payment_ledger(user: dict, invoice: dict, entry: dict) -> str:
+    """Append to the `payments` ledger — the source of truth for money received.
+    Fields per spec: invoice_id, amount, payment_method, transaction_reference, paid_at, received_by."""
+    payment_id = f"pay_{uuid.uuid4().hex[:12]}"
+    await db.payments.insert_one({
+        "payment_id": payment_id,
+        "clinic_id": user["clinic_id"],
+        "invoice_id": invoice["invoice_id"],
+        "visit_id": invoice.get("visit_id"),
+        "patient_id": invoice.get("patient_id"),
+        "amount": float(entry["amount"]),
+        "payment_method": entry["method"],
+        "transaction_reference": entry.get("ref"),
+        "paid_at": entry["paid_at"],
+        "received_by": user.get("user_id"),
+        "received_by_name": user.get("name"),
+        "client_payment_id": entry.get("client_payment_id"),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await log_audit(user, "billing.payment_recorded", "payment", payment_id, {
+        "invoice_id": invoice["invoice_id"],
+        "amount": float(entry["amount"]),
+        "payment_method": entry["method"],
+        "transaction_reference": entry.get("ref"),
+    })
+    return payment_id
 
 
 @api_router.post("/invoices/{invoice_id}/payments")
-async def record_payment(invoice_id: str, payload: InvoicePaymentRecord, user: dict = Depends(require_admin_or_doctor)):
-    """Record a (partial) payment. Updates balance_due, payments[], paid_amount, status."""
+async def record_payment(invoice_id: str, payload: InvoicePaymentRecord, user: dict = Depends(require_billing_access)):
+    """Record a (partial) payment. Updates balance_due, payments[], paid_amount, status
+    and appends to the `payments` ledger. Independent of queue/consultation status."""
     inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
+    if inv.get("status") == "cancelled":
+        raise HTTPException(status_code=400, detail="Invoice is cancelled — cannot take payment")
     if payload.amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be > 0")
+
+    # Idempotency: the same client_payment_id can never create two ledger rows
+    if payload.client_payment_id:
+        dup = await db.payments.find_one(
+            {"clinic_id": user["clinic_id"], "client_payment_id": payload.client_payment_id}, {"_id": 0}
+        )
+        if dup:
+            return await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
 
     now_iso = datetime.now(timezone.utc).isoformat()
     total = float(inv.get("total", inv.get("amount", 0)))
     paid = float(inv.get("paid_amount", 0))
+    balance = round(max(total - paid, 0), 2)
+    if payload.amount > balance + 0.01:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Amount exceeds balance due ({balance}). Adjust the amount or edit the invoice.",
+        )
+    ref = payload.transaction_reference or payload.ref
     new_paid = round(paid + payload.amount, 2)
     new_balance = round(max(total - new_paid, 0), 2)
-    new_payments = list(inv.get("payments") or []) + [{
+    entry = {
         "method": payload.method,
         "amount": float(payload.amount),
-        "ref": payload.ref,
+        "ref": ref,
         "paid_at": now_iso,
-    }]
+        "received_by": user.get("user_id"),
+        "client_payment_id": payload.client_payment_id,
+    }
+    new_payments = list(inv.get("payments") or []) + [entry]
     methods = list({p["method"] for p in new_payments})
     headline_method = "mixed" if len(methods) > 1 else methods[0]
     status = "paid" if new_paid + 0.01 >= total else "partial"
@@ -138,8 +222,55 @@ async def record_payment(invoice_id: str, payload: InvoicePaymentRecord, user: d
         update_doc["token_number"] = await _next_token_number(user["clinic_id"])
         update_doc["token_date"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     await db.invoices.update_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"$set": update_doc})
+    await _record_payment_ledger(user, inv, entry)
+    if inv.get("appointment_id") or inv.get("visit_id"):
+        # Reception boards show billing state next to the queue entry
+        await bump_queue_version(user["clinic_id"])
     fresh = await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
     return fresh
+
+
+@api_router.get("/invoices/{invoice_id}/payments")
+async def list_invoice_payments(invoice_id: str, user: dict = Depends(require_billing_access)):
+    """Payment ledger for an invoice (amount, method, UTR/reference, who collected it)."""
+    inv = await db.invoices.find_one(
+        {"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0, "invoice_id": 1}
+    )
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    rows = await db.payments.find(
+        {"clinic_id": user["clinic_id"], "invoice_id": invoice_id}, {"_id": 0}
+    ).sort("paid_at", 1).to_list(200)
+    return {"invoice_id": invoice_id, "payments": rows, "count": len(rows)}
+
+
+@api_router.post("/invoices/{invoice_id}/cancel")
+async def cancel_invoice(invoice_id: str, user: dict = Depends(require_billing_access)):
+    """Cancel an invoice. Refused once money has been received (issue a refund/credit
+    note instead) so the payment ledger always reconciles."""
+    inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if float(inv.get("paid_amount") or 0) > 0:
+        raise HTTPException(status_code=400, detail="Invoice already has payments — cannot cancel")
+    if inv.get("status") == "cancelled":
+        return inv
+    await db.invoices.update_one(
+        {"invoice_id": invoice_id, "clinic_id": user["clinic_id"]},
+        {"$set": {
+            "status": "cancelled",
+            "cancelled_at": datetime.now(timezone.utc).isoformat(),
+            "cancelled_by": user.get("user_id"),
+            "balance_due": 0,
+        }},
+    )
+    await log_audit(user, "billing.invoice_cancelled", "invoice", invoice_id, {
+        "patient_id": inv.get("patient_id"), "total": inv.get("total", inv.get("amount")),
+    })
+    if inv.get("appointment_id") or inv.get("visit_id"):
+        await bump_queue_version(user["clinic_id"])
+    return await db.invoices.find_one({"invoice_id": invoice_id}, {"_id": 0})
+
 
 def _compute_invoice_totals(items, discount, tax_pct):
     """Compute subtotal → discount → tax → total. Returns (subtotal, discount_amount, tax_amount, total, normalized_items)."""
@@ -191,7 +322,7 @@ async def _next_token_number(clinic_id: str) -> int:
 
 
 @api_router.post("/invoices")
-async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_admin_or_doctor)):
+async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_billing_access)):
     """Create a standalone invoice. Supports both legacy flat-amount payloads and the
     new rich shape (items + discount + tax + payments) used by the Billing v2 UI.
     Auto-generates a `token_number` on full or partial payment."""
@@ -238,7 +369,7 @@ async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_ad
         methods = list({p["method"] for p in payments})
         headline_method = "mixed" if len(methods) > 1 else methods[0]
     else:
-        status = payload.status or "unpaid"
+        status = _canonical_invoice_status(payload.status) or "unpaid"
         headline_method = payload.payment_method
         if status == "paid" and headline_method and total > 0:
             # Legacy compat: single-method, full-paid via payment_method
@@ -251,9 +382,20 @@ async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_ad
 
     now_iso = datetime.now(timezone.utc).isoformat()
     invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
+
+    # Link the invoice to the encounter it belongs to: Patient → Visit → Invoice → Payments
+    visit_id = payload.visit_id
+    appointment_id = payload.appointment_id
+    if appointment_id and not visit_id:
+        apt = await db.appointments.find_one(
+            {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0, "visit_id": 1}
+        )
+        visit_id = (apt or {}).get("visit_id")
+
     doc = {
         "invoice_id": invoice_id,
-        "visit_id": None,
+        "visit_id": visit_id,
+        "appointment_id": appointment_id,
         "patient_id": payload.patient_id,
         "patient_name": patient["name"],
         "clinic_id": user["clinic_id"],
@@ -283,6 +425,26 @@ async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_ad
         doc["notes"] = payload.notes
 
     await db.invoices.insert_one(doc)
+    doc.pop("_id", None)
+
+    # Ledger rows for any money collected up-front
+    for p in payments:
+        await _record_payment_ledger(user, doc, {
+            "method": p["method"],
+            "amount": p["amount"],
+            "ref": p.get("ref"),
+            "paid_at": p.get("paid_at") or now_iso,
+        })
+    await log_audit(user, "billing.invoice_created", "invoice", invoice_id, {
+        "patient_id": payload.patient_id, "total": total, "status": status,
+        "visit_id": visit_id, "appointment_id": appointment_id,
+    })
+    if appointment_id:
+        await db.appointments.update_one(
+            {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]},
+            {"$set": {"invoice_id": invoice_id}},
+        )
+        await bump_queue_version(user["clinic_id"])
 
     # Bump service usage counters for "Recent" list
     try:
@@ -291,11 +453,10 @@ async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_ad
     except Exception:
         pass
 
-    doc.pop("_id", None)
     return doc
 
 @api_router.get("/billing/summary")
-async def billing_summary(user: dict = Depends(require_admin_or_doctor)):
+async def billing_summary(user: dict = Depends(require_billing_access)):
     # Single aggregation pipeline replaces fetching all invoices into memory
     clinic_q = clinic_filter(user)
     pipeline = [
@@ -489,7 +650,7 @@ async def _ensure_invoice_share_token(invoice_id: str) -> str:
     return token
 
 @api_router.get("/invoices/{invoice_id}/share")
-async def get_invoice_share(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+async def get_invoice_share(invoice_id: str, user: dict = Depends(require_billing_access)):
     inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
@@ -809,7 +970,7 @@ async def download_prescription_pdf(prescription_id: str, user: dict = Depends(g
     )
 
 @api_router.get("/invoices/{invoice_id}/pdf")
-async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_billing_access)):
     inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
@@ -1024,7 +1185,7 @@ def _generate_prescription_docx_bytes(presc: dict, clinic: dict, patient: dict, 
     buf = io.BytesIO(); doc.save(buf); buf.seek(0); return buf.read()
 
 @api_router.get("/invoices/{invoice_id}/docx")
-async def download_invoice_docx(invoice_id: str, user: dict = Depends(require_admin_or_doctor)):
+async def download_invoice_docx(invoice_id: str, user: dict = Depends(require_billing_access)):
     inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")

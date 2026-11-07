@@ -286,10 +286,20 @@ async def create_walk_in(payload: WalkInCreate, user: dict = Depends(get_current
         "type": "walk_in",
         "queue_number": queue_number,
         "queue_status": "waiting",
+        "queue_date": today,
+        "priority": False,
+        "position": await next_queue_position(user["clinic_id"]),
+        "checked_in_at": now_iso,
+        "checked_in_by": user["user_id"],
         "created_at": now_iso,
     }
     await db.appointments.insert_one(doc)
     doc.pop("_id", None)
+    await bump_queue_version(user["clinic_id"])
+    await log_audit(user, "queue.check_in", "queue_entry", appointment_id, {
+        "patient_id": payload.patient_id, "doctor_id": doctor_id,
+        "token_number": queue_number, "source": "walk_in",
+    })
     return doc
 
 @api_router.put("/appointments/{appointment_id}/reschedule")
@@ -345,36 +355,29 @@ async def get_today_queue(
     doctor_id: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
-    """Today's queue for a doctor (or all doctors in clinic if not specified)."""
+    """Legacy queue read API (kept for older clients / the patient app).
+    The live clinic board is `GET /api/queue/board` (see routes/queue.py)."""
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
-    start, end, _today = _today_iso_bounds()
-    query = {
-        "clinic_id": user["clinic_id"],
-        "date_time": {"$gte": start, "$lte": end},
-        "queue_status": {"$exists": True, "$ne": None},
-    }
-    if doctor_id:
-        query["doctor_id"] = doctor_id
+    query = queue_today_query(user["clinic_id"], doctor_id)
 
     appts = await db.appointments.find(query, {"_id": 0}).to_list(500)
+    for a in appts:
+        a["queue_status"] = normalize_queue_status(a.get("queue_status"))
 
-    # Order: in_progress first, then waiting (by queue_number for walk-ins; by date_time for scheduled),
-    # then skipped, then done (newest first)
+    # Order: active first, then waiting (priority/position aware), then skipped, then completed
     def sort_key(a):
         st = a.get("queue_status", "waiting")
-        rank = {"in_progress": 0, "waiting": 1, "skipped": 2, "done": 3}.get(st, 4)
-        if a.get("type") == "walk_in":
-            secondary = (0, a.get("queue_number") or 0)
-        else:
-            secondary = (1, a.get("date_time") or "")
-        return (rank, secondary)
+        rank = {"in_consultation": 0, "called": 1, "waiting": 2, "skipped": 3, "completed": 4}.get(st, 5)
+        return (rank, queue_sort_key(a))
     appts.sort(key=sort_key)
 
-    now_serving = next((a for a in appts if a.get("queue_status") == "in_progress"), None)
+    now_serving = next((a for a in appts if a.get("queue_status") == "in_consultation"), None)
+    if not now_serving:
+        now_serving = next((a for a in appts if a.get("queue_status") == "called"), None)
     waiting = [a for a in appts if a.get("queue_status") == "waiting"]
     skipped = [a for a in appts if a.get("queue_status") == "skipped"]
-    done = [a for a in appts if a.get("queue_status") == "done"]
+    done = [a for a in appts if a.get("queue_status") == "completed"]
     return {
         "doctor_id": doctor_id,
         "now_serving": now_serving,
@@ -399,10 +402,24 @@ async def check_in_appointment(appointment_id: str, user: dict = Depends(get_cur
         raise HTTPException(status_code=404, detail="Appointment not found")
     if apt.get("status") != "scheduled":
         raise HTTPException(status_code=400, detail="Only scheduled appointments can be checked in")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    _s, _e, today = _today_iso_bounds()
     await db.appointments.update_one(
         {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]},
-        {"$set": {"queue_status": "waiting", "checked_in_at": datetime.now(timezone.utc).isoformat()}},
+        {"$set": {
+            "queue_status": "waiting",
+            "queue_date": today,
+            "position": apt.get("position") or await next_queue_position(user["clinic_id"]),
+            "priority": bool(apt.get("priority")),
+            "checked_in_at": now_iso,
+            "checked_in_by": user["user_id"],
+            "queue_updated_at": now_iso,
+        }},
     )
+    await bump_queue_version(user["clinic_id"])
+    await log_audit(user, "queue.check_in", "queue_entry", appointment_id, {
+        "patient_id": apt.get("patient_id"), "doctor_id": apt.get("doctor_id"), "source": "appointment",
+    })
     return await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
 
 @api_router.put("/appointments/{appointment_id}/queue-status")
@@ -411,70 +428,87 @@ async def set_queue_status(
     payload: QueueStatusUpdate,
     user: dict = Depends(get_current_user),
 ):
+    """Legacy direct status setter. Stores the canonical status but answers in the
+    legacy vocabulary so existing clients keep working. Prefer the explicit
+    /api/queue/{id}/{action} endpoints — they are concurrency-safe and audited."""
     apt = await db.appointments.find_one(
         {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
     )
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")
-    updates = {"queue_status": payload.queue_status}
-    # When marking 'done', also flip status to 'completed' for analytics consistency
-    if payload.queue_status == "done":
+    canonical = normalize_queue_status(payload.queue_status)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updates = {"queue_status": canonical, "queue_updated_at": now_iso}
+    if canonical == "completed":
         updates["status"] = "completed"
-        updates["completed_at"] = datetime.now(timezone.utc).isoformat()
-    elif payload.queue_status == "in_progress":
-        updates["serving_started_at"] = datetime.now(timezone.utc).isoformat()
+        updates["completed_at"] = now_iso
+    elif canonical == "in_consultation":
+        updates["serving_started_at"] = now_iso
+        updates["consultation_started_at"] = now_iso
+    elif canonical == "called":
+        updates["called_at"] = now_iso
+    elif canonical == "skipped":
+        updates["skipped_at"] = now_iso
+    elif canonical == "cancelled":
+        updates["cancelled_at"] = now_iso
+        updates["status"] = "cancelled"
     await db.appointments.update_one(
         {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]},
         {"$set": updates},
     )
-    return await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
+    await bump_queue_version(user["clinic_id"])
+    await log_audit(user, f"queue.set_status.{canonical}", "queue_entry", appointment_id, {
+        "patient_id": apt.get("patient_id"),
+    })
+    fresh = await db.appointments.find_one({"appointment_id": appointment_id}, {"_id": 0})
+    fresh["queue_status"] = legacy_queue_status(fresh.get("queue_status"))
+    return fresh
 
-@api_router.post("/queue/call-next")
+@api_router.post("/queue/call-next-legacy")
 async def call_next_in_queue(
     doctor_id: str = Query(...),
     user: dict = Depends(get_current_user),
 ):
-    """Move current in_progress → done, then promote the next 'waiting' → 'in_progress'.
-    Returns the new now_serving appointment (or null if queue empty)."""
+    """DEPRECATED legacy behaviour: completes the current consultation and promotes
+    the next waiting patient in one click. Superseded by POST /api/queue/call-next
+    (which never auto-completes) — kept only so older clients don't break."""
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
-    start, end, _today = _today_iso_bounds()
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    # 1) Finish current in_progress (if any)
+    # 1) Finish current consultation (if any)
     current = await db.appointments.find_one({
-        "clinic_id": user["clinic_id"],
-        "doctor_id": doctor_id,
-        "date_time": {"$gte": start, "$lte": end},
-        "queue_status": "in_progress",
+        **queue_today_query(user["clinic_id"], doctor_id),
+        "queue_status": {"$in": ["in_consultation", "called"]},
     }, {"_id": 0})
     if current:
         await db.appointments.update_one(
             {"appointment_id": current["appointment_id"]},
-            {"$set": {"queue_status": "done", "status": "completed", "completed_at": now_iso}},
+            {"$set": {"queue_status": "completed", "status": "completed", "completed_at": now_iso}},
         )
+        current["queue_status"] = legacy_queue_status(current.get("queue_status"))
 
-    # 2) Find next 'waiting' — walk-ins first by queue_number, else by earliest date_time
+    # 2) Promote the next waiting patient (priority/position aware)
     waiting = await db.appointments.find({
-        "clinic_id": user["clinic_id"],
-        "doctor_id": doctor_id,
-        "date_time": {"$gte": start, "$lte": end},
+        **queue_today_query(user["clinic_id"], doctor_id),
         "queue_status": "waiting",
     }, {"_id": 0}).to_list(500)
+    await bump_queue_version(user["clinic_id"])
     if not waiting:
         return {"now_serving": None, "previous_done": current}
 
-    def sort_key(a):
-        if a.get("type") == "walk_in":
-            return (0, a.get("queue_number") or 0)
-        return (1, a.get("date_time") or "")
-    waiting.sort(key=sort_key)
+    waiting.sort(key=queue_sort_key)
     nxt = waiting[0]
     await db.appointments.update_one(
         {"appointment_id": nxt["appointment_id"]},
-        {"$set": {"queue_status": "in_progress", "serving_started_at": now_iso}},
+        {"$set": {
+            "queue_status": "in_consultation",
+            "serving_started_at": now_iso,
+            "consultation_started_at": now_iso,
+        }},
     )
     nxt = await db.appointments.find_one({"appointment_id": nxt["appointment_id"]}, {"_id": 0})
+    nxt["queue_status"] = legacy_queue_status(nxt.get("queue_status"))
     return {"now_serving": nxt, "previous_done": current}
 
 

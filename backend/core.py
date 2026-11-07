@@ -233,7 +233,31 @@ class WalkInCreate(BaseModel):
     reason: str = ""
 
 class QueueStatusUpdate(BaseModel):
-    queue_status: Literal["waiting", "in_progress", "done", "skipped"]
+    # Accepts both the legacy vocabulary and the canonical lifecycle values.
+    queue_status: Literal[
+        "waiting", "in_progress", "done", "skipped",
+        "called", "in_consultation", "completed", "cancelled",
+    ]
+
+
+class QueueAssignDoctor(BaseModel):
+    doctor_id: str
+
+
+class QueuePriorityUpdate(BaseModel):
+    priority: bool = True
+    reason: Optional[str] = None
+
+
+class QueueReorder(BaseModel):
+    appointment_ids: List[str]
+
+
+class QueueCheckIn(BaseModel):
+    patient_id: str
+    doctor_id: Optional[str] = None
+    reason: Optional[str] = ""
+    priority: bool = False
 
 class RescheduleRequest(BaseModel):
     date_time: str
@@ -253,8 +277,9 @@ class AppointmentStatusUpdate(BaseModel):
     status: Literal["scheduled", "completed", "cancelled", "no_show"]
 
 class InvoiceUpdate(BaseModel):
-    status: Literal["paid", "unpaid"]
+    status: Literal["draft", "paid", "unpaid", "partial", "partially_paid", "cancelled"]
     payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "mixed"]] = None
+    cancel_reason: Optional[str] = None
 
 class InvoiceLineItem(BaseModel):
     description: str
@@ -268,9 +293,9 @@ class InvoiceDiscount(BaseModel):
     value: float = 0
 
 class InvoicePayment(BaseModel):
-    method: Literal["cash", "upi", "card", "bank_transfer"]
+    method: Literal["cash", "upi", "card", "bank_transfer", "other"]
     amount: float
-    ref: Optional[str] = None  # txn ref/last4
+    ref: Optional[str] = None  # txn ref/last4/UTR
     paid_at: Optional[str] = None  # ISO; defaults to now
 
 class InvoiceCreate(BaseModel):
@@ -280,9 +305,12 @@ class InvoiceCreate(BaseModel):
     discount: Optional[InvoiceDiscount] = None
     tax_pct: Optional[float] = 0
     payments: Optional[List[InvoicePayment]] = None
-    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "mixed"]] = None
-    status: Optional[Literal["paid", "unpaid", "partial"]] = "unpaid"
+    payment_method: Optional[Literal["cash", "upi", "card", "bank_transfer", "other", "mixed"]] = None
+    status: Optional[Literal["draft", "paid", "unpaid", "partial", "partially_paid"]] = "unpaid"
     notes: Optional[str] = None
+    # Links back to the encounter this invoice belongs to (Patient → Visit → Invoice → Payments)
+    visit_id: Optional[str] = None
+    appointment_id: Optional[str] = None
 
 class ServiceCreate(BaseModel):
     name: str
@@ -392,6 +420,49 @@ async def require_admin_or_doctor(user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     return user
 
+async def require_billing_access(user: dict = Depends(get_current_user)):
+    """Invoices + payment collection. Reception collects money at the front desk,
+    so receptionists are included alongside admin/doctor."""
+    if user.get("role") not in ("admin", "doctor", "receptionist", "super_admin"):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    return user
+
+async def require_queue_control(user: dict = Depends(get_current_user)):
+    """CALL NEXT / START / SKIP / RECALL / COMPLETE — the doctor drives the queue."""
+    if user.get("role") not in ("doctor", "admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only the doctor or an admin can control the queue")
+    return user
+
+async def require_queue_manage(user: dict = Depends(get_current_user)):
+    """Queue preparation — check-in, doctor assignment, priority, reordering."""
+    if user.get("role") not in ("admin", "receptionist", "super_admin"):
+        raise HTTPException(status_code=403, detail="Only reception or an admin can manage queue order")
+    return user
+
+
+# ----------------------- Audit trail -----------------------
+async def log_audit(user: dict, action: str, entity_type: str, entity_id: str, meta: Optional[dict] = None):
+    """Append a staff action to db.audit_logs (same collection the patient-app API uses).
+
+    Never raises — auditing must not break a clinical workflow.
+    """
+    try:
+        await db.audit_logs.insert_one({
+            "audit_id": f"aud_{uuid.uuid4().hex[:12]}",
+            "event": action,
+            "source": "staff",
+            "clinic_id": user.get("clinic_id"),
+            "user_id": user.get("user_id"),
+            "user_name": user.get("name"),
+            "role": user.get("role"),
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "meta": meta or {},
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+    except Exception as e:  # pragma: no cover - audit is best-effort
+        logger.warning(f"Audit log failed for {action}/{entity_id}: {e}")
+
 # ----------------------- Slug helpers -----------------------
 def _slugify(name: str) -> str:
     """Convert clinic name to URL-safe slug."""
@@ -485,6 +556,90 @@ def _minutes_to_hhmm(mins: int) -> str:
 def _today_iso_bounds():
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     return f"{today}T00:00:00", f"{today}T23:59:59", today
+
+
+# Canonical queue lifecycle. `in_progress` / `done` are the legacy values still
+# present on older appointment documents and in the legacy API surface.
+QUEUE_STATUSES = ["waiting", "called", "in_consultation", "completed", "skipped", "cancelled"]
+LEGACY_TO_CANONICAL = {"in_progress": "in_consultation", "done": "completed"}
+CANONICAL_TO_LEGACY = {
+    "waiting": "waiting",
+    "called": "waiting",          # legacy clients only knew waiting/in_progress/done/skipped
+    "in_consultation": "in_progress",
+    "completed": "done",
+    "skipped": "skipped",
+    "cancelled": "skipped",
+}
+QUEUE_ACTIVE_STATUSES = ["waiting", "called", "in_consultation"]
+
+
+def normalize_queue_status(status: Optional[str]) -> Optional[str]:
+    """Map any accepted queue status (legacy or canonical) to the canonical value."""
+    if not status:
+        return status
+    return LEGACY_TO_CANONICAL.get(status, status)
+
+
+def legacy_queue_status(status: Optional[str]) -> Optional[str]:
+    """Map a canonical status back to the legacy vocabulary for old API responses."""
+    if not status:
+        return status
+    return CANONICAL_TO_LEGACY.get(status, status)
+
+
+def queue_today_query(clinic_id: str, doctor_id: Optional[str] = None) -> dict:
+    """Match today's queue entries. Handles both new docs (queue_date) and legacy
+    docs that only carry date_time."""
+    start, end, today = _today_iso_bounds()
+    q = {
+        "clinic_id": clinic_id,
+        "queue_status": {"$exists": True, "$ne": None},
+        "$or": [
+            {"queue_date": today},
+            {"queue_date": {"$exists": False}, "date_time": {"$gte": start, "$lte": end}},
+        ],
+    }
+    if doctor_id:
+        q["doctor_id"] = doctor_id
+    return q
+
+
+def queue_sort_key(a: dict):
+    """Priority first, then explicit position, then walk-in token / appointment time."""
+    priority = 0 if a.get("priority") else 1
+    position = a.get("position")
+    if position is None:
+        position = 10_000 + (a.get("queue_number") or 0)
+    if a.get("type") == "walk_in":
+        secondary = (0, a.get("queue_number") or 0)
+    else:
+        secondary = (1, a.get("date_time") or "")
+    return (priority, position, secondary)
+
+
+async def bump_queue_version(clinic_id: str) -> int:
+    """Increment the clinic's queue revision. The SSE stream watches this counter so
+    every connected reception/doctor screen refreshes the instant anything changes."""
+    doc = await db.queue_versions.find_one_and_update(
+        {"clinic_id": clinic_id},
+        {"$inc": {"version": 1}, "$set": {"updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+        return_document=True,
+    )
+    if not doc or "version" not in doc:
+        doc = await db.queue_versions.find_one({"clinic_id": clinic_id})
+    return int((doc or {}).get("version") or 1)
+
+
+async def get_queue_version(clinic_id: str) -> int:
+    doc = await db.queue_versions.find_one({"clinic_id": clinic_id}, {"_id": 0, "version": 1})
+    return int((doc or {}).get("version") or 0)
+
+
+async def next_queue_position(clinic_id: str) -> int:
+    """Next free position for today's queue (1-based)."""
+    count = await db.appointments.count_documents(queue_today_query(clinic_id))
+    return count + 1
 
 
 # ----------------------- Shared MSG91 helpers -----------------------

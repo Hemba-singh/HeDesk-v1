@@ -36,6 +36,7 @@ from routes import (
     templates,      # /templates/* — clinic-uploaded DOCX templates + render/preview
     services,       # /services/* — clinic services catalog + favorites/recents
     billing_v2,     # /services/suggest, /invoices/recent, /billing/draft — Phase 2+3
+    queue,          # /queue/board, /queue/stream (SSE), /queue/{id}/{call,start,skip,recall,complete,cancel}
     whatsapp,       # /whatsapp/* — WaSender WhatsApp auto-send
 )
 
@@ -109,6 +110,21 @@ async def on_startup():
         await db.patient_app_users.create_index("email", unique=True)
         await db.audit_logs.create_index("created_at")
         await db.audit_logs.create_index([("event", 1), ("created_at", -1)])
+        # Queue engine v2 + payment ledger
+        await db.appointments.create_index([("clinic_id", 1), ("queue_date", 1), ("queue_status", 1)])
+        await db.appointments.create_index([("clinic_id", 1), ("doctor_id", 1), ("queue_date", 1)])
+        await db.queue_versions.create_index("clinic_id", unique=True)
+        await db.queue_token_counters.create_index([("clinic_id", 1), ("doctor_id", 1), ("date", 1)], unique=True)
+        await db.payments.create_index([("clinic_id", 1), ("invoice_id", 1)])
+        await db.payments.create_index("payment_id", unique=True)
+        # Idempotency: one ledger row per client-supplied payment id
+        await db.payments.create_index(
+            [("clinic_id", 1), ("client_payment_id", 1)],
+            unique=True,
+            partialFilterExpression={"client_payment_id": {"$type": "string"}},
+        )
+        await db.invoices.create_index([("clinic_id", 1), ("appointment_id", 1)], sparse=True)
+        await db.invoices.create_index([("clinic_id", 1), ("visit_id", 1)], sparse=True)
         logger.info("Mongo indexes ensured")
     except Exception as e:
         logger.warning(f"Index creation skipped (non-fatal): {e}")
@@ -119,6 +135,28 @@ async def on_startup():
             await _ensure_clinic_slug(c)
     except Exception as e:
         logger.warning(f"Slug backfill skipped: {e}")
+
+    # Queue engine v2 migration (idempotent): map legacy statuses onto the canonical
+    # lifecycle and backfill queue_date for existing entries. Existing data is preserved.
+    try:
+        r1 = await db.appointments.update_many(
+            {"queue_status": "in_progress"}, {"$set": {"queue_status": "in_consultation"}}
+        )
+        r2 = await db.appointments.update_many(
+            {"queue_status": "done"}, {"$set": {"queue_status": "completed"}}
+        )
+        r3 = await db.appointments.update_many(
+            {"queue_status": {"$exists": True, "$ne": None}, "queue_date": {"$exists": False},
+             "date_time": {"$type": "string"}},
+            [{"$set": {"queue_date": {"$substrCP": ["$date_time", 0, 10]}}}],
+        )
+        if r1.modified_count or r2.modified_count or r3.modified_count:
+            logger.info(
+                "Queue v2 migration: in_progress→in_consultation=%s, done→completed=%s, queue_date backfilled=%s",
+                r1.modified_count, r2.modified_count, r3.modified_count,
+            )
+    except Exception as e:
+        logger.warning(f"Queue v2 migration skipped: {e}")
 
     # Background install of LibreOffice if missing — required by /api/templates PDF conversion.
     # Idempotent; non-blocking. Logs progress; on failure leaves graceful-degrade path in place
