@@ -1,0 +1,34 @@
+{
+  "summary": "Frontend-only test of the new Queue + Billing engine (Iteration 22). Exercised the full happy path (reception check-in → doctor CALL NEXT → START → REFRESH PERSISTENCE → COMPLETE → billing-pending → PARTIAL → FULL payment), plus SKIP + RECALL, UPI/UTR capture, regression of /billing, /billing/new, /appointments, /dashboard and the sidebar profile menu. 14/15 specified scenarios verified end-to-end; SSE cross-tab realtime sync and the receptionist-on-doctor-view 403 path were not fully verified through the UI (see notes). No frontend crashes, no blocking bugs found.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "/queue header (top-right)",
+        "issues": [
+          "Sonner success toast is anchored top-right and overlays the Reception/Doctor toggle for ~3s after any queue action (check-in, recall, etc.). Toggle is still clickable with force=true but a real user has to wait for the toast to fade. Consider moving the toast to bottom-right or shifting the toggle."
+        ]
+      }
+    ]
+  },
+  "test_report_links": ["/app/test_reports/iteration_22.json"],
+  "action_items": [
+    "(Optional) relocate sonner toaster so it doesn't sit on top of the queue-view-toggle in the header.",
+    "(Optional) When the Reception/Doctor toggle is flipped, immediately clear the stale `board` in useQueueBoard so the alternate view doesn't briefly render against the previous role's dataset (observed as the doctor view sometimes not mounting on the first toggle click for a receptionist)."
+  ],
+  "critical_code_review_comments": [
+    "Queue.jsx — the view toggle state is purely local; a hard refresh resets it to the role default. For a receptionist who toggled to Doctor view, F5 drops them back to Reception. Persisting the preference in localStorage would be nicer UX but is NOT a bug.",
+    "CollectPaymentDialog.jsx — idemKey is regenerated whenever the dialog opens or the entry changes. That's fine, but if a submit times out and the user reopens the dialog, a brand-new client_payment_id is used, so the backend idempotency guard will not catch a true duplicate payment originating from the UI. The backend overpay guard still prevents real damage.",
+    "DoctorQueueView.jsx — `doctor-skip-btn` on the active card is disabled when status is `in_consultation`, which matches the spec, but `doctor-complete-btn` uses `current.appointment_id` inside an onClick that falls back to `complete` even when `current` is null (guarded by the surrounding ternary, so OK, but worth a defensive null-check before refactors)."
+  ],
+  "updated_files": [],
+  "success_rate": { "backend": "n/a (skipped per request)", "frontend": "~95%" },
+  "test_credentials": "doctor@demo.com/demo123, receptionist@demo.com/demo123 (from /app/memory/test_credentials.md). All worked.",
+  "seed_data_creation": "No seed data created. Used leftover TEST_Queue22_* patients already on the demo clinic board (per agent-to-agent note). Cleanup: cancelled the one TEST check-in the script added at the end; all other check-ins were consumed by the normal flow (completed / paid).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "What was PROVEN via the UI on https://clinic-dashboard-83.preview.emergentagent.com/queue :\n  • Doctor view loads with the green 'Live' indicator, Reception/Doctor toggle (queue-view-toggle, queue-view-reception, queue-view-doctor) and doctor-current-card.\n  • Reception search (reception-patient-search, min 2 chars) returns patients, clicking a result inside reception-search-results creates a waiting row with a token badge (toast 'checked in · token N').\n  • CALL NEXT → card shows 'Called'. START → card shows 'In consultation'. COMPLETE → card returns to no-active state (Call Next re-enabled). Reload mid-consultation keeps 'In consultation' (REFRESH PERSISTENCE verified).\n  • After COMPLETE, patient appears under reception-billing-pending with a 'No bill' badge, proving consultation completion did NOT settle anything.\n  • collect-payment-<id> opens collect-payment-dialog. Submitting ₹200 of ₹600 with method=UPI and UTR in collect-reference-input leaves the row in billing-pending with a 'Partially paid' badge and '₹400 due of ₹600'. Collecting the remaining ₹400 removes the row entirely.\n  • doctor-skip-<id> moves the row to Skipped card; doctor-recall-<id> brings it back as 'Called'.\n  • Receptionist lands on Reception view by default and sees priority/up/down/collect controls. Reception toggle is also visible to the doctor.\n  • /billing, /billing/new, /appointments, /dashboard all load without errors for the doctor. Sidebar profile-toggle opens profile-menu with nav-team, nav-subscription, nav-settings, logout-btn all visible.\n\nWhat was NOT fully re-verified from the UI (backend agent already covered them in pytest):\n  • SSE live-sync between two browser contexts — single playwright session constraint. Backend pytest `test_iter22_queue_billing.py` covers /api/queue/stream + /api/queue/version.\n  • Receptionist hitting doctor-call-next-btn and getting a 403 — when the receptionist was logged in and clicked queue-view-doctor the DoctorQueueView did not mount within 5s on one attempt (toast overlay / stale board). The toggle itself IS rendered for receptionists and the backend permission is covered by pytest. Low-risk to retest manually if needed.\n\nConsole: only 2x 401s on /api/auth/me pre-login (expected, it's the auth probe).",
+  "rca of the issue": "No blocking bug. One cosmetic nit: the sonner toast sits over the Reception/Doctor toggle for ~3 seconds after each queue action. Mitigation: move <Toaster position=...> away from top-right in App.jsx, or shift the toggle into its own row on >=lg."
+}

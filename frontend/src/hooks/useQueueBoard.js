@@ -36,7 +36,9 @@ export default function useQueueBoard({ scope = "doctor", doctorId = null, enabl
   // SSE subscription
   useEffect(() => {
     if (!enabled) return undefined;
+    setBoard(null); // drop the previous scope's data so views never render stale rows
     setLoading(true);
+    versionRef.current = -1;
     fetchBoard();
 
     const qs = new URLSearchParams(params).toString();

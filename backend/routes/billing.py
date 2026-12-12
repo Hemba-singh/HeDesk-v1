@@ -12,9 +12,15 @@ from pydantic import BaseModel
 async def list_invoices(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
+    patient_id: Optional[str] = None,
+    status: Optional[str] = None,
     user: dict = Depends(require_billing_access),
 ):
     query = clinic_filter(user)
+    if patient_id:
+        query["patient_id"] = patient_id
+    if status:
+        query["status"] = _canonical_invoice_status(status)
     total = await db.invoices.count_documents(query)
     invoices = await (
         db.invoices.find(query, {"_id": 0})

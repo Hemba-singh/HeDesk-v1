@@ -394,6 +394,9 @@ class PrescriptionMedicine(BaseModel):
     frequency: Optional[str] = ""
     duration: Optional[str] = ""
     instructions: Optional[str] = ""
+    # Pharmacy link — set when the doctor picked the medicine from the clinic catalogue
+    medicine_id: Optional[str] = None
+    quantity: Optional[float] = None  # units to dispense (strips/bottles/tablets)
 
 class PrescriptionCreate(BaseModel):
     patient_id: str
@@ -437,6 +440,12 @@ async def require_queue_manage(user: dict = Depends(get_current_user)):
     """Queue preparation — check-in, doctor assignment, priority, reordering."""
     if user.get("role") not in ("admin", "receptionist", "super_admin"):
         raise HTTPException(status_code=403, detail="Only reception or an admin can manage queue order")
+    return user
+
+async def require_pharmacy_access(user: dict = Depends(get_current_user)):
+    """Pharmacy catalogue, stock receiving and dispensing."""
+    if user.get("role") not in ("admin", "doctor", "receptionist", "super_admin"):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
     return user
 
 

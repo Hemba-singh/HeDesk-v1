@@ -37,6 +37,7 @@ from routes import (
     services,       # /services/* — clinic services catalog + favorites/recents
     billing_v2,     # /services/suggest, /invoices/recent, /billing/draft — Phase 2+3
     queue,          # /queue/board, /queue/stream (SSE), /queue/{id}/{call,start,skip,recall,complete,cancel}
+    pharmacy,       # /pharmacy/* — medicines, batches, suppliers, purchases, dispensing, returns
     whatsapp,       # /whatsapp/* — WaSender WhatsApp auto-send
 )
 
@@ -125,6 +126,21 @@ async def on_startup():
         )
         await db.invoices.create_index([("clinic_id", 1), ("appointment_id", 1)], sparse=True)
         await db.invoices.create_index([("clinic_id", 1), ("visit_id", 1)], sparse=True)
+        # Pharmacy & inventory
+        await db.clinic_medicines.create_index([("clinic_id", 1), ("name", 1)])
+        await db.clinic_medicines.create_index("medicine_id", unique=True)
+        await db.medicine_batches.create_index("batch_id", unique=True)
+        await db.medicine_batches.create_index([("clinic_id", 1), ("medicine_id", 1), ("expiry_date", 1)])
+        await db.pharmacy_dispensations.create_index("dispensation_id", unique=True)
+        await db.pharmacy_dispensations.create_index([("clinic_id", 1), ("prescription_id", 1)])
+        await db.pharmacy_dispensations.create_index(
+            [("clinic_id", 1), ("idempotency_key", 1)],
+            unique=True,
+            partialFilterExpression={"idempotency_key": {"$type": "string"}},
+        )
+        await db.pharmacy_inventory_transactions.create_index([("clinic_id", 1), ("medicine_id", 1), ("created_at", -1)])
+        await db.pharmacy_purchases.create_index([("clinic_id", 1), ("created_at", -1)])
+        await db.pharmacy_suppliers.create_index([("clinic_id", 1), ("name", 1)])
         logger.info("Mongo indexes ensured")
     except Exception as e:
         logger.warning(f"Index creation skipped (non-fatal): {e}")

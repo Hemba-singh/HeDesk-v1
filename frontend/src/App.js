@@ -25,6 +25,7 @@ import Team from "./pages/Team";
 import Schedules from "./pages/Schedules";
 import Reports from "./pages/Reports";
 import Queue from "./pages/Queue";
+import Pharmacy from "./pages/Pharmacy";
 import PublicInvoice from "./pages/PublicInvoice";
 import MicrositeLayout from "./pages/microsite/MicrositeLayout";
 import MicrositeHome from "./pages/microsite/MicrositeHome";
@@ -244,6 +245,16 @@ function AppRouter() {
         }
       />
       <Route
+        path="/pharmacy"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+              <AppLayout><Pharmacy /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/settings"
         element={
           <ProtectedRoute>
@@ -274,7 +285,7 @@ function App() {
       <BrowserRouter>
         <AuthProvider>
           <AppRouter />
-          <Toaster richColors position="top-right" />
+          <Toaster richColors position="bottom-right" />
         </AuthProvider>
       </BrowserRouter>
     </div>

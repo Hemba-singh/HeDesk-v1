@@ -20,6 +20,7 @@ import {
 } from "../components/ui/select";
 import { Plus, Trash2, Loader2, Pill } from "lucide-react";
 import { toast } from "sonner";
+import MedicineAutocomplete from "./pharmacy/MedicineAutocomplete";
 
 const FREQUENCY_OPTIONS = [
   "1-0-0", "0-1-0", "0-0-1",
@@ -36,7 +37,10 @@ const INSTRUCTION_OPTIONS = [
 ];
 
 function blankRow() {
-  return { name: "", dosage: "", frequency: "1-0-1", duration: "5 days", instructions: "After food" };
+  return {
+    name: "", dosage: "", frequency: "1-0-1", duration: "5 days",
+    instructions: "After food", medicine_id: null, quantity: "",
+  };
 }
 
 export default function PrescriptionDialog({ open, onOpenChange, patientId, doctorName, onSaved, initial }) {
@@ -75,7 +79,9 @@ export default function PrescriptionDialog({ open, onOpenChange, patientId, doct
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
-    const cleanMeds = medicines.filter((m) => m.name?.trim());
+    const cleanMeds = medicines
+      .filter((m) => m.name?.trim())
+      .map((m) => ({ ...m, quantity: m.quantity === "" || m.quantity == null ? null : Number(m.quantity) }));
     if (cleanMeds.length === 0) {
       setError("Add at least one medicine.");
       return;
@@ -155,26 +161,38 @@ export default function PrescriptionDialog({ open, onOpenChange, patientId, doct
 
             <div className="border border-slate-200 rounded-lg overflow-hidden">
               {/* Header */}
-              <div className="grid grid-cols-[minmax(120px,1.6fr)_minmax(80px,0.9fr)_minmax(90px,0.9fr)_minmax(90px,0.9fr)_minmax(110px,1.1fr)_36px] gap-2 px-3 py-2 bg-slate-50 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+              <div className="grid grid-cols-[minmax(120px,1.6fr)_minmax(80px,0.85fr)_minmax(90px,0.85fr)_minmax(80px,0.85fr)_minmax(64px,0.6fr)_minmax(100px,1fr)_36px] gap-2 px-3 py-2 bg-slate-50 text-xs font-semibold text-slate-500 uppercase tracking-wider">
                 <div>Medicine</div>
                 <div>Dosage</div>
                 <div>Frequency</div>
                 <div>Duration</div>
+                <div>Qty</div>
                 <div>Instructions</div>
                 <div />
               </div>
               {medicines.map((m, i) => (
                 <div
                   key={i}
-                  className="grid grid-cols-[minmax(120px,1.6fr)_minmax(80px,0.9fr)_minmax(90px,0.9fr)_minmax(90px,0.9fr)_minmax(110px,1.1fr)_36px] gap-2 px-3 py-2 border-t border-slate-100 items-center"
+                  className="grid grid-cols-[minmax(120px,1.6fr)_minmax(80px,0.85fr)_minmax(90px,0.85fr)_minmax(80px,0.85fr)_minmax(64px,0.6fr)_minmax(100px,1fr)_36px] gap-2 px-3 py-2 border-t border-slate-100 items-center"
                   data-testid={`rx-row-${i}`}
                 >
-                  <Input
+                  <MedicineAutocomplete
+                    index={i}
                     value={m.name}
-                    onChange={(e) => updateRow(i, "name", e.target.value)}
-                    placeholder="e.g. Paracetamol"
-                    className="h-9"
-                    data-testid={`rx-name-${i}`}
+                    onChange={(val) => setMedicines((prev) => prev.map((row, idx) => (
+                      idx === i ? { ...row, name: val, medicine_id: null } : row
+                    )))}
+                    onPick={(med) => setMedicines((prev) => prev.map((row, idx) => (
+                      idx === i
+                        ? {
+                            ...row,
+                            name: med.name,
+                            dosage: row.dosage || med.strength || "",
+                            medicine_id: med.medicine_id,
+                            quantity: row.quantity || 1,
+                          }
+                        : row
+                    )))}
                   />
                   <Input
                     value={m.dosage}
@@ -199,6 +217,17 @@ export default function PrescriptionDialog({ open, onOpenChange, patientId, doct
                     placeholder="5 days"
                     className="h-9"
                     data-testid={`rx-duration-${i}`}
+                  />
+                  <Input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={m.quantity ?? ""}
+                    onChange={(e) => updateRow(i, "quantity", e.target.value)}
+                    placeholder="0"
+                    className="h-9"
+                    title="Units to dispense at the pharmacy"
+                    data-testid={`rx-quantity-${i}`}
                   />
                   <Input
                     value={m.instructions}
