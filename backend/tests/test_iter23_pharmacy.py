@@ -453,6 +453,82 @@ class TestWorklistReturnsAlerts:
         txns = rsess.get(f"{API}/pharmacy/transactions", params={"batch_id": batch_id}, timeout=30).json()
         assert any(t["type"] == "return_in" and t["qty_delta"] == 2 for t in txns["items"])
 
+    def test_duplicate_return_lines_are_merged_and_capped(self, doc, rec, patient):
+        """Two lines for the same batch in one request must not over-return stock."""
+        dsess, _ = doc
+        rsess, _ = rec
+        med = _new_medicine(dsess)
+        _receive(dsess, med["medicine_id"], 10, 200)
+        rx = _prescribe(dsess, patient["patient_id"], [
+            {"name": med["name"], "medicine_id": med["medicine_id"], "quantity": 2},
+        ])
+        disp = rsess.post(f"{API}/pharmacy/dispensations", json={"prescription_id": rx["prescription_id"]}, timeout=30).json()
+        confirmed = rsess.post(f"{API}/pharmacy/dispensations/{disp['dispensation_id']}/confirm", json={
+            "items": [{"medicine_id": med["medicine_id"], "quantity": 2}], "billing": "no_bill",
+        }, timeout=30).json()
+        batch_id = confirmed["items"][0]["allocations"][0]["batch_id"]
+        assert _stock(dsess, med["medicine_id"]) == 8
+
+        over = rsess.post(f"{API}/pharmacy/returns", json={
+            "dispensation_id": disp["dispensation_id"],
+            "items": [
+                {"medicine_id": med["medicine_id"], "batch_id": batch_id, "quantity": 2},
+                {"medicine_id": med["medicine_id"], "batch_id": batch_id, "quantity": 2},
+            ],
+            "reason": "TEST duplicate lines",
+        }, timeout=30)
+        assert over.status_code == 400, over.text
+        assert _stock(dsess, med["medicine_id"]) == 8, "rejected return must not restore stock"
+
+        ok = rsess.post(f"{API}/pharmacy/returns", json={
+            "dispensation_id": disp["dispensation_id"],
+            "items": [
+                {"medicine_id": med["medicine_id"], "batch_id": batch_id, "quantity": 1},
+                {"medicine_id": med["medicine_id"], "batch_id": batch_id, "quantity": 1},
+            ],
+            "reason": "TEST merged lines",
+        }, timeout=30)
+        assert ok.status_code == 200, ok.text
+        assert len(ok.json()["items"]) == 1, "duplicate lines are merged into one ledger row"
+        assert ok.json()["items"][0]["quantity"] == 2
+        assert _stock(dsess, med["medicine_id"]) == 10
+
+    def test_payment_status_aggregates_across_invoices(self, doc, rec, patient):
+        dsess, _ = doc
+        rsess, _ = rec
+        med = _new_medicine(dsess)
+        _receive(dsess, med["medicine_id"], 10, 200, mrp=40)
+        rx = _prescribe(dsess, patient["patient_id"], [
+            {"name": med["name"], "medicine_id": med["medicine_id"], "quantity": 2},
+        ])
+        disp = rsess.post(f"{API}/pharmacy/dispensations", json={"prescription_id": rx["prescription_id"]}, timeout=30).json()
+        a = rsess.post(f"{API}/pharmacy/dispensations/{disp['dispensation_id']}/confirm", json={
+            "items": [{"medicine_id": med["medicine_id"], "quantity": 1}], "billing": "new_invoice",
+        }, timeout=30).json()
+        b = rsess.post(f"{API}/pharmacy/dispensations/{disp['dispensation_id']}/confirm", json={
+            "items": [{"medicine_id": med["medicine_id"], "quantity": 1}], "billing": "new_invoice",
+        }, timeout=30).json()
+        assert a["invoice"]["invoice_id"] != b["invoice"]["invoice_id"]
+
+        rows = rsess.get(f"{API}/pharmacy/dispensations", params={"limit": 50}, timeout=30).json()["items"]
+        row = next(r for r in rows if r["dispensation_id"] == disp["dispensation_id"])
+        assert len(row["invoices"]) == 2 and row["payment_status"] == "unpaid"
+
+        # paying one of the two bills → aggregate is 'partial', dispensing untouched
+        rsess.post(f"{API}/invoices/{a['invoice']['invoice_id']}/payments",
+                   json={"method": "cash", "amount": 40}, timeout=30)
+        rows = rsess.get(f"{API}/pharmacy/dispensations", params={"limit": 50}, timeout=30).json()["items"]
+        row = next(r for r in rows if r["dispensation_id"] == disp["dispensation_id"])
+        assert row["payment_status"] == "partial", row["invoices"]
+        assert row["status"] == "dispensed", "payment must not change dispensing status"
+
+        rsess.post(f"{API}/invoices/{b['invoice']['invoice_id']}/payments",
+                   json={"method": "upi", "amount": 40}, timeout=30)
+        rows = rsess.get(f"{API}/pharmacy/dispensations", params={"limit": 50}, timeout=30).json()["items"]
+        row = next(r for r in rows if r["dispensation_id"] == disp["dispensation_id"])
+        assert row["payment_status"] == "paid"
+        assert row["paid_total"] == 80
+
     def test_low_stock_and_expiry_alerts(self, doc):
         sess, _ = doc
         med = _new_medicine(sess, reorder_level=10)

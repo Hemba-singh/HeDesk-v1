@@ -1,0 +1,42 @@
+{
+  "summary": "RETEST (iteration 24) of the pharmacy over-dispensing fix. The critical bug is fixed: partial dispensing + top-up now caps cumulative at the prescribed quantity, stock moves exactly 40→39→38 for a prescription of 2 Dolo 650, pre-fill reflects remaining (1), the UI shows 'Partially dispensed' + 'Complete remaining' + '1 of 2 · 1 given', and an over-dispense attempt (qty=2 after 1 given) is blocked with a 409 and a clear inline error 'Dolo 650: 1 of 2 already dispensed — only 1 left on this prescription' with stock unchanged. Billing is NOT double charged: two separate pharmacy invoices of ₹30 each (not ₹30+₹60). Marking one invoice Paid (Cash) does not change dispensing status (still 'dispensed') and the payment badge flipped to 'paid'. Returns work (1 strip returned → stock restored, Returns row in Purchases, prescription re-appears on worklist). Insufficient-stock guard works (only-80-of-999 error, no ledger change). Inventory lists all 8 seeded medicines with stock and nearest expiry; Reports has non-zero stock value cards (₹10,712 cost / ₹15,480 retail). Regression pages (/queue, /billing, /patients, /dashboard) load without errors and free-text prescriptions still save. Two minor UI defects observed in the Return dialog (duplicate batch row + React duplicate-key console warning) and in the aggregated 'Recent dispensing' payment badge semantics — details below.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "ReturnDialog (pharmacy)",
+        "issue": "For a prescription with multiple same-batch dispensations the Return dialog renders TWO identical rows for the same batch (same medicine+batch id). React logs 'Encountered two children with the same key, med_6440145e6a6e:bat_5ddfe8f58376'. Entering a return quantity in only the first row appears to also cause the second row to be submitted (the Purchases → Returns tab shows 'Dolo 650 ×1, Dolo 650 ×1' and the stock ledger logs two separate 'return in +1' entries), which can silently over-return stock. Recommend de-duplicating batch rows in the return UI and keying them by dispensation-line id.",
+        "selector": "[data-testid=\"return-row-0\"] and [data-testid=\"return-row-1\"] rendered for the same batch",
+        "priority": "MEDIUM"
+      },
+      {
+        "component": "DispensingTab → Recent dispensing (aggregated row)",
+        "issue": "After two separate dispensation events (₹30 + ₹30) the Recent dispensing list shows a single aggregated row 'QA Pharma 49618 · 1 item(s) · ₹60'. When only ONE of the two underlying pharmacy invoices is marked Paid, the aggregated badge flips to 'paid' (fully paid) rather than 'partially paid'. Not blocking the fix, but potentially misleading.",
+        "selector": "pharmacy dispensing recent list",
+        "priority": "LOW"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [],
+  "action_items": [
+    "Deduplicate rows in the Medicine Return dialog (unique key per dispensation line, not per batch). Prevent double-counting when the same batch appears in multiple dispensation lines of a prescription.",
+    "Consider making the 'Recent dispensing' payment badge represent the aggregate state across all linked invoices ('partially paid' when some linked invoices are still unpaid)."
+  ],
+  "critical_code_review_comments": [
+    "Return dialog groups by medicine+batch instead of dispensation-line id, which produces duplicate React keys and can double-submit returns when a prescription has multiple partial dispensations hitting the same batch.",
+    "Pharmacy Dispensing tab shows a per-prescription aggregated row instead of listing the two confirm events separately — this is fine for the fix, but makes payment-badge semantics ambiguous for users."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "n/a (skipped)", "frontend": "~92% (all 7 review scenarios pass; 2 minor UI defects noted on the return dialog + aggregated row)"},
+  "test_credentials": "doctor@demo.com / demo123, receptionist@demo.com / demo123",
+  "seed_data_creation": "Created 1 QA patient 'QA Pharma 49618' (pat_f769025eb34a) with 3 prescriptions (rx_5b038b4e5a0e Dolo 650 x2, rx_2469d39dd32e ORS Sachet x999, and 1 free-text rx 'SomeRandomMed XYZ'). Also marked invoice inv_dfa737239d3a (₹30) as Paid-Cash and left inv_7655fc76-ish as unpaid. Dispensation record dsp_a312119de56c created and partially returned.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "QA patient still in DB at pat_f769025eb34a; the active prescription on the dispensing worklist is the ORS 999 one (insufficient stock) and the Dolo prescription that re-opened after the return. If re-running, use a fresh prescription — the existing one has history that complicates partial-dispense logic. The Return dialog duplicate-row bug is reproducible by partially dispensing a single prescription twice against the same batch, then clicking Return.",
+  "rca of the issue": "The reported critical bug (stock 20→19→17 for rx of 2) was caused by the top-up dispensation re-charging / re-decrementing the prescribed quantity instead of only the newly-handed-over units. Backend now computes net-dispensed per medicine (dispensed − returned) and caps the second confirm at `remaining = prescribed − net_dispensed`; reproduction in this iteration shows the cap works (stock moves 40→39→38, over-dispense returns 409 with 'already dispensed', dispensation record disappears from worklist only when net_dispensed == prescribed). Fix verified end-to-end."
+}

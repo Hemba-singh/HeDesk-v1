@@ -20,17 +20,27 @@ export default function ReturnDialog({ open, onOpenChange, dispensation, onDone 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const rows = (dispensation?.items || []).flatMap((item) =>
-    (item.allocations || []).map((a) => ({
-      key: `${item.medicine_id}:${a.batch_id}`,
-      medicine_id: item.medicine_id,
-      name: item.name,
-      batch_id: a.batch_id,
-      batch_number: a.batch_number,
-      expiry_date: a.expiry_date,
-      dispensed: a.qty,
-      mrp: a.mrp,
-    }))
+  const rows = Object.values(
+    (dispensation?.items || []).reduce((acc, item) => {
+      (item.allocations || []).forEach((a) => {
+        const key = `${item.medicine_id}:${a.batch_id}`;
+        if (!acc[key]) {
+          acc[key] = {
+            key,
+            medicine_id: item.medicine_id,
+            name: item.name,
+            batch_id: a.batch_id,
+            batch_number: a.batch_number,
+            expiry_date: a.expiry_date,
+            dispensed: 0,
+            mrp: a.mrp,
+          };
+        }
+        // the same batch can be hit by several dispensing sessions — show one row
+        acc[key].dispensed += Number(a.qty || 0);
+      });
+      return acc;
+    }, {})
   );
 
   useEffect(() => {

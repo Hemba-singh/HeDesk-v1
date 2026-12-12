@@ -83,9 +83,10 @@ class TestInvoiceDocx:
             assert "[Content_Types].xml" in names, "DOCX missing [Content_Types].xml"
             assert "word/document.xml" in names
 
-    def test_receptionist_403_invoice_docx(self, receptionist_session, existing_invoice_id):
+    def test_receptionist_can_download_invoice_docx(self, receptionist_session, existing_invoice_id):
+        """Reception hands the bill to the patient, so it can download it too."""
         r = receptionist_session.get(f"{API}/invoices/{existing_invoice_id}/docx", timeout=15)
-        assert r.status_code == 403, f"expected 403 for receptionist, got {r.status_code}"
+        assert r.status_code == 200, f"expected 200 for receptionist, got {r.status_code}"
 
     def test_cross_clinic_invoice_docx_404(self, super_session, existing_invoice_id):
         # super_admin has clinic_id='super' so the per-clinic filter returns 404

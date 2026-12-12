@@ -323,3 +323,47 @@ See `/app/memory/test_credentials.md` for demo doctor login.
   (`/app/test_reports/iteration_21.json`).
 - Installed the `Leonxlnx/taste-skill` skill pack into `/app/.agents/skills` (13 design skills:
   brandkit, design-taste-frontend, high-end-visual-design, minimalist-ui, image-to-code, etc.).
+
+### 2026-12 — Queue engine v2 + Billing hardening + Pharmacy & Inventory module
+Full write-up: `/app/memory/PHARMACY_QUEUE_REPORT.md`
+
+**Queue v2** (`backend/routes/queue.py`, `frontend/src/pages/Queue.jsx`,
+`components/queue/*`, `hooks/useQueueBoard.js`)
+- Statuses: waiting → called → in_consultation → completed (+ skipped, cancelled); legacy
+  `in_progress`/`done` mapped by an idempotent startup migration.
+- Atomic transitions (409 on conflict) → two users can never call/serve the same patient.
+- CALL NEXT no longer auto-completes; COMPLETE CONSULTATION never settles a bill.
+- Doctor view vs Reception view on one `/queue` route (toggle); SSE realtime
+  (`/api/queue/stream`) + version-polling fallback.
+- Reception: check-in w/ patient search, priority, reorder, doctor reassignment,
+  **billing pending** list with one-click payment collection.
+
+**Billing**
+- Receptionists may now create invoices and collect payments (`require_billing_access`).
+- Added `draft` + `cancelled` statuses, `POST /invoices/{id}/cancel`,
+  `GET /invoices/{id}/payments`, `GET /invoices?patient_id&status`.
+- New `payments` ledger collection with `received_by` + `client_payment_id` idempotency
+  (duplicate payments impossible) and an overpayment guard.
+- Invoices link to `visit_id` / `appointment_id`.
+
+**Pharmacy & inventory** (`backend/routes/pharmacy.py`, `frontend/src/pages/Pharmacy.jsx`,
+`components/pharmacy/*`)
+- Catalogue, batches with expiry, suppliers, stock receiving, prescription-based dispensing,
+  partial dispensing, returns, low-stock & expiry alerts, reports, append-only stock ledger.
+- FEFO allocation, no negative stock, no duplicate/over dispensing (cumulative cap per
+  prescription: dispensed − returned ≤ prescribed), idempotent confirm.
+- Reception chooses per dispensing: separate pharmacy bill / append to an open bill / no bill;
+  only newly handed-over units are billed.
+- Doctor prescribing: catalogue autocomplete with live stock + quantity column (free text still allowed).
+- Sidebar gained a **Pharmacy** entry; 8-medicine sample catalogue seeded for the demo clinic.
+
+**Audit** — `core.log_audit` records check-in, token, assign, call, start, skip, recall,
+complete, cancel, invoice create/cancel, payment, stock received, dispensed, return, adjustment.
+
+**Tests** — `tests/test_iter22_queue_billing.py` (16) and `tests/test_iter23_pharmacy.py` (22)
+all passing; `tests/cleanup_test_data.py` prunes TEST_/QA_ fixtures from the demo clinic.
+UI verified by the testing agent: `/app/test_reports/iteration_22.json`, `iteration_24.json`.
+
+**Known environment-only failures** (not code): object storage unavailable in this pod
+(DOCX/logo uploads), `PATIENT_APP_API_KEY` mismatch for `/api/public/*` tests, plan-gated
+Razorpay/SMS tests, pagination-brittle super-admin list tests.

@@ -127,12 +127,12 @@ class TestDuplicateInvoice:
         r = requests.post(f"{BASE}/api/invoices/{existing_invoice['invoice_id']}/duplicate")
         assert r.status_code in (401, 403)
 
-    def test_receptionist_forbidden(self, receptionist, existing_invoice):
-        """Receptionists are blocked from billing (require_admin_or_doctor)."""
+    def test_receptionist_allowed(self, receptionist, existing_invoice):
+        """Reception can duplicate a bill (require_billing_access)."""
         r = receptionist.post(
             f"{BASE}/api/invoices/{existing_invoice['invoice_id']}/duplicate"
         )
-        assert r.status_code in (401, 403), r.text
+        assert r.status_code == 200, r.text
 
 
 # ---------------- Billing regression ----------------

@@ -946,15 +946,32 @@ async def list_dispensations(
     if patient_id:
         query["patient_id"] = patient_id
     items = await db.pharmacy_dispensations.find(query, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    disp_ids = [i["dispensation_id"] for i in items]
     inv_ids = [i["invoice_id"] for i in items if i.get("invoice_id")]
-    invs = await db.invoices.find(
-        {"clinic_id": user["clinic_id"], "invoice_id": {"$in": inv_ids}},
-        {"_id": 0, "invoice_id": 1, "status": 1, "total": 1, "paid_amount": 1, "balance_due": 1},
-    ).to_list(200) if inv_ids else []
-    by_id = {i["invoice_id"]: i for i in invs}
+    invoices = await db.invoices.find(
+        {"clinic_id": user["clinic_id"],
+         "$or": [{"dispensation_id": {"$in": disp_ids}}, {"invoice_id": {"$in": inv_ids}}]},
+        {"_id": 0, "invoice_id": 1, "dispensation_id": 1, "status": 1,
+         "total": 1, "paid_amount": 1, "balance_due": 1},
+    ).to_list(300) if disp_ids else []
+
     for it in items:
-        it["invoice"] = by_id.get(it.get("invoice_id"))
-        it["payment_status"] = (it["invoice"] or {}).get("status", "no_bill")
+        linked = [
+            inv for inv in invoices
+            if inv.get("dispensation_id") == it["dispensation_id"] or inv["invoice_id"] == it.get("invoice_id")
+        ]
+        it["invoices"] = linked
+        it["invoice"] = linked[0] if linked else None
+        if not linked:
+            it["payment_status"] = "no_bill"
+        elif all(inv.get("status") == "paid" for inv in linked):
+            it["payment_status"] = "paid"
+        elif any(inv.get("status") in ("paid", "partial") for inv in linked):
+            it["payment_status"] = "partial"
+        else:
+            it["payment_status"] = "unpaid"
+        it["billed_total"] = round(sum(float(inv.get("total") or 0) for inv in linked), 2)
+        it["paid_total"] = round(sum(float(inv.get("paid_amount") or 0) for inv in linked), 2)
     return {"items": items, "count": len(items)}
 
 
@@ -990,7 +1007,13 @@ async def create_return(payload: ReturnCreate, user: dict = Depends(require_phar
     return_id = f"ret_{uuid.uuid4().hex[:12]}"
     now_iso = datetime.now(timezone.utc).isoformat()
     rows = []
+    # Merge duplicate lines so the same batch can't be returned twice in one request
+    merged: dict = {}
     for item in payload.items:
+        key = (item.medicine_id, item.batch_id)
+        merged[key] = merged.get(key, 0) + float(item.quantity)
+    for (medicine_id, batch_id), quantity in merged.items():
+        item = ReturnItemInput(medicine_id=medicine_id, batch_id=batch_id, quantity=quantity)
         batch = await db.medicine_batches.find_one(
             {"batch_id": item.batch_id, "clinic_id": clinic_id, "medicine_id": item.medicine_id}, {"_id": 0}
         )

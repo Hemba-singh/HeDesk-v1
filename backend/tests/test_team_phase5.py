@@ -162,10 +162,12 @@ def test_team_multi_tenant_isolation(doctor_session):
 
 
 # -------- Billing RBAC --------
-def test_billing_summary_receptionist_403(recep_session):
+def test_billing_summary_receptionist_ok(recep_session):
+    """Policy change (queue/billing audit): reception collects payments, so it can
+    read billing figures for the front desk."""
     s, _ = recep_session
     r = s.get(f"{API}/billing/summary", timeout=15)
-    assert r.status_code == 403
+    assert r.status_code == 200, r.text
 
 
 def test_billing_summary_doctor_ok(doctor_session):
@@ -176,10 +178,10 @@ def test_billing_summary_doctor_ok(doctor_session):
     assert "paid_total" in body and "unpaid_total" in body
 
 
-def test_invoices_list_receptionist_403(recep_session):
+def test_invoices_list_receptionist_ok(recep_session):
     s, _ = recep_session
     r = s.get(f"{API}/invoices", timeout=15)
-    assert r.status_code == 403
+    assert r.status_code == 200, r.text
 
 
 # -------- Regression: Patients / Appointments / Auth still work --------

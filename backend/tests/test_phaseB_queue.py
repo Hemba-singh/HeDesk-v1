@@ -17,6 +17,33 @@ RECEPT = {"email": "receptionist@demo.com", "password": "demo123"}
 PATIENT_ID = "pat_6d98a4c60961"
 
 
+def _ensure_patient(sess) -> str:
+    """Resolve a usable patient in the demo clinic (creates one if needed).
+
+    Avoids depending on a hard-coded id that cleanup scripts may remove.
+    """
+    r = sess.get(f"{API}/patients", params={"limit": 1}, timeout=20)
+    assert r.status_code == 200, r.text
+    data = r.json()
+    items = data.get("items") if isinstance(data, dict) else data
+    if items:
+        return items[0]["patient_id"]
+    created = sess.post(f"{API}/patients", json={
+        "name": f"PhaseB Patient {uuid.uuid4().hex[:5]}",
+        "age": 35, "gender": "male", "phone": f"+9197{uuid.uuid4().int % 100000000:08d}",
+    }, timeout=20)
+    assert created.status_code == 200, created.text
+    return created.json()["patient_id"]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def patient_id(doctor_session):
+    global PATIENT_ID
+    sess, _ = doctor_session
+    PATIENT_ID = _ensure_patient(sess)
+    return PATIENT_ID
+
+
 def _login(creds):
     s = requests.Session()
     r = s.post(f"{API}/auth/login", json=creds, timeout=20)

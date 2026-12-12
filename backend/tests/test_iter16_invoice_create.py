@@ -130,12 +130,14 @@ class TestCreateInvoice:
         r = s.post(f"{BASE}/api/invoices", json={"patient_id": patient_id, "amount": 100})
         assert r.status_code == 404, r.text
 
-    def test_receptionist_forbidden(self, receptionist, patient_id):
+    def test_receptionist_can_create_invoice(self, receptionist, patient_id):
+        """Reception bills patients at the front desk (policy updated in the audit)."""
         r = receptionist.post(
             f"{BASE}/api/invoices",
             json={"patient_id": patient_id, "amount": 100},
         )
-        assert r.status_code == 403, r.text
+        assert r.status_code == 200, r.text
+        assert r.json()["status"] == "unpaid"
 
 
 # ---------------- PUT /api/invoices/{id}/status with payment_method ----------------
