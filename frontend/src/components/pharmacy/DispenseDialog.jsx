@@ -37,9 +37,11 @@ export default function DispenseDialog({ open, onOpenChange, prescription, onDon
     const init = {};
     items.forEach((it) => {
       if (!it.medicine_id) return;
-      const want = Number(it.requested_quantity || 0);
+      const remaining = it.remaining_quantity != null
+        ? Number(it.remaining_quantity)
+        : Number(it.requested_quantity || 0);
       const stock = Number(it.available_stock || 0);
-      init[it.medicine_id] = String(Math.max(0, Math.min(want || 0, stock)));
+      init[it.medicine_id] = String(Math.max(0, Math.min(remaining || 0, stock)));
     });
     setQuantities(init);
     setBilling("new_invoice");
@@ -63,8 +65,10 @@ export default function DispenseDialog({ open, onOpenChange, prescription, onDon
     return sum + q * Number(it.mrp || 0);
   }, 0);
   const dispensedCount = items.filter((it) => Number(quantities[it.medicine_id] || 0) > 0).length;
+  const remainingOf = (it) =>
+    it.remaining_quantity != null ? Number(it.remaining_quantity) : Number(it.requested_quantity || 0);
   const isPartial = items.some(
-    (it) => it.medicine_id && Number(quantities[it.medicine_id] || 0) < Number(it.requested_quantity || 0)
+    (it) => it.medicine_id && Number(quantities[it.medicine_id] || 0) < remainingOf(it)
   );
 
   const submit = async () => {
@@ -118,7 +122,7 @@ export default function DispenseDialog({ open, onOpenChange, prescription, onDon
           <div className="border border-slate-200 rounded-lg overflow-hidden">
             <div className="grid grid-cols-[1.8fr_0.8fr_0.9fr_0.9fr] gap-2 px-3 py-2 bg-slate-50 text-xs font-semibold text-slate-500 uppercase tracking-wider">
               <div>Medicine</div>
-              <div>Prescribed</div>
+              <div>Remaining</div>
               <div>In stock</div>
               <div>Dispense</div>
             </div>
@@ -139,7 +143,19 @@ export default function DispenseDialog({ open, onOpenChange, prescription, onDon
                     </Badge>
                   )}
                 </div>
-                <div className="text-sm text-slate-600">{it.requested_quantity || "—"}</div>
+                <div className="text-sm text-slate-600">
+                  {it.remaining_quantity != null ? (
+                    <>
+                      <span className={remainingOf(it) > 0 ? "" : "text-slate-400"}>{remainingOf(it)}</span>
+                      <span className="block text-xs text-slate-400">
+                        of {it.requested_quantity || 0}
+                        {Number(it.dispensed_quantity) > 0 ? ` · ${it.dispensed_quantity} given` : ""}
+                      </span>
+                    </>
+                  ) : (
+                    it.requested_quantity || "—"
+                  )}
+                </div>
                 <div className="text-sm">
                   {it.in_catalogue ? (
                     <span className={Number(it.available_stock) > 0 ? "text-emerald-700" : "text-rose-600"}>
@@ -153,9 +169,9 @@ export default function DispenseDialog({ open, onOpenChange, prescription, onDon
                   <Input
                     type="number"
                     min="0"
-                    max={it.available_stock}
+                    max={Math.min(Number(it.available_stock || 0), remainingOf(it) || Number(it.available_stock || 0))}
                     step="1"
-                    disabled={!it.in_catalogue}
+                    disabled={!it.in_catalogue || remainingOf(it) <= 0}
                     value={quantities[it.medicine_id] ?? ""}
                     onChange={(e) => setQuantities((q) => ({ ...q, [it.medicine_id]: e.target.value }))}
                     className="h-9"

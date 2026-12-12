@@ -118,7 +118,8 @@ export default function DispensingTab({ onStockChanged }) {
                           onClick={() => setDispenseFor(rx)}
                           data-testid={`dispense-btn-${rx.prescription_id}`}
                         >
-                          <PackageCheck className="w-4 h-4 mr-1.5" /> Dispense
+                          <PackageCheck className="w-4 h-4 mr-1.5" />
+                          {rx.dispensation?.status === "partially_dispensed" ? "Complete remaining" : "Dispense"}
                         </Button>
                       </div>
                     </div>

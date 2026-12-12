@@ -230,6 +230,82 @@ class TestDispensing:
         assert _stock(dsess, med["medicine_id"]) == 6, "only what was handed over is deducted"
         assert d["invoice"]["total"] == 200
 
+    def test_partial_then_topup_caps_at_prescribed(self, doc, rec, patient):
+        """Regression: a second dispensing session must never exceed the prescribed total."""
+        dsess, _ = doc
+        rsess, _ = rec
+        med = _new_medicine(dsess)
+        _receive(dsess, med["medicine_id"], 20, 200, mrp=40)
+        rx = _prescribe(dsess, patient["patient_id"], [
+            {"name": med["name"], "medicine_id": med["medicine_id"], "quantity": 2},
+        ])
+
+        # hand over 1 of 2
+        disp = rsess.post(f"{API}/pharmacy/dispensations", json={"prescription_id": rx["prescription_id"]}, timeout=30).json()
+        r = rsess.post(f"{API}/pharmacy/dispensations/{disp['dispensation_id']}/confirm", json={
+            "items": [{"medicine_id": med["medicine_id"], "quantity": 1}], "billing": "new_invoice",
+        }, timeout=30)
+        assert r.status_code == 200 and r.json()["status"] == "partially_dispensed"
+        assert _stock(dsess, med["medicine_id"]) == 19
+        first_invoice = r.json()["invoice"]
+        assert first_invoice["total"] == 40
+
+        # worklist must now show only 1 remaining
+        wl = rsess.get(f"{API}/pharmacy/prescriptions/pending", timeout=30).json()
+        row = next(w for w in wl["items"] if w["prescription_id"] == rx["prescription_id"])
+        item = next(i for i in row["items"] if i["medicine_id"] == med["medicine_id"])
+        assert item["dispensed_quantity"] == 1
+        assert item["remaining_quantity"] == 1
+
+        # asking for the full 2 again must be refused
+        disp2 = rsess.post(f"{API}/pharmacy/dispensations", json={"prescription_id": rx["prescription_id"]}, timeout=30).json()
+        assert disp2["dispensation_id"] == disp["dispensation_id"], "the open record is reused, not duplicated"
+        over = rsess.post(f"{API}/pharmacy/dispensations/{disp2['dispensation_id']}/confirm", json={
+            "items": [{"medicine_id": med["medicine_id"], "quantity": 2}], "billing": "no_bill",
+        }, timeout=30)
+        assert over.status_code == 409, over.text
+        assert "already dispensed" in over.text
+        assert _stock(dsess, med["medicine_id"]) == 19, "refused top-up must not touch stock"
+
+        # topping up the remaining 1 completes it and bills only the new unit
+        top = rsess.post(f"{API}/pharmacy/dispensations/{disp2['dispensation_id']}/confirm", json={
+            "items": [{"medicine_id": med["medicine_id"], "quantity": 1}], "billing": "new_invoice",
+        }, timeout=30)
+        assert top.status_code == 200, top.text
+        d = top.json()
+        assert d["status"] == "dispensed"
+        assert d["items"][0]["dispensed_quantity"] == 2
+        assert d["invoice"]["total"] == 40, "only the newly handed-over unit is billed"
+        assert _stock(dsess, med["medicine_id"]) == 18
+
+        # fully dispensed → off the worklist
+        wl2 = rsess.get(f"{API}/pharmacy/prescriptions/pending", timeout=30).json()
+        assert not any(w["prescription_id"] == rx["prescription_id"] for w in wl2["items"])
+
+    def test_returned_units_can_be_dispensed_again(self, doc, rec, patient):
+        dsess, _ = doc
+        rsess, _ = rec
+        med = _new_medicine(dsess)
+        _receive(dsess, med["medicine_id"], 10, 200)
+        rx = _prescribe(dsess, patient["patient_id"], [
+            {"name": med["name"], "medicine_id": med["medicine_id"], "quantity": 2},
+        ])
+        disp = rsess.post(f"{API}/pharmacy/dispensations", json={"prescription_id": rx["prescription_id"]}, timeout=30).json()
+        confirmed = rsess.post(f"{API}/pharmacy/dispensations/{disp['dispensation_id']}/confirm", json={
+            "items": [{"medicine_id": med["medicine_id"], "quantity": 2}], "billing": "no_bill",
+        }, timeout=30).json()
+        batch_id = confirmed["items"][0]["allocations"][0]["batch_id"]
+        rsess.post(f"{API}/pharmacy/returns", json={
+            "dispensation_id": disp["dispensation_id"],
+            "items": [{"medicine_id": med["medicine_id"], "batch_id": batch_id, "quantity": 1}],
+            "reason": "TEST wrong strength",
+        }, timeout=30)
+        wl = rsess.get(f"{API}/pharmacy/prescriptions/pending", timeout=30).json()
+        row = next((w for w in wl["items"] if w["prescription_id"] == rx["prescription_id"]), None)
+        assert row, "a returned unit makes the prescription dispensable again"
+        item = next(i for i in row["items"] if i["medicine_id"] == med["medicine_id"])
+        assert item["remaining_quantity"] == 1
+
     def test_duplicate_dispensing_blocked(self, doc, rec, patient):
         dsess, _ = doc
         rsess, _ = rec

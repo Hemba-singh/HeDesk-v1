@@ -517,6 +517,36 @@ async def _match_catalogue(clinic_id: str, med_name: str) -> Optional[dict]:
     )
 
 
+async def _net_dispensed_by_medicine(clinic_id: str, prescription_id: str) -> dict:
+    """medicine_id → units already handed over for this prescription (dispensed − returned).
+
+    Used to cap cumulative dispensing: a prescription can never hand over more than
+    the doctor prescribed, even across several dispensing sessions.
+    """
+    dispensations = await db.pharmacy_dispensations.find(
+        {"clinic_id": clinic_id, "prescription_id": prescription_id,
+         "status": {"$in": ["dispensed", "partially_dispensed", "processing"]}},
+        {"_id": 0, "dispensation_id": 1, "items": 1},
+    ).to_list(100)
+    net = {}
+    for d in dispensations:
+        for i in (d.get("items") or []):
+            mid = i.get("medicine_id")
+            if mid:
+                net[mid] = net.get(mid, 0) + float(i.get("dispensed_quantity") or 0)
+    if dispensations:
+        returns = await db.pharmacy_returns.find(
+            {"clinic_id": clinic_id, "dispensation_id": {"$in": [d["dispensation_id"] for d in dispensations]}},
+            {"_id": 0, "items": 1},
+        ).to_list(200)
+        for r in returns:
+            for i in (r.get("items") or []):
+                mid = i.get("medicine_id")
+                if mid:
+                    net[mid] = net.get(mid, 0) - float(i.get("quantity") or 0)
+    return {k: max(v, 0) for k, v in net.items()}
+
+
 @api_router.get("/pharmacy/prescriptions/pending")
 async def pending_prescriptions(
     days: int = Query(2, le=30),
@@ -538,8 +568,6 @@ async def pending_prescriptions(
     out = []
     for rx in rxs:
         disp = by_rx.get(rx["prescription_id"])
-        if disp and disp.get("status") == "dispensed":
-            continue
         meds = rx.get("medicines") or []
         ids = [m.get("medicine_id") for m in meds if m.get("medicine_id")]
         matched = []
@@ -555,10 +583,14 @@ async def pending_prescriptions(
                 ids.append(cat["medicine_id"])
             matched.append({**m, "catalogue": cat})
         stock = await _stock_map(clinic_id, list({i for i in ids if i}))
+        net_given = await _net_dispensed_by_medicine(clinic_id, rx["prescription_id"])
         items = []
         for m in matched:
             cat = m.pop("catalogue", None)
             s = stock.get((cat or {}).get("medicine_id"), {}) if cat else {}
+            prescribed = float(m.get("quantity") or 0)
+            given = float(net_given.get((cat or {}).get("medicine_id"), 0)) if cat else 0
+            remaining = max(prescribed - given, 0) if prescribed else None
             items.append({
                 "name": m.get("name"),
                 "dosage": m.get("dosage"),
@@ -566,6 +598,8 @@ async def pending_prescriptions(
                 "duration": m.get("duration"),
                 "instructions": m.get("instructions"),
                 "requested_quantity": m.get("quantity"),
+                "dispensed_quantity": given,
+                "remaining_quantity": remaining,
                 "medicine_id": (cat or {}).get("medicine_id"),
                 "in_catalogue": bool(cat),
                 "unit": (cat or {}).get("unit"),
@@ -574,6 +608,19 @@ async def pending_prescriptions(
                 "available_stock": s.get("stock", 0),
                 "nearest_expiry": s.get("nearest_expiry"),
             })
+        # Off the worklist once nothing is left to hand over. A medicine with no
+        # prescribed quantity counts as handled as soon as it has been dispensed once;
+        # a returned unit makes the prescription dispensable again.
+        catalogue_items = [i for i in items if i["medicine_id"]]
+        already_handled = bool(disp and disp.get("status") in ("dispensed", "partially_dispensed"))
+
+        def _outstanding(i):
+            if i["remaining_quantity"] is None:
+                return not already_handled   # no quantity on the prescription
+            return i["remaining_quantity"] > 0
+
+        if catalogue_items and not any(_outstanding(i) for i in catalogue_items):
+            continue
         out.append({
             "prescription_id": rx["prescription_id"],
             "patient_id": rx.get("patient_id"),
@@ -692,29 +739,62 @@ async def confirm_dispensation(
 
     all_allocations = []
     items_out = []
+    new_charges = []   # only the units handed over in THIS confirm get billed
     subtotal = 0.0
     gst_total = 0.0
+    # Cumulative guard: units already handed over for THIS prescription (minus returns).
+    # The claimed record's own earlier quantities are included, so re-confirming a
+    # partially dispensed record can only ever top up to the prescribed amount.
+    net_given = await _net_dispensed_by_medicine(clinic_id, claimed["prescription_id"])
     try:
         for item in claimed["items"]:
             med_id = item.get("medicine_id")
             qty = requested.get(med_id, 0) if med_id else 0
+            prev_qty = float(item.get("dispensed_quantity") or 0)
+            prev_allocs = list(item.get("allocations") or [])
+            prev_total = float(item.get("line_total") or 0)
             if qty <= 0:
-                items_out.append({**item, "dispensed_quantity": 0, "allocations": [], "line_total": 0})
+                items_out.append({**item, "dispensed_quantity": prev_qty,
+                                  "allocations": prev_allocs, "line_total": prev_total})
+                if prev_qty > 0:
+                    subtotal += prev_total
+                    gst_total += float(item.get("gst_amount") or 0)
                 continue
             med = await _medicine(clinic_id, med_id)
+            prescribed = float(item.get("prescribed_quantity") or 0)
+            already = float(net_given.get(med_id, 0))
+            if prescribed > 0 and already + qty > prescribed + 0.001:
+                await _rollback(clinic_id, all_allocations)
+                await db.pharmacy_dispensations.update_one(
+                    {"dispensation_id": dispensation_id},
+                    {"$set": {"status": "partially_dispensed" if already > 0 else "pending"}},
+                )
+                remaining = max(prescribed - already, 0)
+                raise HTTPException(
+                    status_code=409,
+                    detail=(f"{med['name']}: {already:g} of {prescribed:g} already dispensed — "
+                            f"only {remaining:g} left on this prescription"),
+                )
             allocations, allocated = await _allocate_fefo(clinic_id, med_id, qty)
             all_allocations.extend(allocations)
             if allocated < qty:
                 await _rollback(clinic_id, all_allocations)
                 await db.pharmacy_dispensations.update_one(
                     {"dispensation_id": dispensation_id},
-                    {"$set": {"status": claimed.get("status") if claimed.get("status") != "processing" else "pending"}},
+                    {"$set": {"status": "partially_dispensed" if already > 0 else "pending"}},
                 )
                 raise HTTPException(
                     status_code=409,
                     detail=f"Only {allocated} of {qty} {med.get('unit') or 'units'} of {med['name']} are in stock",
                 )
-            line_total = round(sum(a["qty"] * a["mrp"] for a in allocations), 2)
+            line_total = round(prev_total + sum(a["qty"] * a["mrp"] for a in allocations), 2)
+            new_amount = round(sum(a["qty"] * a["mrp"] for a in allocations), 2)
+            new_charges.append({
+                "name": med["name"],
+                "unit": med.get("unit", "unit"),
+                "quantity": allocated,
+                "amount": new_amount,
+            })
             gst_pct = float(med.get("gst_pct") or 0)
             # MRP is GST inclusive → split out the tax component for reporting
             gst_amount = round(line_total - (line_total / (1 + gst_pct / 100)), 2) if gst_pct else 0
@@ -727,8 +807,8 @@ async def confirm_dispensation(
                 "unit": med.get("unit", "unit"),
                 "gst_pct": gst_pct,
                 "gst_amount": gst_amount,
-                "dispensed_quantity": allocated,
-                "allocations": allocations,
+                "dispensed_quantity": round(prev_qty + allocated, 3),
+                "allocations": prev_allocs + allocations,
                 "line_total": line_total,
             })
             for a in allocations:
@@ -745,21 +825,23 @@ async def confirm_dispensation(
         )
         raise HTTPException(status_code=500, detail=f"Dispensing failed: {e}")
 
-    total = round(subtotal, 2)
+    total = round(subtotal, 2)                       # cumulative value of this dispensation
+    charged_now = round(sum(c["amount"] for c in new_charges), 2)   # value handed over in this confirm
     fully = all(
         (i.get("dispensed_quantity") or 0) >= (i.get("prescribed_quantity") or 0)
         for i in items_out if i.get("medicine_id")
     )
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    # Billing — independent of dispensing status
+    # Billing — independent of dispensing status. Only the newly handed-over units are
+    # billed, so topping up a partial dispensing never double-charges the patient.
     invoice_id = claimed.get("invoice_id")
     invoice_doc = None
-    if payload.billing != "no_bill" and total > 0:
+    if payload.billing != "no_bill" and charged_now > 0:
         line_items = [
-            {"description": f"{i['name']}" + (f" ({i['dispensed_quantity']} {i.get('unit') or 'unit'})" if i.get("dispensed_quantity") else ""),
-             "quantity": i["dispensed_quantity"], "unit_price": round(i["line_total"] / i["dispensed_quantity"], 2)}
-            for i in items_out if (i.get("dispensed_quantity") or 0) > 0
+            {"description": f"{c['name']} ({c['quantity']:g} {c['unit']})",
+             "quantity": c["quantity"], "unit_price": round(c["amount"] / c["quantity"], 2)}
+            for c in new_charges if c["quantity"] > 0
         ]
         if payload.billing == "append_invoice":
             if not payload.invoice_id:
@@ -803,14 +885,14 @@ async def confirm_dispensation(
                 "source": "pharmacy",
                 "dispensation_id": dispensation_id,
                 "items": line_items,
-                "subtotal": total,
+                "subtotal": charged_now,
                 "discount": None,
                 "tax_pct": 0,
                 "tax_amount": 0,
-                "amount": total,
-                "total": total,
+                "amount": charged_now,
+                "total": charged_now,
                 "paid_amount": 0,
-                "balance_due": total,
+                "balance_due": charged_now,
                 "payments": [],
                 "status": "unpaid",
                 "notes": f"Pharmacy · prescription {claimed.get('prescription_id')}",
@@ -821,7 +903,7 @@ async def confirm_dispensation(
             await db.invoices.insert_one(invoice_doc)
             invoice_doc.pop("_id", None)
         await log_audit(user, "pharmacy.invoice_created", "invoice", invoice_id, {
-            "dispensation_id": dispensation_id, "mode": payload.billing, "amount": total,
+            "dispensation_id": dispensation_id, "mode": payload.billing, "amount": charged_now,
         })
 
     final = await db.pharmacy_dispensations.find_one_and_update(
