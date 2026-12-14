@@ -8,6 +8,24 @@ export const api = axios.create({
   withCredentials: true,
 });
 
+let padminToken = null;
+
+export const padminApi = axios.create({
+  baseURL: API,
+  withCredentials: true,
+});
+
+padminApi.interceptors.request.use((config) => {
+  if (padminToken) {
+    config.headers["X-Padmin-Token"] = padminToken;
+  }
+  return config;
+});
+
+export function setPadminToken(token) {
+  padminToken = token || null;
+}
+
 export function formatApiErrorDetail(detail) {
   if (detail == null) return "Something went wrong. Please try again.";
   if (typeof detail === "string") return detail;

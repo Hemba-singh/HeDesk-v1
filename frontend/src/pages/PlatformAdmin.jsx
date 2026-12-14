@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { api, formatINR } from "../lib/api";
+import { padminApi, setPadminToken, formatApiErrorDetail, formatINR } from "../lib/api";
 import { toast } from "sonner";
 
 const FEATURES = [
@@ -51,6 +51,8 @@ export default function PlatformAdmin() {
   const [refunds, setRefunds] = useState([]);
   const [activity, setActivity] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const [search, setSearch] = useState("");
   const [reason, setReason] = useState("");
   const [manualAmount, setManualAmount] = useState("");
@@ -59,32 +61,33 @@ export default function PlatformAdmin() {
   const [sessions, setSessions] = useState([]);
 
   const loadDashboard = async () => {
-    const { data } = await api.get("/padmin/dashboard");
+    const { data } = await padminApi.get("/padmin/dashboard");
     setDashboard(data);
   };
   const loadClinics = async (q = "") => {
-    const { data } = await api.get("/padmin/clinics", { params: { q, limit: 100 } });
+    const { data } = await padminApi.get("/padmin/clinics", { params: { q, limit: 100 } });
     setClinics(data.items || []);
   };
   const loadRefunds = async () => {
-    const { data } = await api.get("/padmin/refunds", { params: { limit: 200 } });
+    const { data } = await padminApi.get("/padmin/refunds", { params: { limit: 200 } });
     setRefunds(data.items || []);
   };
   const loadActivity = async () => {
-    const { data } = await api.get("/padmin/activity", { params: { limit: 200 } });
+    const { data } = await padminApi.get("/padmin/activity", { params: { limit: 200 } });
     setActivity(data.items || []);
   };
   const loadSessions = async () => {
-    const { data } = await api.get("/padmin/auth/sessions");
+    const { data } = await padminApi.get("/padmin/auth/sessions");
     setSessions(data.items || []);
   };
 
   useEffect(() => {
     (async () => {
       try {
-        const { data } = await api.get("/padmin/auth/me");
+        const { data } = await padminApi.get("/padmin/auth/me");
         setAdmin(data);
       } catch {
+        setPadminToken(null);
         setAdmin(null);
       } finally {
         setBooting(false);
@@ -95,15 +98,26 @@ export default function PlatformAdmin() {
   useEffect(() => {
     if (!admin) return;
     setLoading(true);
+    setLoadError("");
     // The table loaders intentionally run whenever the active tab changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    (tab === "dashboard" ? loadDashboard()
+    const loadTab = tab === "dashboard" ? loadDashboard()
       : tab === "clinics" ? loadClinics(search)
       : tab === "refunds" ? loadRefunds()
       : tab === "activity" ? loadActivity()
       : tab === "settings" ? loadSessions()
-      : Promise.resolve()).finally(() => setLoading(false));
-  }, [admin, tab]);
+      : Promise.resolve();
+    loadTab
+      .catch((error) => {
+        const message = formatApiErrorDetail(error.response?.data?.detail);
+        setLoadError(message);
+        if (error.response?.status === 401) {
+          setPadminToken(null);
+          setAdmin(null);
+          toast.error("Your admin session ended. Please sign in again.");
+        }
+      })
+      .finally(() => setLoading(false));
+  }, [admin, tab, reloadKey]);
 
   useEffect(() => {
     if (!admin || tab !== "clinics") return;
@@ -122,7 +136,11 @@ export default function PlatformAdmin() {
     ["click", "keydown", "mousemove", "touchstart"].forEach((e) => window.addEventListener(e, mark, { passive: true }));
     const timer = setInterval(async () => {
       if (Date.now() - activityAt >= idleRemaining * 1000) return;
-      try { await api.get("/padmin/auth/me"); } catch { setAdmin(null); toast.error("Session ended"); }
+      try { await padminApi.get("/padmin/auth/me"); } catch {
+        setPadminToken(null);
+        setAdmin(null);
+        toast.error("Session ended");
+      }
     }, 60000);
     return () => {
       ["click", "keydown", "mousemove", "touchstart"].forEach((e) => window.removeEventListener(e, mark));
@@ -134,7 +152,8 @@ export default function PlatformAdmin() {
     e.preventDefault();
     setLoggingIn(true);
     try {
-      const { data } = await api.post("/padmin/auth/login", login);
+      const { data } = await padminApi.post("/padmin/auth/login", login);
+      setPadminToken(data.token);
       setAdmin(data);
     } catch (e) {
       toast.error(e.response?.data?.detail || "Sign-in failed");
@@ -144,14 +163,18 @@ export default function PlatformAdmin() {
   };
 
   const logout = async () => {
-    await api.post("/padmin/auth/logout");
-    setAdmin(null);
+    try {
+      await padminApi.post("/padmin/auth/logout");
+    } finally {
+      setPadminToken(null);
+      setAdmin(null);
+    }
   };
 
   const openClinic = async (id) => {
     setLoading(true);
     try {
-      const { data } = await api.get(`/padmin/clinics/${id}`);
+      const { data } = await padminApi.get(`/padmin/clinics/${id}`);
       setClinic(data);
       setTab("clinic");
     } catch (e) {
@@ -173,7 +196,7 @@ export default function PlatformAdmin() {
       const url = path === "plan"
         ? `/padmin/clinics/${clinic.clinic.clinic_id}/plan`
         : `/padmin/clinics/${clinic.clinic.clinic_id}/${path}`;
-      await api[method](url, { reason, ...body });
+      await padminApi[method](url, { reason, ...body });
       await openClinic(clinic.clinic.clinic_id);
       setReason("");
       toast.success("Clinic updated");
@@ -186,7 +209,7 @@ export default function PlatformAdmin() {
 
   const setFeature = async (feature, enabled) => {
     try {
-      await api.put(`/padmin/clinics/${clinic.clinic.clinic_id}/features`, { [feature]: enabled });
+      await padminApi.put(`/padmin/clinics/${clinic.clinic.clinic_id}/features`, { [feature]: enabled });
       await openClinic(clinic.clinic.clinic_id);
       toast.success(`${feature} ${enabled ? "enabled" : "disabled"}`);
     } catch (e) {
@@ -197,7 +220,7 @@ export default function PlatformAdmin() {
   const addNote = async () => {
     if (!clinic || note.trim().length < 1) return;
     try {
-      await api.post(`/padmin/clinics/${clinic.clinic.clinic_id}/notes`, { note });
+      await padminApi.post(`/padmin/clinics/${clinic.clinic.clinic_id}/notes`, { note });
       await openClinic(clinic.clinic.clinic_id);
       setNote("");
       toast.success("Note added");
@@ -213,7 +236,7 @@ export default function PlatformAdmin() {
       return;
     }
     try {
-      await api.post(`/padmin/clinics/${clinic.clinic.clinic_id}/manual-payment`, {
+      await padminApi.post(`/padmin/clinics/${clinic.clinic.clinic_id}/manual-payment`, {
         amount,
         method: "bank_transfer",
         reference: manualReference,
@@ -236,7 +259,7 @@ export default function PlatformAdmin() {
     }
     if (!window.confirm("Refund this payment? This action cannot be undone.")) return;
     try {
-      await api.post(`/padmin/payments/${sessionId}/refund`, { reason });
+      await padminApi.post(`/padmin/payments/${sessionId}/refund`, { reason });
       await openClinic(clinic.clinic.clinic_id);
       setReason("");
       toast.success("Refund submitted");
@@ -248,8 +271,9 @@ export default function PlatformAdmin() {
   const revokeSessions = async () => {
     if (!window.confirm("End this and every other active admin session?")) return;
     try {
-      await api.post("/padmin/auth/sessions/revoke-all");
+      await padminApi.post("/padmin/auth/sessions/revoke-all");
       setAdmin(null);
+      setPadminToken(null);
       toast.success("All sessions revoked");
     } catch (e) {
       toast.error(e.response?.data?.detail || "Could not revoke sessions");
@@ -310,6 +334,17 @@ export default function PlatformAdmin() {
 
         <div className="mx-auto max-w-[1400px] p-5 md:p-8">
           {loading && <div className="mb-4 text-xs text-slate-500">Loading…</div>}
+          {loadError && (
+            <div role="alert" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-900/70 bg-red-950/30 px-4 py-3 text-sm text-red-200">
+              <span>{loadError}</span>
+              <button
+                onClick={() => setReloadKey((key) => key + 1)}
+                className="rounded border border-red-800 px-3 py-1.5 font-medium hover:bg-red-900/30"
+              >
+                Try again
+              </button>
+            </div>
+          )}
 
           {tab === "dashboard" && dashboard && (
             <>

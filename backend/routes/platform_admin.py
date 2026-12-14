@@ -1,11 +1,11 @@
-"""HeDesk Control Panel — platform admin API, served only at adm.hedesk.help.
+"""HeDesk Control Panel API, accessed from the main site's /admin path.
 
 Hard separation from the clinic app:
   * its own cookie (`padmin_token`) and its own session store (`db.admin_sessions`)
   * its own JWT type (`padmin`) — a clinic `access_token` is never accepted here,
     and a panel token is never accepted by the clinic API
-  * every route 404s unless the request arrives on an admin host, so the same
-    links simply do not exist on hedesk.help
+  * API access is limited to the main HeDesk domain and trusted local/preview
+    environments; panel authentication is separately enforced on every route
   * 30-minute idle timeout, 8-hour hard limit, lockout after repeated failures,
     revoke-all-sessions, and an append-only action log
 """
@@ -44,13 +44,11 @@ def _request_host(request: Request) -> str:
     return host.split(",")[0].split(":")[0].strip().lower()
 
 
-def is_admin_host(host: str) -> bool:
-    """adm.* is the panel. The preview/dev host is allowed too, because the
-    adm.hedesk.help DNS record is a one-time step on the customer's domain —
-    until it exists the panel must still be reachable to the owner."""
+def is_panel_host(host: str) -> bool:
+    """Allow the main site, plus trusted preview and local environments."""
     if not host:
         return False
-    if host.startswith("adm.") or host.startswith("adm-"):
+    if host in ("hedesk.help", "www.hedesk.help"):
         return True
     if host in ("localhost", "127.0.0.1", "testserver"):
         return True
@@ -58,7 +56,7 @@ def is_admin_host(host: str) -> bool:
 
 
 async def admin_host_only(request: Request):
-    if not is_admin_host(_request_host(request)):
+    if not is_panel_host(_request_host(request)):
         # 404, not 403 — the panel should look non-existent on the clinic domain
         raise HTTPException(status_code=404, detail="Not Found")
 
@@ -243,7 +241,7 @@ async def send_owner_alert(subject: str, lines: list[str]):
         "<div style='font-family:ui-sans-serif,system-ui,Arial;max-width:560px'>"
         f"<h2 style='color:#0f172a;margin-bottom:8px'>{subject}</h2>{body}"
         "<hr style='border:0;border-top:1px solid #e2e8f0;margin:24px 0'/>"
-        "<p style='color:#94a3b8;font-size:12px'>HeDesk Control Panel · adm.hedesk.help</p></div>"
+        "<p style='color:#94a3b8;font-size:12px'>HeDesk Control Panel · hedesk.help/admin</p></div>"
     )
     for to in recipients:
         await send_email(to, f"[HeDesk] {subject}", html)
@@ -359,7 +357,7 @@ async def padmin_me(admin: dict = Depends(get_platform_admin)):
 @padmin_router.post("/auth/logout")
 async def padmin_logout(request: Request, response: Response):
     await admin_host_only(request)
-    token = request.cookies.get(PADMIN_COOKIE)
+    token = request.cookies.get(PADMIN_COOKIE) or request.headers.get("X-Padmin-Token")
     if token:
         try:
             payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM],

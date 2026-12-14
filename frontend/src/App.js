@@ -87,15 +87,6 @@ function AppRouter() {
     }
     robots.setAttribute("content", privateRoute ? "noindex, nofollow" : "index, follow, max-image-preview:large");
   }, [location.pathname]);
-  const host = window.location.hostname.toLowerCase();
-  const isAdminHost = host.startsWith("adm.") || host.startsWith("adm-");
-  const isPreviewHost =
-    host.endsWith(".preview.emergentagent.com") || host.endsWith(".emergent.host");
-
-  if (isAdminHost) {
-    return <PlatformAdmin />;
-  }
-
   if (location.hash?.includes("session_id=")) {
     return <AuthCallback />;
   }
@@ -140,9 +131,7 @@ function AppRouter() {
         <Route path="book" element={<MicrositeBook />} />
       </Route>
 
-      {(isPreviewHost || isAdminHost) && (
-        <Route path="/admin" element={<PlatformAdmin />} />
-      )}
+      <Route path="/admin" element={<PlatformAdmin />} />
 
       <Route
         path="/post-login"
