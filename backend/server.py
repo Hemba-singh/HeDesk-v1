@@ -29,6 +29,7 @@ from routes import (
     appointments,   # /appointments/*, /schedules/*, /slots, /queue/*, /reports/*
     billing,        # /invoices/*, /subscription/*, /payments/*, PDF/DOCX exports
     clinic,         # /clinic/* (settings, status, slug, banner, logo), /team/*, /search
+    admin,          # /admin/* + /dashboard/summary
     microsite,      # /public/clinic/{slug}/*
     seed,           # /seed/demo, /upload, /public/files/*
     public_api,     # /public/clinics, /public/doctors, /public/slots, /public/book-appointment, /public/auth/*
