@@ -1,0 +1,282 @@
+"""Control panel — subscription payments and refunds (full / partial, gateway-backed)."""
+from core import *  # noqa: F403
+from routes.platform_admin import (
+    padmin_router,
+    get_platform_admin,
+    log_admin_action,
+    send_owner_alert,
+    RefundRequest,
+)
+
+from datetime import datetime, timezone, timedelta
+from fastapi import HTTPException, Depends, Request, Query
+from typing import Optional
+import uuid
+import asyncio
+import hmac
+import hashlib
+import razorpay
+from pymongo.errors import DuplicateKeyError
+
+# Refund status vocabulary used identically on every screen
+REFUND_OPEN = ("processing", "pending")
+REFUND_COUNTED = ("processing", "pending", "completed")
+
+
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+async def _refunded_amount(session_id: str) -> float:
+    rows = await db.subscription_refunds.aggregate([
+        {"$match": {"payment_session_id": session_id, "status": {"$in": list(REFUND_COUNTED)}}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount"}}},
+    ]).to_list(1)
+    return float(rows[0]["total"]) if rows else 0.0
+
+
+# ----------------------- Payments -----------------------
+@padmin_router.get("/payments")
+async def padmin_payments(
+    clinic_id: Optional[str] = Query(None),
+    status: Optional[str] = Query(None, description="paid | failed | initiated | expired"),
+    provider: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    admin: dict = Depends(get_platform_admin),
+):
+    query: dict = {}
+    if clinic_id:
+        query["clinic_id"] = clinic_id
+    if status:
+        query["payment_status"] = status
+    if provider:
+        query["provider"] = provider
+    if q:
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query["$or"] = [{"session_id": rx}, {"payment_id": rx}, {"user_email": rx},
+                        {"transaction_reference": rx}, {"clinic_id": rx}]
+    total = await db.payment_transactions.count_documents(query)
+    items = await db.payment_transactions.find(query, {"_id": 0}).sort("created_at", -1)\
+        .skip(skip).limit(limit).to_list(limit)
+    clinic_ids = list({i.get("clinic_id") for i in items if i.get("clinic_id")})
+    names = {c["clinic_id"]: c.get("name") for c in await db.clinics.find(
+        {"clinic_id": {"$in": clinic_ids}}, {"_id": 0, "clinic_id": 1, "name": 1}).to_list(len(clinic_ids) + 1)}
+    session_ids = [i.get("session_id") for i in items]
+    refund_rows = await db.subscription_refunds.aggregate([
+        {"$match": {"payment_session_id": {"$in": session_ids}, "status": {"$in": list(REFUND_COUNTED)}}},
+        {"$group": {"_id": "$payment_session_id", "total": {"$sum": "$amount"}}},
+    ]).to_list(len(session_ids) + 1)
+    refunded = {r["_id"]: float(r["total"]) for r in refund_rows}
+    for i in items:
+        amount = float(i.get("amount", 0) or 0)
+        i["clinic_name"] = names.get(i.get("clinic_id"))
+        i["refunded_amount"] = round(refunded.get(i.get("session_id"), 0.0), 2)
+        i["refundable_amount"] = round(max(0.0, amount - i["refunded_amount"]), 2)
+        i["refundable"] = bool(i.get("payment_status") == "paid" and i["refundable_amount"] > 0)
+    return {"items": items, "total": total, "skip": skip, "limit": limit}
+
+
+# ----------------------- Refunds -----------------------
+@padmin_router.get("/refunds")
+async def padmin_refunds(
+    status: Optional[str] = Query(None),
+    clinic_id: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    admin: dict = Depends(get_platform_admin),
+):
+    query: dict = {}
+    if status:
+        query["status"] = status
+    if clinic_id:
+        query["clinic_id"] = clinic_id
+    if q:
+        rx = {"$regex": re.escape(q.strip()), "$options": "i"}
+        query["$or"] = [{"clinic_name": rx}, {"reason": rx}, {"admin_email": rx},
+                        {"refund_id": rx}, {"gateway_refund_id": rx}]
+    total = await db.subscription_refunds.count_documents(query)
+    items = await db.subscription_refunds.find(query, {"_id": 0}).sort("created_at", -1)\
+        .skip(skip).limit(limit).to_list(limit)
+    return {"items": items, "total": total, "skip": skip, "limit": limit}
+
+
+@padmin_router.post("/payments/{session_id}/refund")
+async def padmin_refund_payment(session_id: str, body: RefundRequest, request: Request,
+                                admin: dict = Depends(get_platform_admin)):
+    """Refund a subscription payment, in full or in part.
+
+    Duplicate-proof: the refund row is claimed in Mongo (unique idempotency key +
+    a refundable-balance check) *before* the gateway is called, so a repeated
+    click can never send money twice. A refund never changes the clinic's plan —
+    cancelling or shortening a plan stays a separate, deliberate action.
+    """
+    txn = await db.payment_transactions.find_one({"session_id": session_id}, {"_id": 0})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    if txn.get("payment_status") != "paid":
+        raise HTTPException(status_code=400, detail="Only a paid payment can be refunded")
+
+    amount_paid = round(float(txn.get("amount", 0) or 0), 2)
+    already = await _refunded_amount(session_id)
+    refundable = round(amount_paid - already, 2)
+    if refundable <= 0:
+        raise HTTPException(status_code=409, detail="This payment has already been fully refunded")
+    amount = round(float(body.amount), 2) if body.amount else refundable
+    if amount > refundable:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Only ₹{refundable:,.2f} is left to refund on this payment",
+        )
+
+    provider = txn.get("provider", "stripe")
+    gateway_payment_id = txn.get("payment_id")
+    gateway_backed = bool(provider == "razorpay" and gateway_payment_id and razorpay_client)
+    mode = "gateway" if gateway_backed else "manual_book"
+
+    clinic = await db.clinics.find_one({"clinic_id": txn.get("clinic_id")}, {"_id": 0, "name": 1})
+    now = datetime.now(timezone.utc)
+    refund_id = f"ref_{uuid.uuid4().hex[:12]}"
+    doc = {
+        "refund_id": refund_id,
+        "payment_session_id": session_id,
+        "payment_id": gateway_payment_id,
+        "provider": provider,
+        "mode": mode,
+        "clinic_id": txn.get("clinic_id"),
+        "clinic_name": (clinic or {}).get("name"),
+        "amount": amount,
+        "currency": txn.get("currency", "inr"),
+        "payment_amount": amount_paid,
+        "is_partial": amount < amount_paid,
+        "reason": body.reason,
+        "status": "processing" if gateway_backed else "completed",
+        "admin_id": admin.get("user_id"),
+        "admin_email": admin.get("email"),
+        "idempotency_key": body.idempotency_key or f"{session_id}:{refund_id}",
+        "created_at": _iso(now),
+    }
+    if not gateway_backed:
+        doc["completed_at"] = _iso(now)
+        doc["note"] = (
+            "Recorded for the books only — this payment has no gateway reference, "
+            "so the money must be returned outside the app."
+        )
+    try:
+        await db.subscription_refunds.insert_one(dict(doc))
+    except DuplicateKeyError:
+        existing = await db.subscription_refunds.find_one(
+            {"idempotency_key": doc["idempotency_key"]}, {"_id": 0})
+        return {"ok": True, "duplicate": True, "refund": existing}
+
+    if gateway_backed:
+        try:
+            gw = await asyncio.to_thread(
+                razorpay_client.payment.refund,
+                gateway_payment_id,
+                {
+                    "amount": int(round(amount * 100)),
+                    "speed": "normal",
+                    "notes": {"reason": body.reason[:200], "refund_id": refund_id,
+                              "clinic_id": txn.get("clinic_id") or ""},
+                },
+            )
+            gw_status = (gw or {}).get("status", "pending")
+            status = "completed" if gw_status == "processed" else "pending"
+            update = {
+                "status": status,
+                "gateway_refund_id": (gw or {}).get("id"),
+                "gateway_status": gw_status,
+                "gateway_response": {k: gw.get(k) for k in ("id", "status", "amount", "speed_processed")
+                                     if isinstance(gw, dict) and k in gw},
+                "updated_at": _iso(datetime.now(timezone.utc)),
+            }
+            if status == "completed":
+                update["completed_at"] = _iso(datetime.now(timezone.utc))
+            await db.subscription_refunds.update_one({"refund_id": refund_id}, {"$set": update})
+            doc.update(update)
+        except Exception as e:
+            message = str(e)[:500]
+            logger.error(f"Razorpay refund failed for {gateway_payment_id}: {message}")
+            await db.subscription_refunds.update_one(
+                {"refund_id": refund_id},
+                {"$set": {"status": "failed", "failure_reason": message,
+                          "updated_at": _iso(datetime.now(timezone.utc))}},
+            )
+            doc.update({"status": "failed", "failure_reason": message})
+
+    await log_admin_action(
+        admin, "payment.refund", request, clinic_id=txn.get("clinic_id"),
+        clinic_name=doc["clinic_name"], entity_type="refund", entity_id=refund_id,
+        reason=body.reason,
+        meta={"amount": amount, "payment_session_id": session_id, "mode": mode,
+              "status": doc["status"], "is_partial": doc["is_partial"]},
+    )
+    await send_owner_alert("Refund issued", [
+        f"Clinic: <b>{doc['clinic_name']}</b> ({txn.get('clinic_id')})",
+        f"Amount: <b>₹{amount:,.2f}</b> of ₹{amount_paid:,.2f} ({'partial' if doc['is_partial'] else 'full'})",
+        f"Status: {doc['status']} · {'gateway' if gateway_backed else 'recorded for the books'}",
+        f"By: {admin.get('email')}", f"Reason: {body.reason}",
+    ])
+    return {"ok": True, "refund": doc}
+
+
+@padmin_router.post("/refunds/{refund_id}/sync")
+async def padmin_sync_refund(refund_id: str, request: Request,
+                             admin: dict = Depends(get_platform_admin)):
+    """Ask the gateway where a pending refund stands."""
+    refund = await db.subscription_refunds.find_one({"refund_id": refund_id}, {"_id": 0})
+    if not refund:
+        raise HTTPException(status_code=404, detail="Refund not found")
+    if refund.get("status") not in REFUND_OPEN or not refund.get("gateway_refund_id"):
+        return {"ok": True, "refund": refund, "synced": False}
+    if not razorpay_client:
+        raise HTTPException(status_code=503, detail="Razorpay is not configured")
+    try:
+        gw = await asyncio.to_thread(razorpay_client.refund.fetch, refund["gateway_refund_id"])
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Gateway lookup failed: {str(e)[:200]}")
+    gw_status = (gw or {}).get("status", "pending")
+    status = {"processed": "completed", "failed": "failed"}.get(gw_status, "pending")
+    update = {"status": status, "gateway_status": gw_status,
+              "updated_at": _iso(datetime.now(timezone.utc))}
+    if status == "completed":
+        update["completed_at"] = _iso(datetime.now(timezone.utc))
+    await db.subscription_refunds.update_one({"refund_id": refund_id}, {"$set": update})
+    return {"ok": True, "refund": {**refund, **update}, "synced": True}
+
+
+# ----------------------- Razorpay webhook (refund confirmations) -----------------------
+@api_router.post("/webhook/razorpay")
+async def razorpay_webhook(request: Request):
+    """refund.processed / refund.failed flip a pending refund to its final state."""
+    secret = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "")
+    body = await request.body()
+    if secret:
+        signature = request.headers.get("X-Razorpay-Signature", "")
+        expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            raise HTTPException(status_code=400, detail="Invalid signature")
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid payload")
+    event = payload.get("event", "")
+    entity = (((payload.get("payload") or {}).get("refund") or {}).get("entity")) or {}
+    gateway_refund_id = entity.get("id")
+    if not event.startswith("refund.") or not gateway_refund_id:
+        return {"received": True, "ignored": True}
+
+    status = {"refund.processed": "completed", "refund.failed": "failed"}.get(event, "pending")
+    update = {"status": status, "gateway_status": entity.get("status"),
+              "updated_at": _iso(datetime.now(timezone.utc))}
+    if status == "completed":
+        update["completed_at"] = _iso(datetime.now(timezone.utc))
+    if status == "failed":
+        update["failure_reason"] = (entity.get("notes") or {}).get("reason") or "Gateway reported failure"
+    result = await db.subscription_refunds.update_one(
+        {"gateway_refund_id": gateway_refund_id}, {"$set": update}
+    )
+    return {"received": True, "matched": result.matched_count}

@@ -49,7 +49,10 @@ export default function AppLayout({ children }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
-  const navItems = ALL_NAV.filter((n) => !user?.role || n.roles.includes(user.role));
+  const navItems = ALL_NAV.filter((n) =>
+    (!user?.role || n.roles.includes(user.role)) &&
+    !(n.to === "/pharmacy" && user?.features?.pharmacy === false)
+  );
   const profileItems = PROFILE_NAV.filter((n) => !user?.role || n.roles.includes(user.role));
 
   const handleLogout = async () => {

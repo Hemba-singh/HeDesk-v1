@@ -34,6 +34,7 @@ export default function ForgotPassword() {
       <PageMeta
         title="Reset your HeDesk password"
         description="Forgot your HeDesk password? Enter your email and we'll send you a secure reset link so you can get back to managing your clinic."
+        noindex
       />
       <div className="w-full max-w-md">
         <Link to="/" className="flex items-center justify-center gap-2.5 mb-8">

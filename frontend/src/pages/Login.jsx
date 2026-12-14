@@ -53,6 +53,7 @@ export default function Login() {
       <PageMeta
         title="Log in to HeDesk — Clinic Dashboard Sign In"
         description="Sign in to HeDesk to manage your clinic's appointments, patient records, prescriptions and billing. Built for Indian doctors and receptionists."
+        noindex
       />
       <div className="w-full max-w-5xl grid lg:grid-cols-2 gap-12 items-center">
         {/* Left column — Auth form */}

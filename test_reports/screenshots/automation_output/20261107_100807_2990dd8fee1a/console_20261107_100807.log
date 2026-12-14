@@ -1,0 +1,24 @@
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+error: Failed to load resource: the server responded with a status of 401 () at https://clinic-dashboard-83.preview.emergentagent.com/api/auth/me:0:0
+error: Failed to load resource: the server responded with a status of 401 () at https://clinic-dashboard-83.preview.emergentagent.com/api/auth/me:0:0
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+error: Failed to load resource: the server responded with a status of 401 () at https://clinic-dashboard-83.preview.emergentagent.com/api/auth/me:0:0
+error: Failed to load resource: the server responded with a status of 401 () at https://clinic-dashboard-83.preview.emergentagent.com/api/auth/me:0:0
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+REQUEST FAILED: https://clinic-dashboard-83.preview.emergentagent.com/api/queue/stream?scope=doctor - net::ERR_ABORTED
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+REQUEST FAILED: https://clinic-dashboard-83.preview.emergentagent.com/api/queue/stream?scope=doctor - net::ERR_ABORTED
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+error: Failed to load resource: the server responded with a status of 401 () at https://clinic-dashboard-83.preview.emergentagent.com/api/auth/me:0:0
+error: Failed to load resource: the server responded with a status of 401 () at https://clinic-dashboard-83.preview.emergentagent.com/api/auth/me:0:0
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+REQUEST FAILED: https://clinic-dashboard-83.preview.emergentagent.com/api/queue/stream?scope=clinic - net::ERR_ABORTED
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+error: Failed to load resource: the server responded with a status of 401 () at https://clinic-dashboard-83.preview.emergentagent.com/api/auth/me:0:0
+error: Failed to load resource: the server responded with a status of 401 () at https://clinic-dashboard-83.preview.emergentagent.com/api/auth/me:0:0
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+error: Failed to load resource: the server responded with a status of 422 () at https://clinic-dashboard-83.preview.emergentagent.com/api/patients?limit=500:0:0
+error: Failed to load resource: the server responded with a status of 422 () at https://clinic-dashboard-83.preview.emergentagent.com/api/patients?limit=500:0:0
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0
+warning: Unrecognized feature: 'web-share'. at https://checkout.razorpay.com/v1/checkout.js:0:0

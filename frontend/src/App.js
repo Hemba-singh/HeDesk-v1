@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import "@/App.css";
 import { BrowserRouter, Routes, Route, useLocation, Navigate } from "react-router-dom";
 import { Toaster } from "sonner";
@@ -15,7 +15,7 @@ import Patients from "./pages/Patients";
 import PatientDetail from "./pages/PatientDetail";
 import Billing from "./pages/Billing";
 import BillingUpgrade from "./pages/BillingUpgrade";
-import AdminDashboard from "./pages/AdminDashboard";
+import PlatformAdmin from "./pages/PlatformAdmin";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 import Settings from "./pages/Settings";
@@ -70,6 +70,32 @@ function detectMicrositeSlug() {
 
 function AppRouter() {
   const location = useLocation();
+  useEffect(() => {
+    const privatePaths = [
+      "/dashboard", "/appointments", "/patients", "/billing", "/team",
+      "/schedules", "/reports", "/queue", "/pharmacy", "/settings", "/admin",
+      "/post-login",
+    ];
+    const privateRoute = privatePaths.some((path) =>
+      location.pathname === path || location.pathname.startsWith(`${path}/`)
+    );
+    let robots = document.querySelector('meta[name="robots"]');
+    if (!robots) {
+      robots = document.createElement("meta");
+      robots.setAttribute("name", "robots");
+      document.head.appendChild(robots);
+    }
+    robots.setAttribute("content", privateRoute ? "noindex, nofollow" : "index, follow, max-image-preview:large");
+  }, [location.pathname]);
+  const host = window.location.hostname.toLowerCase();
+  const isAdminHost = host.startsWith("adm.") || host.startsWith("adm-");
+  const isPreviewHost =
+    host.endsWith(".preview.emergentagent.com") || host.endsWith(".emergent.host");
+
+  if (isAdminHost) {
+    return <PlatformAdmin />;
+  }
+
   if (location.hash?.includes("session_id=")) {
     return <AuthCallback />;
   }
@@ -114,16 +140,9 @@ function AppRouter() {
         <Route path="book" element={<MicrositeBook />} />
       </Route>
 
-      <Route
-        path="/admin"
-        element={
-          <ProtectedRoute>
-            <RoleGuard allow={["super_admin"]}>
-              <AdminDashboard />
-            </RoleGuard>
-          </ProtectedRoute>
-        }
-      />
+      {(isPreviewHost || isAdminHost) && (
+        <Route path="/admin" element={<PlatformAdmin />} />
+      )}
 
       <Route
         path="/post-login"

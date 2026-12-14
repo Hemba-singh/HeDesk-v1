@@ -82,7 +82,8 @@ async def logout(response: Response, request: Request):
 
 @api_router.get("/auth/me")
 async def me(user: dict = Depends(get_current_user)):
-    return user
+    features = await get_clinic_features(user.get("clinic_id"))
+    return {**user, "features": features}
 
 @api_router.post("/auth/google/session")
 async def google_session(request: Request, response: Response):

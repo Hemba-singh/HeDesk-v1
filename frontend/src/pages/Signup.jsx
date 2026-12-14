@@ -52,6 +52,7 @@ export default function Signup() {
       <PageMeta
         title="Sign up for HeDesk — Free Clinic Management Software"
         description="Create your free HeDesk account in 60 seconds. Manage appointments, patients, prescriptions and billing in one place. Made for clinics in India."
+        noindex
       />
       <div className="w-full max-w-md">
         <Link to="/" className="flex items-center justify-center gap-2.5 mb-8" data-testid="signup-logo">

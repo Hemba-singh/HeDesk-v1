@@ -117,6 +117,23 @@ export default function BillingUpgrade() {
   const handleRazorpay = async (plan_id) => {
     setSubmitting(`rzp-${plan_id}`);
     try {
+      if (!window.Razorpay) {
+        await new Promise((resolve, reject) => {
+          const existing = document.querySelector('script[data-hedesk-razorpay]');
+          if (existing) {
+            existing.addEventListener("load", resolve, { once: true });
+            existing.addEventListener("error", () => reject(new Error("Razorpay failed to load")), { once: true });
+            return;
+          }
+          const script = document.createElement("script");
+          script.src = "https://checkout.razorpay.com/v1/checkout.js";
+          script.async = true;
+          script.dataset.hedeskRazorpay = "true";
+          script.onload = resolve;
+          script.onerror = () => reject(new Error("Razorpay failed to load"));
+          document.head.appendChild(script);
+        });
+      }
       const { data } = await api.post("/payments/razorpay/order", { plan_id });
       const options = {
         key: data.key_id,

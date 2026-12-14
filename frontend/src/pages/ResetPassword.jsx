@@ -6,6 +6,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Loader2, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
+import PageMeta from "../components/PageMeta";
 
 export default function ResetPassword() {
   const [params] = useSearchParams();
@@ -45,6 +46,7 @@ export default function ResetPassword() {
   if (!token) {
     return (
       <div className="min-h-screen flex items-center justify-center px-4">
+        <PageMeta title="Invalid password reset link · HeDesk" noindex />
         <div className="text-center max-w-md">
           <h1 className="text-2xl font-bold text-slate-900 mb-2" style={{ fontFamily: "Manrope" }}>Invalid link</h1>
           <p className="text-slate-600 mb-6">This reset link is missing a token.</p>
@@ -56,6 +58,11 @@ export default function ResetPassword() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-sky-50 px-4 py-10">
+      <PageMeta
+        title="Set a new HeDesk password"
+        description="Create a new password for your HeDesk clinic account."
+        noindex
+      />
       <div className="w-full max-w-md">
         <Link to="/" className="flex items-center justify-center gap-2.5 mb-8">
           <div

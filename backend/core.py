@@ -147,15 +147,37 @@ def clear_auth_cookies(response: Response):
     response.delete_cookie("access_token", path="/")
     response.delete_cookie("session_token", path="/")
 
+SUSPENDED_MESSAGE = (
+    "This clinic account has been suspended by HeDesk. "
+    "Your data is safe. Please contact support@hedesk.help to restore access."
+)
+
+
+async def assert_clinic_active(user: dict) -> dict:
+    """Block staff of a suspended clinic. Data is untouched — only access stops."""
+    clinic_id = user.get("clinic_id")
+    if user.get("role") == "super_admin" or not clinic_id or clinic_id == "super":
+        return user
+    clinic = await db.clinics.find_one(
+        {"clinic_id": clinic_id}, {"_id": 0, "suspended": 1, "suspension_reason": 1}
+    )
+    if clinic and clinic.get("suspended"):
+        reason = clinic.get("suspension_reason")
+        detail = SUSPENDED_MESSAGE + (f" Reason: {reason}" if reason else "")
+        raise HTTPException(status_code=403, detail=detail)
+    return user
+
+
 async def get_current_user(request: Request) -> dict:
     # Try JWT access_token cookie first
     token = request.cookies.get("access_token")
     if token:
         try:
             payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-            user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
-            if user:
-                return user
+            if payload.get("type") == "access":
+                user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+                if user:
+                    return await assert_clinic_active(user)
         except jwt.PyJWTError:
             pass
 
@@ -177,7 +199,7 @@ async def get_current_user(request: Request) -> dict:
             if expires_at >= datetime.now(timezone.utc):
                 user = await db.users.find_one({"user_id": session_doc["user_id"]}, {"_id": 0, "password_hash": 0})
                 if user:
-                    return user
+                    return await assert_clinic_active(user)
 
     raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -446,7 +468,53 @@ async def require_pharmacy_access(user: dict = Depends(get_current_user)):
     """Pharmacy catalogue, stock receiving and dispensing."""
     if user.get("role") not in ("admin", "doctor", "receptionist", "super_admin"):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
+    await assert_feature_enabled(user.get("clinic_id"), "pharmacy")
     return user
+
+
+# ----------------------- Per-clinic module switches -----------------------
+# Switched from the platform control panel (adm.hedesk.help). Plan defaults are
+# all-on so an existing clinic never silently loses a module; the panel can turn
+# any module off for one clinic, or back on again.
+PLATFORM_FEATURES = ("pharmacy", "whatsapp", "templates", "microsite", "patient_app")
+FEATURE_LABELS = {
+    "pharmacy": "Pharmacy & inventory",
+    "whatsapp": "WhatsApp messaging",
+    "templates": "Document templates",
+    "microsite": "Public microsite",
+    "patient_app": "Patient app",
+}
+
+
+async def get_clinic_features(clinic_id: Optional[str]) -> dict:
+    base = {f: True for f in PLATFORM_FEATURES}
+    if not clinic_id or clinic_id == "super":
+        return base
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"_id": 0, "features": 1})
+    for key, value in ((clinic or {}).get("features") or {}).items():
+        if key in base and isinstance(value, bool):
+            base[key] = value
+    return base
+
+
+async def assert_feature_enabled(clinic_id: Optional[str], feature: str):
+    features = await get_clinic_features(clinic_id)
+    if not features.get(feature, True):
+        raise HTTPException(
+            status_code=403,
+            detail=f"{FEATURE_LABELS.get(feature, feature)} is switched off for this clinic.",
+        )
+
+
+def require_feature(feature: str, base_dep=None):
+    """Dependency factory: role check (optional) + per-clinic module switch."""
+    dep = base_dep or get_current_user
+
+    async def _guard(user: dict = Depends(dep)):
+        await assert_feature_enabled(user.get("clinic_id"), feature)
+        return user
+
+    return _guard
 
 
 # ----------------------- Audit trail -----------------------

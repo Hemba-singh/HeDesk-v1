@@ -30,7 +30,6 @@ from routes import (
     billing,        # /invoices/*, /subscription/*, /payments/*, PDF/DOCX exports
     clinic,         # /clinic/* (settings, status, slug, banner, logo), /team/*, /search
     microsite,      # /public/clinic/{slug}/*
-    admin,          # /super-admin/*, /dashboard/*
     seed,           # /seed/demo, /upload, /public/files/*
     public_api,     # /public/clinics, /public/doctors, /public/slots, /public/book-appointment, /public/auth/*
     templates,      # /templates/* — clinic-uploaded DOCX templates + render/preview
@@ -39,7 +38,11 @@ from routes import (
     queue,          # /queue/board, /queue/stream (SSE), /queue/{id}/{call,start,skip,recall,complete,cancel}
     pharmacy,       # /pharmacy/* — medicines, batches, suppliers, purchases, dispensing, returns
     whatsapp,       # /whatsapp/* — WaSender WhatsApp auto-send
+    platform_admin,    # /api/padmin/auth/* — control panel session (adm.hedesk.help only)
+    platform_clinics,  # /api/padmin/{dashboard,clinics,activity,export}
+    platform_refunds,  # /api/padmin/{payments,refunds} + /api/webhook/razorpay
 )
+from routes.platform_admin import padmin_router
 
 # Health check
 @app.get("/api/health")
@@ -78,6 +81,8 @@ async def system_integrations(user: dict = Depends(get_current_user)):
 
 # Mount routes
 app.include_router(api_router)
+# Control panel API — its own router; every route 404s off an admin host
+app.include_router(padmin_router)
 
 # CORS (preserved from pre-refactor server)
 app.add_middleware(
@@ -141,6 +146,22 @@ async def on_startup():
         await db.pharmacy_inventory_transactions.create_index([("clinic_id", 1), ("medicine_id", 1), ("created_at", -1)])
         await db.pharmacy_purchases.create_index([("clinic_id", 1), ("created_at", -1)])
         await db.pharmacy_suppliers.create_index([("clinic_id", 1), ("name", 1)])
+        # Control panel (adm.hedesk.help)
+        await db.admin_sessions.create_index("session_id", unique=True)
+        await db.admin_sessions.create_index([("admin_id", 1), ("revoked", 1)])
+        await db.admin_login_attempts.create_index([("email", 1), ("created_at", -1)])
+        await db.admin_login_locks.create_index("email", unique=True)
+        await db.admin_audit_logs.create_index("created_at")
+        await db.admin_audit_logs.create_index([("clinic_id", 1), ("created_at", -1)])
+        await db.admin_audit_logs.create_index([("admin_email", 1), ("created_at", -1)])
+        await db.admin_audit_logs.create_index([("action", 1), ("created_at", -1)])
+        await db.subscription_refunds.create_index("refund_id", unique=True)
+        await db.subscription_refunds.create_index("idempotency_key", unique=True)
+        await db.subscription_refunds.create_index([("clinic_id", 1), ("created_at", -1)])
+        await db.subscription_refunds.create_index("payment_session_id")
+        await db.subscription_refunds.create_index("gateway_refund_id", sparse=True)
+        await db.clinic_notes.create_index([("clinic_id", 1), ("created_at", -1)])
+        await db.platform_settings.create_index("key", unique=True)
         logger.info("Mongo indexes ensured")
     except Exception as e:
         logger.warning(f"Index creation skipped (non-fatal): {e}")

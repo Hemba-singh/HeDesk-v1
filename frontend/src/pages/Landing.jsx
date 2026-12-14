@@ -30,6 +30,39 @@ const T = {
   sub:     "#5D6D84",
 };
 
+const LANDING_JSON_LD = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": "https://hedesk.help/#organization",
+      name: "HeDesk",
+      url: "https://hedesk.help/",
+      logo: "https://hedesk.help/logo512.png",
+      contactPoint: {
+        "@type": "ContactPoint",
+        email: "hello@hedesk.help",
+        contactType: "customer support",
+        areaServed: "IN",
+      },
+    },
+    {
+      "@type": "SoftwareApplication",
+      name: "HeDesk",
+      applicationCategory: "BusinessApplication",
+      operatingSystem: "Web",
+      url: "https://hedesk.help/",
+      description: "Clinic management software for Indian doctors with appointments, patient records, billing, prescriptions and WhatsApp reminders.",
+      offers: {
+        "@type": "Offer",
+        price: "799",
+        priceCurrency: "INR",
+      },
+      provider: { "@id": "https://hedesk.help/#organization" },
+    },
+  ],
+};
+
 /* ─── BACKGROUND ─────────────────────────────────────────── */
 function Background() {
   return (
@@ -1334,6 +1367,7 @@ export default function Landing() {
         title="HeDesk — Clinic Management Software for Indian Doctors"
         description="HeDesk is an all-in-one clinic management platform for Indian doctors: online booking, appointments, prescriptions, billing, WhatsApp reminders. Start free."
         canonical="https://hedesk.help/"
+        jsonLd={LANDING_JSON_LD}
       />
       <Background/>
       <ScrollProgress/>

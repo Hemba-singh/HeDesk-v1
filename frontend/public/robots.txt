@@ -14,6 +14,12 @@ Disallow: /settings
 Disallow: /queue
 Disallow: /team
 Disallow: /admin
+Disallow: /reports
+Disallow: /schedules
+Disallow: /pharmacy
+Disallow: /pharmacy/
+Disallow: /prescriptions
+Disallow: /public/
 
 # Allow public-facing pages explicitly
 Allow: /login

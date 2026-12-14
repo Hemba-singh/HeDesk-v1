@@ -21,6 +21,27 @@ export default function BlogPost() {
         title={`${post.title} · HeDesk Blog`}
         description={post.excerpt}
         canonical={`https://hedesk.help/blog/${post.slug}`}
+        type="article"
+        jsonLd={{
+          "@context": "https://schema.org",
+          "@type": "BlogPosting",
+          headline: post.title,
+          description: post.excerpt,
+          datePublished: post.date,
+          author: {
+            "@type": "Organization",
+            name: "HeDesk",
+          },
+          publisher: {
+            "@type": "Organization",
+            name: "HeDesk",
+            logo: {
+              "@type": "ImageObject",
+              url: "https://hedesk.help/logo512.png",
+            },
+          },
+          mainEntityOfPage: `https://hedesk.help/blog/${post.slug}`,
+        }}
       />
       <Link to="/blog" className="inline-flex items-center gap-1.5 text-sm text-slate-400 hover:text-white mb-8">
         <ArrowLeft className="w-3.5 h-3.5" /> Back to all posts

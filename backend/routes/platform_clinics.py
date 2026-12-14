@@ -1,0 +1,609 @@
+"""Control panel — business dashboard, clinics, clinic actions, activity log, exports."""
+from core import *  # noqa: F403
+from routes.platform_admin import (
+    padmin_router,
+    get_platform_admin,
+    log_admin_action,
+    send_owner_alert,
+    PlanChange,
+    TrialExtend,
+    ManualPayment,
+    FeatureSwitches,
+    ClinicNote,
+    ReasonBody,
+    AlertRecipients,
+)
+
+from datetime import datetime, timezone, timedelta
+from fastapi import HTTPException, Depends, Request, Query
+from fastapi.responses import StreamingResponse
+from typing import Optional
+import io
+import csv
+import uuid
+import asyncio
+
+TRIAL_DAYS = 14
+
+
+# ----------------------- Helpers -----------------------
+def _iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+def _parse(value) -> Optional[datetime]:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _month_bounds(offset: int = 0):
+    """UTC month window. offset 0 = this month, -1 = last month."""
+    now = datetime.now(timezone.utc)
+    year, month = now.year, now.month + offset
+    while month <= 0:
+        month += 12
+        year -= 1
+    while month > 12:
+        month -= 12
+        year += 1
+    start = datetime(year, month, 1, tzinfo=timezone.utc)
+    end = datetime(year + (month == 12), (month % 12) + 1, 1, tzinfo=timezone.utc)
+    return start, end
+
+
+def trial_ends_at(clinic: dict) -> Optional[datetime]:
+    if clinic.get("plan") != "trial":
+        return None
+    explicit = _parse(clinic.get("plan_expires_at"))
+    if explicit:
+        return explicit
+    created = _parse(clinic.get("created_at"))
+    return created + timedelta(days=TRIAL_DAYS) if created else None
+
+
+def clinic_state(clinic: dict) -> str:
+    """One label used identically on every screen."""
+    if clinic.get("suspended"):
+        return "suspended"
+    plan = clinic.get("plan", "trial")
+    now = datetime.now(timezone.utc)
+    if plan == "cancelled":
+        return "cancelled"
+    if plan == "trial":
+        ends = trial_ends_at(clinic)
+        if ends and ends < now:
+            return "expired"
+        if ends and ends < now + timedelta(days=7):
+            return "expiring"
+        return "trial"
+    expires = _parse(clinic.get("plan_expires_at"))
+    if expires and expires < now:
+        return "expired"
+    if expires and expires < now + timedelta(days=7):
+        return "expiring"
+    return "active"
+
+
+async def _counts_by_clinic(collection, clinic_ids: list) -> dict:
+    rows = await collection.aggregate([
+        {"$match": {"clinic_id": {"$in": clinic_ids}}},
+        {"$group": {"_id": "$clinic_id", "n": {"$sum": 1}}},
+    ]).to_list(len(clinic_ids) + 1)
+    return {r["_id"]: r["n"] for r in rows}
+
+
+async def _last_activity(clinic_ids: list) -> dict:
+    rows = await db.appointments.aggregate([
+        {"$match": {"clinic_id": {"$in": clinic_ids}}},
+        {"$group": {"_id": "$clinic_id", "last": {"$max": "$created_at"}}},
+    ]).to_list(len(clinic_ids) + 1)
+    return {r["_id"]: r["last"] for r in rows}
+
+
+async def _payment_health(clinic_ids: list) -> dict:
+    rows = await db.payment_transactions.aggregate([
+        {"$match": {"clinic_id": {"$in": clinic_ids}}},
+        {"$group": {
+            "_id": "$clinic_id",
+            "paid": {"$sum": {"$cond": [{"$eq": ["$payment_status", "paid"]}, 1, 0]}},
+            "paid_amount": {"$sum": {"$cond": [{"$eq": ["$payment_status", "paid"]}, "$amount", 0]}},
+            "failed": {"$sum": {"$cond": [{"$in": ["$payment_status", ["failed", "expired"]]}, 1, 0]}},
+            "last_paid_at": {"$max": {"$cond": [{"$eq": ["$payment_status", "paid"]}, "$created_at", None]}},
+        }},
+    ]).to_list(len(clinic_ids) + 1)
+    return {r["_id"]: r for r in rows}
+
+
+async def _get_clinic_or_404(clinic_id: str) -> dict:
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"_id": 0})
+    if not clinic:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+    return clinic
+
+
+# ----------------------- Dashboard -----------------------
+@padmin_router.get("/dashboard")
+async def padmin_dashboard(admin: dict = Depends(get_platform_admin)):
+    now = datetime.now(timezone.utc)
+    clinics = await db.clinics.find(
+        {}, {"_id": 0, "clinic_id": 1, "name": 1, "plan": 1, "plan_expires_at": 1,
+             "created_at": 1, "suspended": 1}
+    ).to_list(5000)
+
+    states = {"active": 0, "trial": 0, "expiring": 0, "expired": 0, "suspended": 0, "cancelled": 0}
+    expiring_soon = []
+    for c in clinics:
+        state = clinic_state(c)
+        states[state] = states.get(state, 0) + 1
+        ends = trial_ends_at(c) or _parse(c.get("plan_expires_at"))
+        if c.get("plan") == "trial" and ends and now <= ends <= now + timedelta(days=7):
+            expiring_soon.append({
+                "clinic_id": c["clinic_id"], "name": c.get("name"),
+                "ends_at": _iso(ends), "days_left": max(0, (ends - now).days),
+            })
+    expiring_soon.sort(key=lambda r: r["ends_at"])
+
+    this_start, this_end = _month_bounds(0)
+    last_start, last_end = _month_bounds(-1)
+
+    async def _revenue(start, end):
+        rows = await db.payment_transactions.aggregate([
+            {"$match": {"payment_status": "paid",
+                        "created_at": {"$gte": _iso(start), "$lt": _iso(end)}}},
+            {"$group": {"_id": None, "total": {"$sum": "$amount"}, "n": {"$sum": 1}}},
+        ]).to_list(1)
+        return (rows[0]["total"] if rows else 0.0), (rows[0]["n"] if rows else 0)
+
+    async def _refunds(start, end):
+        rows = await db.subscription_refunds.aggregate([
+            {"$match": {"status": {"$in": ["pending", "completed"]},
+                        "created_at": {"$gte": _iso(start), "$lt": _iso(end)}}},
+            {"$group": {"_id": None, "total": {"$sum": "$amount"}, "n": {"$sum": 1}}},
+        ]).to_list(1)
+        return (rows[0]["total"] if rows else 0.0), (rows[0]["n"] if rows else 0)
+
+    (rev_now, rev_now_n), (rev_prev, rev_prev_n), (ref_now, ref_now_n) = await asyncio.gather(
+        _revenue(this_start, this_end), _revenue(last_start, last_end), _refunds(this_start, this_end)
+    )
+    signups_30d, failed_payments = await asyncio.gather(
+        db.clinics.count_documents({"created_at": {"$gte": _iso(now - timedelta(days=30))}}),
+        db.payment_transactions.count_documents({
+            "payment_status": {"$in": ["failed", "expired"]},
+            "created_at": {"$gte": _iso(now - timedelta(days=30))},
+        }),
+    )
+
+    return {
+        "clinics": {**states, "total": len(clinics)},
+        "revenue": {
+            "this_month": round(rev_now, 2), "this_month_count": rev_now_n,
+            "last_month": round(rev_prev, 2), "last_month_count": rev_prev_n,
+            "delta_pct": round(((rev_now - rev_prev) / rev_prev * 100), 1) if rev_prev else None,
+        },
+        "refunds_this_month": {"amount": round(ref_now, 2), "count": ref_now_n},
+        "signups_30d": signups_30d,
+        "failed_payments_30d": failed_payments,
+        "trials_expiring": expiring_soon[:25],
+        "trials_expiring_count": len(expiring_soon),
+        "generated_at": _iso(now),
+    }
+
+
+# ----------------------- Clinics -----------------------
+@padmin_router.get("/clinics")
+async def padmin_clinics(
+    q: Optional[str] = Query(None, description="name, slug, owner email or any staff email/phone"),
+    state: Optional[str] = Query(None),
+    plan: Optional[str] = Query(None),
+    sort: str = Query("created_at"),
+    direction: int = Query(-1),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=500),
+    admin: dict = Depends(get_platform_admin),
+):
+    query: dict = {}
+    if plan:
+        query["plan"] = plan
+    if q:
+        needle = q.strip()
+        rx = {"$regex": re.escape(needle), "$options": "i"}
+        staff = await db.users.find(
+            {"$or": [{"email": rx}, {"phone": rx}, {"name": rx}]}, {"_id": 0, "clinic_id": 1}
+        ).limit(500).to_list(500)
+        clinic_ids = list({s["clinic_id"] for s in staff if s.get("clinic_id")})
+        query["$or"] = [{"name": rx}, {"slug": rx}, {"phone": rx}, {"email": rx},
+                        {"clinic_id": {"$in": clinic_ids}}]
+
+    rows = await db.clinics.find(query, {"_id": 0}).sort(sort, direction).to_list(5000)
+    # `state` is derived (plan + expiry + suspension), so filter after loading
+    if state:
+        rows = [c for c in rows if clinic_state(c) == state]
+    total = len(rows)
+    page = rows[skip: skip + limit]
+    if not page:
+        return {"items": [], "total": total, "skip": skip, "limit": limit}
+
+    ids = [c["clinic_id"] for c in page]
+    staff_counts, patient_counts, appt_counts, last_act, health = await asyncio.gather(
+        _counts_by_clinic(db.users, ids),
+        _counts_by_clinic(db.patients, ids),
+        _counts_by_clinic(db.appointments, ids),
+        _last_activity(ids),
+        _payment_health(ids),
+    )
+    owners = {
+        u["user_id"]: u
+        for u in await db.users.find(
+            {"user_id": {"$in": [c.get("owner_id") for c in page if c.get("owner_id")]}},
+            {"_id": 0, "user_id": 1, "email": 1, "name": 1, "phone": 1},
+        ).to_list(len(page))
+    }
+    for c in page:
+        cid = c["clinic_id"]
+        owner = owners.get(c.get("owner_id")) or {}
+        ends = trial_ends_at(c) or _parse(c.get("plan_expires_at"))
+        h = health.get(cid, {})
+        c.update({
+            "state": clinic_state(c),
+            "owner_email": owner.get("email"),
+            "owner_name": owner.get("name"),
+            "staff_count": staff_counts.get(cid, 0),
+            "patient_count": patient_counts.get(cid, 0),
+            "appointment_count": appt_counts.get(cid, 0),
+            "last_activity_at": last_act.get(cid),
+            "expires_at": _iso(ends) if ends else None,
+            "paid_total": round(h.get("paid_amount", 0) or 0, 2),
+            "failed_payments": h.get("failed", 0),
+            "last_paid_at": h.get("last_paid_at"),
+        })
+    return {"items": page, "total": total, "skip": skip, "limit": limit}
+
+
+@padmin_router.get("/clinics/{clinic_id}")
+async def padmin_clinic_detail(clinic_id: str, admin: dict = Depends(get_platform_admin)):
+    clinic = await _get_clinic_or_404(clinic_id)
+    staff, patients_n, appts_n, invoices_n, payments, refunds, notes, features = await asyncio.gather(
+        db.users.find({"clinic_id": clinic_id}, {"_id": 0, "password_hash": 0})
+          .sort("created_at", 1).to_list(200),
+        db.patients.count_documents({"clinic_id": clinic_id}),
+        db.appointments.count_documents({"clinic_id": clinic_id}),
+        db.invoices.count_documents({"clinic_id": clinic_id}),
+        db.payment_transactions.find({"clinic_id": clinic_id}, {"_id": 0})
+          .sort("created_at", -1).to_list(200),
+        db.subscription_refunds.find({"clinic_id": clinic_id}, {"_id": 0})
+          .sort("created_at", -1).to_list(200),
+        db.clinic_notes.find({"clinic_id": clinic_id}, {"_id": 0}).sort("created_at", -1).to_list(100),
+        get_clinic_features(clinic_id),
+    )
+    medicines_n = await db.clinic_medicines.count_documents({"clinic_id": clinic_id})
+    refunded_by_payment: dict = {}
+    for r in refunds:
+        if r.get("status") in ("processing", "pending", "completed"):
+            key = r.get("payment_session_id") or r.get("payment_id")
+            refunded_by_payment[key] = refunded_by_payment.get(key, 0) + float(r.get("amount", 0))
+    for p in payments:
+        refunded = refunded_by_payment.get(p.get("session_id"), 0)
+        p["refunded_amount"] = round(refunded, 2)
+        p["refundable_amount"] = round(max(0.0, float(p.get("amount", 0)) - refunded), 2)
+    ends = trial_ends_at(clinic) or _parse(clinic.get("plan_expires_at"))
+    return {
+        "clinic": {**clinic, "state": clinic_state(clinic), "expires_at": _iso(ends) if ends else None},
+        "staff": staff,
+        "features": features,
+        "usage": {
+            "staff": len(staff), "patients": patients_n, "appointments": appts_n,
+            "invoices": invoices_n, "medicines": medicines_n,
+        },
+        "payments": payments,
+        "refunds": refunds,
+        "notes": notes,
+    }
+
+
+# ----------------------- Clinic actions -----------------------
+@padmin_router.put("/clinics/{clinic_id}/plan")
+async def padmin_change_plan(clinic_id: str, body: PlanChange, request: Request,
+                             admin: dict = Depends(get_platform_admin)):
+    clinic = await _get_clinic_or_404(clinic_id)
+    rank = {"cancelled": 0, "trial": 1, "basic": 2, "pro": 3}
+    old_plan = clinic.get("plan", "trial")
+    now = datetime.now(timezone.utc)
+    update = {"plan": body.plan}
+    if body.plan in ("basic", "pro"):
+        update["plan_expires_at"] = _iso(now + timedelta(days=body.days or 30))
+    elif body.plan == "cancelled":
+        update["plan_expires_at"] = _iso(now)
+    elif body.plan == "trial":
+        update["plan_expires_at"] = _iso(now + timedelta(days=body.days or TRIAL_DAYS))
+    await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": update})
+    await log_admin_action(admin, "clinic.plan.change", request, clinic_id=clinic_id,
+                           clinic_name=clinic.get("name"), reason=body.reason,
+                           meta={"from": old_plan, "to": body.plan, "expires_at": update.get("plan_expires_at")})
+    if rank.get(body.plan, 1) < rank.get(old_plan, 1):
+        await send_owner_alert("Plan downgraded", [
+            f"Clinic: <b>{clinic.get('name')}</b> ({clinic_id})",
+            f"Plan: {old_plan} → <b>{body.plan}</b>",
+            f"By: {admin.get('email')}", f"Reason: {body.reason}",
+        ])
+    return {"ok": True, "plan": body.plan, "expires_at": update.get("plan_expires_at")}
+
+
+@padmin_router.post("/clinics/{clinic_id}/extend-trial")
+async def padmin_extend_trial(clinic_id: str, body: TrialExtend, request: Request,
+                              admin: dict = Depends(get_platform_admin)):
+    clinic = await _get_clinic_or_404(clinic_id)
+    now = datetime.now(timezone.utc)
+    base = trial_ends_at(clinic) or _parse(clinic.get("plan_expires_at")) or now
+    if base < now:
+        base = now
+    new_end = base + timedelta(days=body.days)
+    await db.clinics.update_one(
+        {"clinic_id": clinic_id},
+        {"$set": {"plan": "trial", "plan_expires_at": _iso(new_end)}},
+    )
+    await log_admin_action(admin, "clinic.trial.extend", request, clinic_id=clinic_id,
+                           clinic_name=clinic.get("name"), reason=body.reason,
+                           meta={"days": body.days, "new_end": _iso(new_end)})
+    return {"ok": True, "expires_at": _iso(new_end), "days": body.days}
+
+
+@padmin_router.post("/clinics/{clinic_id}/manual-payment")
+async def padmin_manual_payment(clinic_id: str, body: ManualPayment, request: Request,
+                                admin: dict = Depends(get_platform_admin)):
+    """Record money received outside the gateway (bank transfer, cash, cheque)."""
+    clinic = await _get_clinic_or_404(clinic_id)
+    now = datetime.now(timezone.utc)
+    session_id = f"manual_{uuid.uuid4().hex[:16]}"
+    txn = {
+        "session_id": session_id,
+        "provider": "manual",
+        "clinic_id": clinic_id,
+        "clinic_name": clinic.get("name"),
+        "plan_id": body.plan_id,
+        "amount": round(body.amount, 2),
+        "currency": "inr",
+        "payment_status": "paid",
+        "status": "complete",
+        "payment_method": body.method,
+        "transaction_reference": body.reference,
+        "note": body.note,
+        "recorded_by": admin.get("email"),
+        "recorded_by_id": admin.get("user_id"),
+        "created_at": _iso(now),
+    }
+    await db.payment_transactions.insert_one(txn)
+    update = {}
+    if body.plan_id:
+        update["plan"] = body.plan_id
+    if body.extend_days:
+        base = _parse(clinic.get("plan_expires_at")) or now
+        if base < now:
+            base = now
+        update["plan_expires_at"] = _iso(base + timedelta(days=body.extend_days))
+    if update:
+        await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": update})
+    await log_admin_action(admin, "clinic.payment.manual", request, clinic_id=clinic_id,
+                           clinic_name=clinic.get("name"), entity_type="payment",
+                           entity_id=session_id, reason=body.note,
+                           meta={"amount": body.amount, "method": body.method,
+                                 "reference": body.reference, **update})
+    return {"ok": True, "session_id": session_id, **update}
+
+
+@padmin_router.post("/clinics/{clinic_id}/suspend")
+async def padmin_suspend(clinic_id: str, body: ReasonBody, request: Request,
+                         admin: dict = Depends(get_platform_admin)):
+    clinic = await _get_clinic_or_404(clinic_id)
+    now = datetime.now(timezone.utc)
+    await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": {
+        "suspended": True, "suspension_reason": body.reason,
+        "suspended_at": _iso(now), "suspended_by": admin.get("email"),
+    }})
+    await log_admin_action(admin, "clinic.suspend", request, clinic_id=clinic_id,
+                           clinic_name=clinic.get("name"), reason=body.reason)
+    await send_owner_alert("Clinic suspended", [
+        f"Clinic: <b>{clinic.get('name')}</b> ({clinic_id})",
+        f"By: {admin.get('email')}", f"Reason: {body.reason}",
+        "Staff sign-in is blocked immediately. No data was deleted.",
+    ])
+    return {"ok": True, "suspended": True}
+
+
+@padmin_router.post("/clinics/{clinic_id}/restore")
+async def padmin_restore(clinic_id: str, body: ReasonBody, request: Request,
+                         admin: dict = Depends(get_platform_admin)):
+    clinic = await _get_clinic_or_404(clinic_id)
+    await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": {
+        "suspended": False, "restored_at": _iso(datetime.now(timezone.utc)),
+        "restored_by": admin.get("email"),
+    }, "$unset": {"suspension_reason": ""}})
+    await log_admin_action(admin, "clinic.restore", request, clinic_id=clinic_id,
+                           clinic_name=clinic.get("name"), reason=body.reason)
+    return {"ok": True, "suspended": False}
+
+
+@padmin_router.put("/clinics/{clinic_id}/features")
+async def padmin_set_features(clinic_id: str, body: FeatureSwitches, request: Request,
+                              admin: dict = Depends(get_platform_admin)):
+    clinic = await _get_clinic_or_404(clinic_id)
+    changes = {k: v for k, v in body.model_dump().items() if v is not None}
+    if not changes:
+        raise HTTPException(status_code=400, detail="No switches supplied")
+    await db.clinics.update_one(
+        {"clinic_id": clinic_id},
+        {"$set": {f"features.{k}": v for k, v in changes.items()}},
+    )
+    await log_admin_action(admin, "clinic.features.update", request, clinic_id=clinic_id,
+                           clinic_name=clinic.get("name"), meta=changes)
+    return {"ok": True, "features": await get_clinic_features(clinic_id)}
+
+
+@padmin_router.post("/clinics/{clinic_id}/notes")
+async def padmin_add_note(clinic_id: str, body: ClinicNote, request: Request,
+                          admin: dict = Depends(get_platform_admin)):
+    clinic = await _get_clinic_or_404(clinic_id)
+    note = {
+        "note_id": f"note_{uuid.uuid4().hex[:12]}",
+        "clinic_id": clinic_id,
+        "note": body.note,
+        "admin_email": admin.get("email"),
+        "admin_name": admin.get("name"),
+        "created_at": _iso(datetime.now(timezone.utc)),
+    }
+    await db.clinic_notes.insert_one(dict(note))
+    await log_admin_action(admin, "clinic.note.add", request, clinic_id=clinic_id,
+                           clinic_name=clinic.get("name"), entity_type="note",
+                           entity_id=note["note_id"], meta={"preview": body.note[:120]})
+    return note
+
+
+# ----------------------- Activity log -----------------------
+@padmin_router.get("/activity")
+async def padmin_activity(
+    admin_email: Optional[str] = Query(None),
+    clinic_id: Optional[str] = Query(None),
+    action: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    admin: dict = Depends(get_platform_admin),
+):
+    query: dict = {}
+    if admin_email:
+        query["admin_email"] = admin_email
+    if clinic_id:
+        query["clinic_id"] = clinic_id
+    if action:
+        query["action"] = {"$regex": f"^{re.escape(action)}", "$options": "i"}
+    if date_from or date_to:
+        window = {}
+        if date_from:
+            window["$gte"] = date_from
+        if date_to:
+            window["$lte"] = date_to + "T23:59:59"
+        query["created_at"] = window
+    if q:
+        rx = {"$regex": re.escape(q), "$options": "i"}
+        query["$or"] = [{"clinic_name": rx}, {"reason": rx}, {"admin_email": rx}, {"entity_id": rx}]
+    total = await db.admin_audit_logs.count_documents(query)
+    items = await db.admin_audit_logs.find(query, {"_id": 0}).sort("created_at", -1)\
+        .skip(skip).limit(limit).to_list(limit)
+    actions = await db.admin_audit_logs.distinct("action")
+    admins = await db.admin_audit_logs.distinct("admin_email")
+    return {"items": items, "total": total, "skip": skip, "limit": limit,
+            "actions": sorted(a for a in actions if a), "admins": sorted(a for a in admins if a)}
+
+
+# ----------------------- Alert recipients -----------------------
+@padmin_router.get("/settings/alerts")
+async def padmin_get_alerts(admin: dict = Depends(get_platform_admin)):
+    doc = await db.platform_settings.find_one({"key": "alert_recipients"}, {"_id": 0})
+    owner = await db.users.find_one({"role": "super_admin"}, {"_id": 0, "email": 1})
+    return {
+        "emails": (doc or {}).get("emails") or [],
+        "default_email": (owner or {}).get("email"),
+    }
+
+
+@padmin_router.put("/settings/alerts")
+async def padmin_set_alerts(body: AlertRecipients, request: Request,
+                            admin: dict = Depends(get_platform_admin)):
+    emails = [e.strip().lower() for e in body.emails if e and "@" in e][:10]
+    await db.platform_settings.update_one(
+        {"key": "alert_recipients"},
+        {"$set": {"emails": emails, "updated_at": _iso(datetime.now(timezone.utc)),
+                  "updated_by": admin.get("email")}},
+        upsert=True,
+    )
+    await log_admin_action(admin, "settings.alerts.update", request, meta={"emails": emails})
+    return {"ok": True, "emails": emails}
+
+
+# ----------------------- CSV exports -----------------------
+def _csv_response(filename: str, header: list, rows: list):
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(header)
+    writer.writerows(rows)
+    buf.seek(0)
+    return StreamingResponse(
+        io.BytesIO(buf.getvalue().encode("utf-8")),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@padmin_router.get("/export/clinics.csv")
+async def export_clinics(request: Request, admin: dict = Depends(get_platform_admin)):
+    clinics = await db.clinics.find({}, {"_id": 0}).sort("created_at", -1).to_list(5000)
+    ids = [c["clinic_id"] for c in clinics]
+    staff, patients, health = await asyncio.gather(
+        _counts_by_clinic(db.users, ids), _counts_by_clinic(db.patients, ids), _payment_health(ids)
+    )
+    rows = []
+    for c in clinics:
+        ends = trial_ends_at(c) or _parse(c.get("plan_expires_at"))
+        h = health.get(c["clinic_id"], {})
+        rows.append([
+            c["clinic_id"], c.get("name"), c.get("slug"), c.get("plan"), clinic_state(c),
+            _iso(ends) if ends else "", staff.get(c["clinic_id"], 0), patients.get(c["clinic_id"], 0),
+            round(h.get("paid_amount", 0) or 0, 2), h.get("failed", 0), c.get("created_at"),
+        ])
+    await log_admin_action(admin, "export.clinics", request, meta={"rows": len(rows)})
+    return _csv_response("hedesk-clinics.csv",
+                         ["clinic_id", "name", "slug", "plan", "state", "expires_at", "staff",
+                          "patients", "paid_total", "failed_payments", "created_at"], rows)
+
+
+@padmin_router.get("/export/payments.csv")
+async def export_payments(request: Request, admin: dict = Depends(get_platform_admin)):
+    txns = await db.payment_transactions.find({}, {"_id": 0}).sort("created_at", -1).to_list(10000)
+    names = {c["clinic_id"]: c.get("name") for c in
+             await db.clinics.find({}, {"_id": 0, "clinic_id": 1, "name": 1}).to_list(5000)}
+    rows = [[
+        t.get("session_id"), t.get("provider", "stripe"), t.get("clinic_id"),
+        names.get(t.get("clinic_id"), ""), t.get("plan_id"), t.get("amount"),
+        t.get("payment_status"), t.get("payment_id", ""), t.get("transaction_reference", ""),
+        t.get("created_at"),
+    ] for t in txns]
+    await log_admin_action(admin, "export.payments", request, meta={"rows": len(rows)})
+    return _csv_response("hedesk-payments.csv",
+                         ["session_id", "provider", "clinic_id", "clinic_name", "plan", "amount",
+                          "status", "gateway_payment_id", "reference", "created_at"], rows)
+
+
+@padmin_router.get("/export/refunds.csv")
+async def export_refunds(request: Request, admin: dict = Depends(get_platform_admin)):
+    refunds = await db.subscription_refunds.find({}, {"_id": 0}).sort("created_at", -1).to_list(10000)
+    rows = [[
+        r.get("refund_id"), r.get("clinic_id"), r.get("clinic_name"), r.get("amount"),
+        r.get("status"), r.get("mode"), r.get("reason"), r.get("admin_email"),
+        r.get("gateway_refund_id", ""), r.get("created_at"), r.get("completed_at", ""),
+    ] for r in refunds]
+    await log_admin_action(admin, "export.refunds", request, meta={"rows": len(rows)})
+    return _csv_response("hedesk-refunds.csv",
+                         ["refund_id", "clinic_id", "clinic_name", "amount", "status", "mode",
+                          "reason", "issued_by", "gateway_refund_id", "created_at", "completed_at"], rows)
+
+
+@padmin_router.get("/export/activity.csv")
+async def export_activity(request: Request, admin: dict = Depends(get_platform_admin)):
+    logs = await db.admin_audit_logs.find({}, {"_id": 0}).sort("created_at", -1).to_list(10000)
+    rows = [[
+        log.get("created_at"), log.get("admin_email"), log.get("action"), log.get("clinic_name"),
+        log.get("clinic_id"), log.get("entity_type"), log.get("entity_id"), log.get("reason"),
+        log.get("ip"),
+    ] for log in logs]
+    await log_admin_action(admin, "export.activity", request, meta={"rows": len(rows)})
+    return _csv_response("hedesk-activity.csv",
+                         ["created_at", "admin", "action", "clinic_name", "clinic_id",
+                          "entity_type", "entity_id", "reason", "ip"], rows)
