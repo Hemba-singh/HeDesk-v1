@@ -306,9 +306,9 @@ function DashboardCard() {
         </div>
       </div>
 
-      <div style={{ display:"grid",gridTemplateColumns:"1fr 2fr",minHeight:380 }}>
+      <div className="dashboard-layout" style={{ display:"grid",gridTemplateColumns:"1fr 2fr",minHeight:380 }}>
         {/* Sidebar */}
-        <div style={{ borderRight:`1px solid ${T.border}`,padding:16,background:T.surface }}>
+        <div className="dashboard-sidebar" style={{ borderRight:`1px solid ${T.border}`,padding:16,background:T.surface }}>
           {["Dashboard","Appointments","Queue","Patients","Billing","Prescriptions","Reports"].map((l,i)=>(
             <div key={l} style={{
               padding:"8px 10px",borderRadius:6,fontSize:12,marginBottom:2,
@@ -321,7 +321,7 @@ function DashboardCard() {
         </div>
 
         {/* Main */}
-        <div style={{ padding:20 }}>
+        <div className="dashboard-main" style={{ padding:20 }}>
           <div style={{ fontFamily:"'Plus Jakarta Sans',sans-serif",fontWeight:700,fontSize:16,color:T.text,marginBottom:3 }}>
             Good morning, Dr. Anjali
           </div>
@@ -330,7 +330,7 @@ function DashboardCard() {
           </div>
 
           {/* KPI row */}
-          <div style={{ display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:16 }}>
+          <div className="dashboard-kpis" style={{ display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:16 }}>
             {[
               ["Today","14 appts","#1B6EF3"],
               ["Revenue","₹1.03L","#10B981"],
@@ -344,7 +344,7 @@ function DashboardCard() {
           </div>
 
           {/* Bar chart */}
-          <div style={{ background:T.surface,border:`1px solid ${T.border}`,borderRadius:12,padding:14,marginBottom:12 }}>
+          <div className="dashboard-chart" style={{ background:T.surface,border:`1px solid ${T.border}`,borderRadius:12,padding:14,marginBottom:12 }}>
             <div style={{ fontSize:11,color:T.muted,fontFamily:"'DM Sans',sans-serif",marginBottom:10 }}>Weekly revenue</div>
             <div style={{ display:"flex",alignItems:"flex-end",gap:5,height:64 }}>
               {[35,55,45,78,65,90,82].map((h,i)=>(
@@ -355,19 +355,21 @@ function DashboardCard() {
           </div>
 
           {/* Next appointments */}
-          <div style={{ fontSize:11,color:T.muted,fontFamily:"'DM Sans',sans-serif",marginBottom:8 }}>Next up</div>
-          {[["09:00","Priya Patel","checked-in"],["10:30","Rahul Singh","scheduled"]].map(([t,n,s])=>(
-            <div key={t} style={{ display:"flex",alignItems:"center",gap:8,padding:"7px 10px",
-              background:T.surface,border:`1px solid ${T.border}`,borderRadius:8,marginBottom:5 }}>
-              <div style={{ fontFamily:"'Inter',monospace",fontSize:10,color:T.muted,width:32 }}>{t}</div>
-              <div style={{ flex:1,fontSize:12,color:T.text,fontFamily:"'DM Sans',sans-serif" }}>{n}</div>
-              <div style={{ fontSize:9,padding:"2px 7px",borderRadius:4,
-                background: s==="checked-in" ? `${T.blue}20` : `${T.muted}20`,
-                color: s==="checked-in" ? "#60a5fa" : T.muted }}>
-                {s}
+          <div className="dashboard-next">
+            <div style={{ fontSize:11,color:T.muted,fontFamily:"'DM Sans',sans-serif",marginBottom:8 }}>Next up</div>
+            {[["09:00","Priya Patel","checked-in"],["10:30","Rahul Singh","scheduled"]].map(([t,n,s])=>(
+              <div key={t} style={{ display:"flex",alignItems:"center",gap:8,padding:"7px 10px",
+                background:T.surface,border:`1px solid ${T.border}`,borderRadius:8,marginBottom:5 }}>
+                <div style={{ fontFamily:"'Inter',monospace",fontSize:10,color:T.muted,width:32 }}>{t}</div>
+                <div style={{ flex:1,fontSize:12,color:T.text,fontFamily:"'DM Sans',sans-serif" }}>{n}</div>
+                <div style={{ fontSize:9,padding:"2px 7px",borderRadius:4,
+                  background: s==="checked-in" ? `${T.blue}20` : `${T.muted}20`,
+                  color: s==="checked-in" ? "#60a5fa" : T.muted }}>
+                  {s}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       </div>
     </div>
@@ -415,7 +417,7 @@ const FEATURES = [
 
 function Features() {
   return (
-    <motion.section initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="features" style={{ padding:"96px 24px" }}>
+    <motion.section className="features-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="features" style={{ padding:"96px 24px" }}>
       <div className="max-w-6xl mx-auto">
         {/* Header — left aligned, not centered */}
         <div style={{ maxWidth:560,marginBottom:64 }}>
@@ -470,7 +472,7 @@ function Features() {
 /* ─── MICROSITE ──────────────────────────────────────────── */
 function Microsite() {
   return (
-    <motion.section initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="microsite" style={{ padding:"80px 24px",background:T.surface,borderTop:`1px solid ${T.border}`,borderBottom:`1px solid ${T.border}` }}>
+    <motion.section className="microsite-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="microsite" style={{ padding:"80px 24px",background:T.surface,borderTop:`1px solid ${T.border}`,borderBottom:`1px solid ${T.border}` }}>
       <Reveal className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
         <div>
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
@@ -556,7 +558,7 @@ const STEPS = [
 
 function Workflow() {
   return (
-    <motion.section initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} style={{ padding:"96px 24px" }}>
+    <motion.section className="workflow-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} style={{ padding:"96px 24px" }}>
       <div className="max-w-4xl mx-auto">
         <div style={{ maxWidth:500,marginBottom:56 }}>
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
@@ -611,8 +613,8 @@ const REVIEWS = [
 
 function Testimonials() {
   return (
-    <motion.section initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="reviews" style={{ padding:"80px 0",background:T.surface,borderTop:`1px solid ${T.border}` }}>
-      <div style={{ maxWidth:1152,margin:"0 auto",paddingLeft:24 }}>
+    <motion.section className="testimonials-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="reviews" style={{ padding:"80px 0",background:T.surface,borderTop:`1px solid ${T.border}` }}>
+      <div className="testimonials-heading" style={{ maxWidth:1152,margin:"0 auto",paddingLeft:24 }}>
         <div style={{ maxWidth:480,marginBottom:48 }}>
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
             <div style={{ width:28,height:1,background:T.blue }}/>
@@ -627,10 +629,10 @@ function Testimonials() {
         </div>
       </div>
       {/* Scrolling marquee */}
-      <div style={{ overflow:"hidden",maskImage:"linear-gradient(to right, transparent, black 6%, black 94%, transparent)" }}>
-        <div style={{ display:"flex",gap:16,animation:"marquee 32s linear infinite",width:"max-content" }}>
+      <div className="reviews-scroller" style={{ overflow:"hidden",maskImage:"linear-gradient(to right, transparent, black 6%, black 94%, transparent)" }}>
+        <div className="reviews-track" style={{ display:"flex",gap:16,animation:"marquee 32s linear infinite",width:"max-content" }}>
           {[...REVIEWS,...REVIEWS].map((r,i)=>(
-            <div key={i} style={{ width:300,flexShrink:0,padding:24,
+            <div key={i} className={i >= REVIEWS.length ? "review-card review-duplicate" : "review-card"} style={{ width:300,flexShrink:0,padding:24,
               background:T.card,border:`1px solid ${T.border}`,borderRadius:16 }}>
               <div style={{ display:"flex",gap:2,marginBottom:12 }}>
                 {[1,2,3,4,5].map(j=><Star key={j} size={13} fill={T.amber} color={T.amber}/>)}
@@ -677,7 +679,7 @@ const PLANS = [
 
 function Pricing() {
   return (
-    <motion.section initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="pricing" style={{ padding:"96px 24px" }}>
+    <motion.section className="pricing-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="pricing" style={{ padding:"96px 24px" }}>
       <div className="max-w-5xl mx-auto">
         <div style={{ maxWidth:480,marginBottom:56 }}>
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
@@ -810,7 +812,8 @@ function Footer() {
         <div
           className="
             grid
-            grid-cols-3
+            grid-cols-2
+            sm:grid-cols-3
             gap-x-5
             gap-y-10
             lg:grid-cols-[2fr_1fr_1fr_1fr]
@@ -820,7 +823,7 @@ function Footer() {
         >
 
           {/* ───────── BRAND ───────── */}
-          <div className="col-span-3 lg:col-span-1">
+          <div className="col-span-2 sm:col-span-3 lg:col-span-1">
             <div className="flex items-center gap-2.5 mb-3.5">
               <Logo size={26} />
 
@@ -944,7 +947,7 @@ function Footer() {
           </div>
 
           {/* ───────── CONTACT ───────── */}
-          <div>
+          <div className="col-span-2 sm:col-span-1">
             <div
               className="font-semibold text-[13px] mb-3.5"
               style={{
@@ -1205,26 +1208,6 @@ const GLASS_CSS = `
   pointer-events: none;
 }
 
-  /* Fade grid toward bottom */
-  mask-image:
-    linear-gradient(
-      to bottom,
-      black 0%,
-      black 58%,
-      rgba(0,0,0,.65) 72%,
-      transparent 100%
-    );
-
-  -webkit-mask-image:
-    linear-gradient(
-      to bottom,
-      black 0%,
-      black 58%,
-      rgba(0,0,0,.65) 72%,
-      transparent 100%
-    );
-}
-
 /* Light blue square illumination */
 .hero-square-glow {
   position: absolute;
@@ -1310,9 +1293,10 @@ const GLASS_CSS = `
   @media (max-width: 767px) {
     .mobile-menu-trigger { display:inline-flex; }
     .mobile-menu { display:flex; flex-direction:column; }
-    .hero-section { min-height:720px; padding:104px .875rem 0 !important; overflow:visible; }
+    .hero-section { min-height:0; padding:104px .875rem 0 !important; overflow:visible; }
+    .hero-inner { padding-bottom:54px; }
     .hero-square-glow { width:92vw; height:92vw; top:30px; border-radius:28px; }
-    .hero-section::after { width:92vw; height:92vw; top:30px; border-radius:28px; background-size:34px 34px; }
+    .hero-section::after { width:100%; height:100%; top:0; border-radius:0; background-size:34px 34px; }
     .hero-copy { max-width:36rem; }
     .hero-eyebrow { margin-bottom:20px !important; }
     .hero-eyebrow-line { width:22px; }
@@ -1322,18 +1306,33 @@ const GLASS_CSS = `
     .hero-actions > *, .hero-actions .liquid-button, .hero-actions .liquid-link { width:min(100%,21rem); }
     .hero-actions .liquid-link { justify-content:center; }
     .hero-proof { margin-top:18px; }
-    .hero-dashboard { width:calc(100vw - 28px); max-width:760px; margin-top:42px; margin-bottom:-110px; }
+    .hero-dashboard { width:100%; max-width:760px; margin-top:34px; margin-bottom:0; }
     .hero-dashboard > div { border-radius:20px !important; }
-    .stats-section { padding-top:150px !important; }
+    .dashboard-layout { display:block !important; min-height:0 !important; }
+    .dashboard-sidebar { display:none !important; }
+    .dashboard-main { padding:14px !important; }
+    .dashboard-main > div:first-child { font-size:14px !important; }
+    .dashboard-main > div:nth-child(2) { margin-bottom:10px !important; }
+    .dashboard-kpis { gap:6px !important; margin-bottom:10px !important; }
+    .dashboard-kpis > div { min-width:0; padding:8px !important; }
+    .dashboard-kpis > div > div:last-child { font-size:11px !important; }
+    .dashboard-chart { display:none; }
+    .dashboard-next { display:none; }
+    .stats-section { padding-top:40px !important; }
     .stats-section .max-w-6xl { grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:1.5rem 1rem !important; }
     .stats-section .max-w-6xl > div { text-align:center; }
     .stats-section .max-w-6xl > div > div:first-child { font-size:2.2rem !important; }
-    .features-section, .pricing-section { padding:4.5rem .875rem !important; }
+    .features-section, .pricing-section, .workflow-section { padding:4.5rem .875rem !important; }
     .features-grid { grid-template-columns:1fr !important; }
     .features-grid > div { padding:1.1rem 0 !important; border-right:0 !important; padding-left:0 !important; padding-right:0 !important; }
     .microsite-section { padding:4rem 1rem !important; }
-    .workflow-section { padding:4.5rem 1rem !important; }
     .testimonials-section { padding:4rem 0 !important; }
+    .testimonials-heading { padding:0 1rem !important; }
+    .reviews-scroller { overflow-x:auto !important; overscroll-behavior-x:contain; scroll-snap-type:x mandatory; scrollbar-width:none; mask-image:none !important; -webkit-mask-image:none !important; }
+    .reviews-scroller::-webkit-scrollbar { display:none; }
+    .reviews-track { width:max-content; animation:none !important; padding:0 1rem 8px; }
+    .review-card { width:min(82vw,300px) !important; scroll-snap-align:start; }
+    .review-duplicate { display:none; }
     .pricing-grid { grid-template-columns:1fr !important; gap:1rem !important; }
     .final-cta-card { padding:2.75rem 1.25rem !important; border-radius:1.5rem !important; }
     .final-cta-card .flex { flex-direction:column; width:100%; }
@@ -1343,14 +1342,14 @@ const GLASS_CSS = `
     .liquid-button { min-height:50px; padding-inline:1.25rem; }
   }
   @media (max-width: 420px) {
-    .hero-section { min-height:690px; padding-top:96px !important; }
+    .hero-section { min-height:0; padding-top:96px !important; }
     .hero-square-glow { width:94vw; height:94vw; border-radius:24px; }
-    .hero-section::after { width:94vw; height:94vw; top:30px; border-radius:24px; background-size:30px 30px; }
+    .hero-section::after { background-size:30px 30px; }
     .hero-eyebrow span { font-size:12px !important; }
     .hero-copy h1 { font-size:2.42rem !important; }
     .hero-copy p { font-size:14px !important; }
-    .hero-dashboard { width:calc(100vw - 20px); margin-top:34px; margin-bottom:-96px; }
-    .stats-section { padding-top:132px !important; }
+    .hero-dashboard { width:100%; margin-top:30px; margin-bottom:0; }
+    .stats-section { padding-top:40px !important; }
     .stats-section .max-w-6xl { gap:1.25rem .5rem !important; }
     .stats-section .max-w-6xl > div > div:first-child { font-size:1.9rem !important; }
   }
