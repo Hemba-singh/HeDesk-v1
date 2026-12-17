@@ -9,9 +9,10 @@ export default function MicrositeContact() {
   const primary = clinic.primary_color || "#2563EB";
   return (
     <div data-testid="microsite-contact">
+      <div className="text-xs uppercase tracking-widest font-bold mb-2" style={{ color: primary }}>Get in touch</div>
       <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 mb-2" style={{ fontFamily: "Manrope" }}>Contact us</h1>
       <p className="text-slate-500 mb-8">We&apos;ll get back to you as soon as possible.</p>
-      <Card className="border-slate-200">
+      <Card className="border-slate-200 shadow-sm">
         <CardContent className="p-6 sm:p-8 space-y-4">
           {clinic.address && (
             <div className="flex items-start gap-3">

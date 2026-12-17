@@ -16,6 +16,7 @@ export default function MicrositeDoctors() {
 
   return (
     <div data-testid="microsite-doctors">
+      <div className="text-xs uppercase tracking-widest font-bold mb-2" style={{ color: primary }}>Our team</div>
       <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 mb-2" style={{ fontFamily: "Manrope" }}>Our doctors</h1>
       <p className="text-slate-500 mb-8">Pick a doctor and book directly from their profile.</p>
       {loading ? (
@@ -25,9 +26,9 @@ export default function MicrositeDoctors() {
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {doctors.map((d) => (
-            <Card key={d.user_id} className="border-slate-200" data-testid={`microsite-doctor-${d.user_id}`}>
+            <Card key={d.user_id} className="border-slate-200 shadow-sm hover:shadow-lg hover:-translate-y-1 transition-all" data-testid={`microsite-doctor-${d.user_id}`}>
               <CardContent className="p-6">
-                <div className="w-14 h-14 rounded-full flex items-center justify-center text-white font-bold text-xl mb-4" style={{ backgroundColor: primary }}>
+                <div className="w-14 h-14 rounded-full flex items-center justify-center text-white font-bold text-xl mb-4 shadow-md" style={{ background: `linear-gradient(135deg, ${primary}, ${shade(primary, -0.15)})` }}>
                   {d.name.replace(/^dr\.?\s*/i, "")[0]?.toUpperCase() || "D"}
                 </div>
                 <div className="font-semibold text-slate-900 text-lg" style={{ fontFamily: "Manrope" }}>{d.name}</div>
@@ -47,4 +48,15 @@ export default function MicrositeDoctors() {
       )}
     </div>
   );
+}
+
+function shade(hex, pct) {
+  try {
+    const n = parseInt(hex.slice(1), 16);
+    let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    r = Math.round(Math.min(255, Math.max(0, r + 255 * pct)));
+    g = Math.round(Math.min(255, Math.max(0, g + 255 * pct)));
+    b = Math.round(Math.min(255, Math.max(0, b + 255 * pct)));
+    return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+  } catch { return hex; }
 }

@@ -202,7 +202,7 @@ export default function MicrositeBook() {
 
         <Card className="border-slate-200">
           <CardContent className="p-5 space-y-4">
-            <div className="text-xs uppercase tracking-wide font-semibold text-slate-400 flex items-center gap-1.5">
+            <div className="text-xs uppercase tracking-wide font-semibold flex items-center gap-1.5" style={{ color: primary }}>
               <User className="w-3.5 h-3.5" /> Your details
             </div>
             <div className="grid sm:grid-cols-2 gap-4">
@@ -245,7 +245,7 @@ export default function MicrositeBook() {
             type="submit"
             disabled={blocked || submitting || !picked}
             style={{ backgroundColor: primary, color: "white" }}
-            className="h-11 px-6 hover:opacity-90"
+            className="h-11 px-6 hover:opacity-90 shadow-sm"
             data-testid="book-submit-btn"
           >
             {submitting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CalIcon className="w-4 h-4 mr-2" />}

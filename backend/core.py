@@ -92,6 +92,11 @@ PLAN_FEATURES = {
 TRIAL_DAYS = 14
 PLAN_RANK = {"expired": 0, "basic": 1, "trial": 2, "pro": 2}
 STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
+# Storage backend selection: "auto" (objstore first, local disk fallback),
+# "local" (disk only), or "objstore" (objstore only). Local disk is the safety
+# net so uploads keep working on hosts where the objstore is unreachable.
+STORAGE_BACKEND = os.environ.get('STORAGE_BACKEND', 'auto').strip().lower()
+LOCAL_STORAGE_DIR = Path(os.environ.get('LOCAL_STORAGE_DIR', str(ROOT_DIR / 'uploads')))
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -116,19 +121,63 @@ def init_storage():
         logger.error(f"Storage init failed: {e}")
         return None
 
+def _local_path(path: str) -> Path:
+    safe = path.replace("\\", "/").lstrip("/")
+    # Reject traversal: every segment must survive normalization inside the root.
+    target = (LOCAL_STORAGE_DIR / safe).resolve()
+    if not str(target).startswith(str(LOCAL_STORAGE_DIR.resolve()) + os.sep):
+        raise HTTPException(status_code=400, detail="Invalid storage path")
+    return target
+
+def _put_local(path: str, data: bytes):
+    target = _local_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+
+def _get_local(path: str):
+    target = _local_path(path)
+    if target.is_file():
+        return target.read_bytes()
+    return None
+
 def put_object(path: str, data: bytes, content_type: str) -> dict:
-    key = init_storage()
-    if not key:
-        raise HTTPException(status_code=500, detail="Storage not available")
-    resp = requests.put(
-        f"{STORAGE_URL}/objects/{path}",
-        headers={"X-Storage-Key": key, "Content-Type": content_type},
-        data=data, timeout=120
-    )
-    resp.raise_for_status()
-    return resp.json()
+    if STORAGE_BACKEND != "local":
+        key = init_storage()
+        if key:
+            try:
+                resp = requests.put(
+                    f"{STORAGE_URL}/objects/{path}",
+                    headers={"X-Storage-Key": key, "Content-Type": content_type},
+                    data=data, timeout=120
+                )
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as e:
+                if STORAGE_BACKEND == "objstore":
+                    raise HTTPException(status_code=500, detail=f"Storage upload failed: {e}")
+                logger.error(f"Objstore put failed, falling back to local disk: {e}")
+        elif STORAGE_BACKEND == "objstore":
+            raise HTTPException(status_code=500, detail="Storage not available")
+    try:
+        _put_local(path, data)
+        return {"ok": True, "backend": "local", "path": path}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Storage not available: {e}")
 
 def get_object(path: str):
+    # Local first (deterministic for files we stored ourselves), then objstore.
+    try:
+        local = _get_local(path)
+    except HTTPException:
+        raise
+    except Exception:
+        local = None
+    if local is not None:
+        return local, _guess_content_type(path)
+    if STORAGE_BACKEND == "local":
+        raise HTTPException(status_code=404, detail="File not found")
     key = init_storage()
     if not key:
         raise HTTPException(status_code=500, detail="Storage not available")
@@ -138,6 +187,15 @@ def get_object(path: str):
     )
     resp.raise_for_status()
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
+
+_CONTENT_TYPE_BY_EXT = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".svg": "image/svg+xml", ".gif": "image/gif",
+    ".pdf": "application/pdf", ".txt": "text/plain",
+}
+
+def _guess_content_type(path: str) -> str:
+    return _CONTENT_TYPE_BY_EXT.get(Path(path).suffix.lower(), "application/octet-stream")
 
 # ----------------------- Auth helpers -----------------------
 def hash_password(password: str) -> str:

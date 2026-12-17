@@ -240,8 +240,9 @@ async def get_public_file(file_id: str):
     rec = await db.files.find_one({"file_id": file_id, "is_deleted": False}, {"_id": 0})
     if not rec:
         raise HTTPException(status_code=404, detail="File not found")
-    # Only allow logos to be fetched publicly
-    if "/logos/" not in rec.get("storage_path", ""):
+    # Only allow clinic-branded public assets (logos, microsite banners)
+    sp = rec.get("storage_path", "")
+    if "/logos/" not in sp and "/banners/" not in sp:
         raise HTTPException(status_code=403, detail="Not a public asset")
     data, ct = get_object(rec["storage_path"])
     return FastResponse(content=data, media_type=rec.get("content_type", ct))

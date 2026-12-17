@@ -554,7 +554,7 @@ export default function Settings() {
                   <Button type="button" variant="outline" onClick={() => bannerRef.current?.click()} data-testid="settings-banner-upload-btn">
                     <Upload className="w-4 h-4 mr-2" /> {bannerFileId ? "Replace banner" : "Upload banner"}
                   </Button>
-                  <p className="text-xs text-slate-400 mt-2">Wide image. Max 10MB. Used on public microsite (coming).</p>
+                  <p className="text-xs text-slate-400 mt-2">Wide image. Max 10MB. Shown as the hero banner on your public microsite.</p>
                 </div>
               </div>
             </div>
