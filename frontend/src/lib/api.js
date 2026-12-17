@@ -8,6 +8,23 @@ export const api = axios.create({
   withCredentials: true,
 });
 
+// 402 = Payment Required: read-only grace (trial ended) or locked plan feature.
+// Surface the backend's upgrade message instead of a generic error toast.
+let onPaymentRequired = null;
+api.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    if (err.response?.status === 402 && onPaymentRequired) {
+      onPaymentRequired(err.response.data?.detail);
+    }
+    return Promise.reject(err);
+  }
+);
+
+export function setPaymentRequiredHandler(fn) {
+  onPaymentRequired = typeof fn === "function" ? fn : null;
+}
+
 let padminToken = null;
 
 export const padminApi = axios.create({

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api, formatApiErrorDetail } from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
+import { useEntitlements } from "../contexts/EntitlementsContext";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -48,10 +49,15 @@ const ROLE_COLORS = {
 
 export default function Team() {
   const { user } = useAuth();
+  const { entitlements, loading: entLoading } = useEntitlements();
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
+
+  const seatLimit = entitlements?.features?.doctor_accounts ?? null;
+  const doctorCount = members.filter((m) => m.role === "doctor").length;
+  const seatBlocked = seatLimit != null && doctorCount >= seatLimit;
 
   const load = async () => {
     setLoading(true);
@@ -94,9 +100,22 @@ export default function Team() {
           </h1>
           <p className="text-slate-600 mt-1">Manage admin, doctor, and receptionist accounts in your clinic.</p>
         </div>
-        <Button onClick={() => { setEditTarget(null); setDialogOpen(true); }} className="bg-blue-600 hover:bg-blue-700" data-testid="add-team-member-btn">
-          <Plus className="w-4 h-4 mr-2" /> Add team member
-        </Button>
+        {seatBlocked ? (
+          <div
+            className="rounded-xl border border-dashed border-slate-300 bg-slate-50/80 p-4 text-sm"
+            data-testid="team-seat-limit"
+          >
+            <span className="font-semibold text-slate-900">Doctor seat limit reached ({doctorCount}/{seatLimit}).</span>{" "}
+            <span className="text-slate-600">
+              The Basic plan includes {seatLimit} doctor account{seatLimit > 1 ? "s" : ""}.{" "}
+              <a href="/billing/upgrade" className="font-semibold text-blue-600 hover:text-blue-700">Upgrade to Pro</a> for unlimited doctors.
+            </span>
+          </div>
+        ) : (
+          <Button onClick={() => { setEditTarget(null); setDialogOpen(true); }} className="bg-blue-600 hover:bg-blue-700" data-testid="add-team-member-btn">
+            <Plus className="w-4 h-4 mr-2" /> Add team member
+          </Button>
+        )}
       </div>
 
       <Card className="border-slate-200">

@@ -197,7 +197,7 @@ async def seed_demo():
 
 # ----------------------- File Upload -----------------------
 @api_router.post("/upload/prescription")
-async def upload_prescription(file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+async def upload_prescription(file: UploadFile = File(...), user: dict = Depends(require_plan("prescription_uploads"))):
     ext = file.filename.split(".")[-1].lower() if "." in file.filename else "bin"
     file_id = uuid.uuid4().hex
     path = f"{APP_NAME}/prescriptions/{user['clinic_id']}/{file_id}.{ext}"

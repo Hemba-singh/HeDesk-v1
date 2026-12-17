@@ -14,8 +14,9 @@ All API routes, models, helpers, and document generators live in:
 Refactor history: server.py was 3360 lines pre-refactor. See `server_old.py`
 (retained as rollback reference) and PRD.md for the migration log.
 """
-from core import app, api_router, db, client, logger, datetime, timezone, _ensure_clinic_slug, get_clinic_plan, get_current_user, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY, WASENDER_API_KEY
+from core import app, api_router, db, client, logger, datetime, timezone, timedelta, _ensure_clinic_slug, get_clinic_plan, get_current_user, get_clinic_entitlements, TRIAL_READ_ONLY_DETAIL, TRIAL_DAYS, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY, WASENDER_API_KEY
 from fastapi import HTTPException, Depends
+from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 import asyncio
 import shutil
@@ -93,6 +94,38 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ----------------------- Read-only grace middleware -----------------------
+# Lapsed-trial / lapsed-paid clinics keep view access but cannot write.
+# Enforced once here instead of decorating ~40 mutating endpoints.
+# Exemptions let an expired clinic log in/out and PAY (so it can upgrade):
+_MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+_WRITE_EXEMPT_PREFIXES = (
+    "/api/auth/",              # login/logout/password reset
+    "/api/public/",            # patient-facing booking + public pages
+    "/api/payments/",          # checkout + payment verification (upgrade path)
+    "/api/webhook/",           # Stripe/Razorpay callbacks
+    "/api/upload",             # generic file upload used by signup/payment flows
+    "/api/padmin",             # platform control panel (own auth)
+    "/api/seed",               # demo seeding
+)
+_WRITE_EXEMPT_PATHS = {"/api/subscription/status", "/api/subscription/entitlements"}
+
+@app.middleware("http")
+async def read_only_grace_middleware(request, call_next):
+    if request.method in _MUTATING and request.url.path.startswith("/api/"):
+        path = request.url.path
+        if path not in _WRITE_EXEMPT_PATHS and not path.startswith(_WRITE_EXEMPT_PREFIXES):
+            user = None
+            try:
+                user = await get_current_user(request)
+            except HTTPException:
+                pass  # unauthenticated: let the route's own auth dependency 401
+            if user and user.get("clinic_id") and user["clinic_id"] != "super":
+                ent = await get_clinic_entitlements(user["clinic_id"])
+                if ent["read_only"]:
+                    return JSONResponse(status_code=402, content={"detail": TRIAL_READ_ONLY_DETAIL})
+    return await call_next(request)
 
 
 @app.on_event("startup")
@@ -200,6 +233,80 @@ async def on_startup():
     # Idempotent; non-blocking. Logs progress; on failure leaves graceful-degrade path in place
     # (custom-template PDFs fall back to built-in ReportLab when soffice is unavailable).
     asyncio.create_task(_ensure_libreoffice_installed())
+    asyncio.create_task(_trial_reminder_loop())
+
+
+_TRIAL_REMINDER_DAYS = (10, 13, 14)
+
+_TRIAL_REMINDER_TEXTS = {
+    10: "Hi {name}, your HeDesk free trial ends in 4 days. Everything you've built — patients, appointments, invoices — stays saved. Upgrade anytime from Billing to keep going: https://hedesk.in/upgrade",
+    13: "Hi {name}, your HeDesk free trial ends tomorrow. Upgrade to Basic (₹699/mo) or Pro (₹899/mo) to keep adding appointments and invoices — your data is safe either way.",
+    14: "Hi {name}, your HeDesk free trial has ended. Your clinic is now in read-only mode — nothing is lost. Upgrade to continue: https://hedesk.in/upgrade",
+}
+
+
+async def _trial_reminder_loop():
+    """Daily check: WhatsApp the clinic owner on trial day 10, 13 and 14."""
+    while True:
+        try:
+            await _send_trial_reminders()
+        except Exception as e:
+            logger.warning(f"Trial reminder pass failed: {e}")
+        await asyncio.sleep(86400)
+
+
+async def _send_trial_reminders():
+    from routes.whatsapp import send_text, _wasender_configured
+
+    if not _wasender_configured():
+        logger.info("Trial reminders skipped: WASENDER_API_KEY not set")
+        return
+
+    now = datetime.now(timezone.utc)
+    clinics = await db.clinics.find({"plan": "trial"}).to_list(500)
+    for clinic in clinics:
+        clinic_id = clinic.get("clinic_id")
+        trial_expires_at = clinic.get("trial_expires_at")
+        if not trial_expires_at:
+            # Grandfathered trial: derive window from created_at
+            created_at = clinic.get("created_at")
+            if not created_at:
+                continue
+            try:
+                created_dt = datetime.fromisoformat(created_at)
+            except (TypeError, ValueError):
+                continue
+            if created_dt.tzinfo is None:
+                created_dt = created_dt.replace(tzinfo=timezone.utc)
+            trial_dt = created_dt + timedelta(days=TRIAL_DAYS)
+        else:
+            try:
+                trial_dt = datetime.fromisoformat(trial_expires_at)
+            except (TypeError, ValueError):
+                continue
+            if trial_dt.tzinfo is None:
+                trial_dt = trial_dt.replace(tzinfo=timezone.utc)
+
+        days_left = (trial_dt - now).days
+        if days_left not in _TRIAL_REMINDER_DAYS:
+            continue
+
+        phone = clinic.get("phone")
+        if not phone:
+            logger.info(f"Trial reminder skipped for {clinic_id}: no clinic phone set")
+            continue
+
+        sent = clinic.get("trial_reminders_sent") or []
+        if days_left in sent:
+            continue
+
+        name = (clinic.get("name") or "Doctor").split(" ")[0]
+        try:
+            await send_text(clinic_id, None, phone, _TRIAL_REMINDER_TEXTS[days_left].format(name=name), "trial_reminder")
+            await db.clinics.update_one({"clinic_id": clinic_id}, {"$addToSet": {"trial_reminders_sent": days_left}})
+            logger.info(f"Trial day-{days_left} reminder sent to clinic {clinic_id}")
+        except Exception as e:
+            logger.warning(f"Trial reminder send failed for {clinic_id}: {e}")
 
 
 async def _ensure_libreoffice_installed():

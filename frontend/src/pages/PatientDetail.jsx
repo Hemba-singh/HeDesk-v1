@@ -48,6 +48,7 @@ import {
 import { toast } from "sonner";
 import { PatientDialog } from "./Patients";
 import PrescriptionDialog from "../components/PrescriptionDialog";
+import LockedFeature from "../components/LockedFeature";
 import FollowUpDialog from "../components/FollowUpDialog";
 import QuickBillDialog from "../components/QuickBillDialog";
 import { openWhatsApp, TEMPLATES } from "../lib/whatsapp";
@@ -570,19 +571,21 @@ function VisitDialog({ open, onOpenChange, patientId, onSaved }) {
               <Label>Consultation fee (₹)</Label>
               <Input type="number" min="0" step="50" value={form.fee} onChange={(e) => setForm({ ...form, fee: e.target.value })} required className="mt-1.5" data-testid="visit-fee-input" />
             </div>
-            <div>
-              <Label>Prescription image (optional)</Label>
-              <div className="mt-1.5">
-                <input ref={fileRef} type="file" accept="image/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] || null)} className="hidden" data-testid="visit-file-input" />
-                <Button type="button" variant="outline" onClick={() => fileRef.current?.click()} className="w-full justify-start">
-                  {file ? (
-                    <><ImageIcon className="w-4 h-4 mr-2 text-emerald-600" /> {file.name.slice(0, 20)}</>
-                  ) : (
-                    <><Upload className="w-4 h-4 mr-2" /> Choose file</>
-                  )}
-                </Button>
+            <LockedFeature feature="prescription_uploads" compact>
+              <div>
+                <Label>Prescription image (optional)</Label>
+                <div className="mt-1.5">
+                  <input ref={fileRef} type="file" accept="image/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] || null)} className="hidden" data-testid="visit-file-input" />
+                  <Button type="button" variant="outline" onClick={() => fileRef.current?.click()} className="w-full justify-start">
+                    {file ? (
+                      <><ImageIcon className="w-4 h-4 mr-2 text-emerald-600" /> {file.name.slice(0, 20)}</>
+                    ) : (
+                      <><Upload className="w-4 h-4 mr-2" /> Choose file</>
+                    )}
+                  </Button>
+                </div>
               </div>
-            </div>
+            </LockedFeature>
           </div>
           {error && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>

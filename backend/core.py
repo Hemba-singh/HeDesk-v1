@@ -62,11 +62,35 @@ razorpay_client = None
 if RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET:
     razorpay_client = razorpay.Client(auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET))
 
-# Subscription plans (server-side defined; never trust frontend amounts)
+# Subscription plans (server-side defined; never trust frontend amounts).
+# Annual plans are billing periods: they map to the same entitlement tier
+# ("basic" / "pro") stored on clinic.plan, with a 12-month plan_expires_at.
 PLANS = {
-    "basic": {"name": "Basic", "amount": 699.0, "currency": "inr"},
-    "pro": {"name": "Pro", "amount": 899.0, "currency": "inr"},
+    "basic": {"name": "Basic", "amount": 699.0, "currency": "inr", "tier": "basic", "months": 1},
+    "pro": {"name": "Pro", "amount": 899.0, "currency": "inr", "tier": "pro", "months": 1},
+    "basic_annual": {"name": "Basic Annual", "amount": 6990.0, "currency": "inr", "tier": "basic", "months": 12},
+    "pro_annual": {"name": "Pro Annual", "amount": 8990.0, "currency": "inr", "tier": "pro", "months": 12},
 }
+
+# Feature entitlements per tier. Active trials get pro-tier access for the
+# trial window; after it lapses the clinic drops to read-only grace.
+PLAN_FEATURES = {
+    "basic": {
+        "sms_reminders": False,
+        "revenue_analytics": False,
+        "prescription_uploads": False,
+        "doctor_accounts": 1,
+    },
+    "pro": {
+        "sms_reminders": True,
+        "revenue_analytics": True,
+        "prescription_uploads": True,
+        "doctor_accounts": None,  # unlimited
+    },
+}
+
+TRIAL_DAYS = 14
+PLAN_RANK = {"expired": 0, "basic": 1, "trial": 2, "pro": 2}
 STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 
 logger = logging.getLogger(__name__)
@@ -360,7 +384,7 @@ class ResetPasswordRequest(BaseModel):
     new_password: str
 
 class CheckoutRequest(BaseModel):
-    plan_id: Literal["basic", "pro"]
+    plan_id: Literal["basic", "pro", "basic_annual", "pro_annual"]
     origin_url: str
 
 class TeamMemberCreate(BaseModel):
@@ -403,7 +427,7 @@ class ClinicSlugUpdate(BaseModel):
     slug: str
 
 class RazorpayOrderRequest(BaseModel):
-    plan_id: Literal["basic", "pro"]
+    plan_id: Literal["basic", "pro", "basic_annual", "pro_annual"]
 
 class RazorpayVerifyRequest(BaseModel):
     razorpay_order_id: str
@@ -517,6 +541,123 @@ def require_feature(feature: str, base_dep=None):
     return _guard
 
 
+# ----------------------- Subscription entitlements -----------------------
+TRIAL_READ_ONLY_DETAIL = (
+    "Your 14-day free trial has ended. Your data is safe — upgrade to Basic or Pro "
+    "to continue adding appointments, invoices and patient records."
+)
+
+PLAN_UPGRADE_DETAIL = {
+    "sms_reminders": "SMS appointment reminders require the Pro plan (₹899/mo).",
+    "revenue_analytics": "Revenue analytics require the Pro plan (₹899/mo).",
+    "prescription_uploads": "Prescription image uploads require the Pro plan (₹899/mo).",
+    "doctor_accounts": "Additional doctor accounts require the Pro plan (₹899/mo).",
+}
+
+
+async def get_clinic_entitlements(clinic_id: str) -> dict:
+    """Full entitlement view for a clinic: plan state + feature flags.
+
+    - trial: pro-tier access while trial_expires_at (or the legacy grace window)
+      is in the future; read-only once it lapses.
+    - basic/pro: PLAN_FEATURES for the tier until plan_expires_at.
+    """
+    if clinic_id == "super":
+        return {"plan": "pro", "features": dict(PLAN_FEATURES["pro"]), "trial_expires_at": None,
+                "plan_expires_at": None, "read_only": False}
+
+    clinic = await db.clinics.find_one(
+        {"clinic_id": clinic_id},
+        {"_id": 0, "plan": 1, "plan_expires_at": 1, "trial_expires_at": 1, "created_at": 1},
+    )
+    if not clinic:
+        return {"plan": "trial", "features": dict(PLAN_FEATURES["pro"]), "trial_expires_at": None,
+                "plan_expires_at": None, "read_only": False}
+
+    now = datetime.now(timezone.utc)
+    plan = clinic.get("plan") or "trial"
+    expires_at = clinic.get("plan_expires_at")
+    trial_expires_at = clinic.get("trial_expires_at")
+
+    def _parse(value):
+        if value is None:
+            return None
+        dt = datetime.fromisoformat(value) if isinstance(value, str) else value
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+
+    trial_dt = _parse(trial_expires_at)
+    if trial_dt is None and plan == "trial":
+        # Grandfathered clinic (pre-trial signup): derive the window from created_at
+        # so old clinics keep their current full access until 14 days from now.
+        created_dt = _parse(clinic.get("created_at"))
+        if created_dt:
+            trial_dt = created_dt + timedelta(days=TRIAL_DAYS)
+
+    paid_dt = _parse(expires_at)
+    paid_lapsed = plan in ("basic", "pro") and paid_dt is not None and paid_dt < now
+
+    trial_active = plan == "trial" and (trial_dt is None or trial_dt >= now)
+
+    if plan in ("basic", "pro") and not paid_lapsed:
+        features = dict(PLAN_FEATURES[plan])
+        read_only = False
+    elif trial_active:
+        features = dict(PLAN_FEATURES["pro"])
+        read_only = False
+    elif plan == "trial":
+        # Trial lapsed: read-only grace. Data stays; writes are blocked by
+        # require_write_access on mutating routes.
+        features = {k: False for k in PLAN_FEATURES["pro"]}
+        read_only = True
+        plan = "expired"
+    else:  # paid plan lapsed
+        features = {k: False for k in PLAN_FEATURES["pro"]}
+        read_only = True
+        plan = "expired"
+
+    return {
+        "plan": plan,
+        "features": features,
+        "trial_expires_at": trial_dt.isoformat() if trial_dt else None,
+        "plan_expires_at": paid_dt.isoformat() if paid_dt else None,
+        "read_only": read_only,
+    }
+
+
+async def require_write_access(clinic_id: str):
+    """402 when the clinic is in expired/read-only grace mode."""
+    ent = await get_clinic_entitlements(clinic_id)
+    if ent["read_only"]:
+        raise HTTPException(status_code=402, detail=TRIAL_READ_ONLY_DETAIL)
+    return ent
+
+
+async def require_plan_feature(clinic_id: str, feature: str):
+    """402 when the clinic's plan does not include the feature."""
+    ent = await get_clinic_entitlements(clinic_id)
+    if ent["read_only"]:
+        raise HTTPException(status_code=402, detail=TRIAL_READ_ONLY_DETAIL)
+    allowed = ent["features"].get(feature)
+    if allowed is False:
+        raise HTTPException(status_code=402, detail=PLAN_UPGRADE_DETAIL.get(feature, "Upgrade required."))
+    if isinstance(allowed, int):  # e.g. doctor_accounts limit — caller enforces count
+        return ent
+    return ent
+
+
+def require_plan(feature: str, base_dep=None):
+    """Dependency factory: plan-feature check (402) for staff routes."""
+    dep = base_dep or get_current_user
+
+    async def _guard(user: dict = Depends(dep)):
+        await require_plan_feature(user.get("clinic_id"), feature)
+        return user
+
+    return _guard
+
+
 # ----------------------- Audit trail -----------------------
 async def log_audit(user: dict, action: str, entity_type: str, entity_id: str, meta: Optional[dict] = None):
     """Append a staff action to db.audit_logs (same collection the patient-app API uses).
@@ -575,18 +716,8 @@ async def _ensure_clinic_slug(clinic: dict) -> str:
 async def get_clinic_plan(clinic_id: str) -> str:
     if clinic_id == "super":
         return "pro"
-    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"_id": 0})
-    if not clinic:
-        return "trial"
-    plan = clinic.get("plan", "trial")
-    expires_at = clinic.get("plan_expires_at")
-    if expires_at and plan in ("basic", "pro"):
-        dt = datetime.fromisoformat(expires_at) if isinstance(expires_at, str) else expires_at
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        if dt < datetime.now(timezone.utc):
-            return "expired"
-    return plan
+    ent = await get_clinic_entitlements(clinic_id)
+    return ent["plan"]
 
 
 # ----------------------- Clinic filter helper -----------------------

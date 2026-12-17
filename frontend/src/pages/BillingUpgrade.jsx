@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { api, formatINR, formatApiErrorDetail } from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
+import { useEntitlements } from "../contexts/EntitlementsContext";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
@@ -11,6 +12,7 @@ import {
   Crown,
   Sparkles,
   AlertCircle,
+  Clock,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -44,15 +46,16 @@ export default function BillingUpgrade() {
   const [loadingPlans, setLoadingPlans] = useState(true);
   const [submitting, setSubmitting] = useState(null);
   const [pollState, setPollState] = useState(null); // null | "polling" | "paid" | "expired" | "error"
+  const { entitlements } = useEntitlements();
 
   useEffect(() => {
     (async () => {
       try {
         const [pRes, sRes] = await Promise.all([
-          api.get("/subscription/plans"),
+          api.get("/subscription/entitlements"),
           api.get("/subscription/status"),
         ]);
-        setPlans(pRes.data);
+        setPlans(pRes.data.plans || []);
         setStatus(sRes.data);
       } catch (e) {
         toast.error("Failed to load plans");
@@ -140,7 +143,7 @@ export default function BillingUpgrade() {
         amount: data.amount,
         currency: data.currency,
         name: "HeDesk",
-        description: `${data.plan_name} subscription (1 month)`,
+        description: `${data.plan_name} subscription (${data.months === 12 ? "12 months" : "1 month"})`,
         order_id: data.order_id,
         prefill: {
           name: data.user_name,
@@ -218,6 +221,28 @@ export default function BillingUpgrade() {
         </div>
       )}
 
+      {/* Trial countdown banner */}
+      {entitlements?.plan === "trial" && entitlements?.days_left != null && (
+        <div
+          className={`mb-6 p-4 rounded-xl border text-sm flex items-center gap-3 ${
+            entitlements.days_left <= 3
+              ? "bg-red-50 border-red-200 text-red-900"
+              : "bg-amber-50 border-amber-200 text-amber-900"
+          }`}
+          data-testid="trial-banner"
+        >
+          <Clock className="w-4 h-4 shrink-0" />
+          {entitlements.days_left > 0 ? (
+            <span>
+              <strong>{entitlements.days_left} day{entitlements.days_left === 1 ? "" : "s"}</strong> left in your free trial.
+              After that your clinic switches to read-only — pick a plan to keep working.
+            </span>
+          ) : (
+            <span><strong>Your free trial has ended.</strong> Your clinic is read-only — pick a plan to continue.</span>
+          )}
+        </div>
+      )}
+
       {/* Current plan */}
       {status && (
         <Card className="border-slate-200 mb-8" data-testid="current-plan-card">
@@ -244,77 +269,105 @@ export default function BillingUpgrade() {
       {loadingPlans ? (
         <div className="flex justify-center py-16"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div>
       ) : (
-        <div className="grid md:grid-cols-2 gap-6">
-          {plans.map((plan) => {
-            const isPro = plan.plan_id === "pro";
-            const isCurrent = status?.plan === plan.plan_id && status?.active;
+        <div className="space-y-10">
+          {[
+            { key: "monthly", label: "Monthly plans", months: 1 },
+            { key: "annual", label: "Annual plans", months: 12, badge: "2 MONTHS FREE" },
+          ].map((group) => {
+            const groupPlans = plans.filter((p) => (p.months || 1) === group.months);
+            if (!groupPlans.length) return null;
             return (
-              <Card
-                key={plan.plan_id}
-                className={`relative border-slate-200 ${isPro ? "border-blue-300 shadow-lg shadow-blue-500/10" : ""}`}
-                data-testid={`plan-card-${plan.plan_id}`}
-              >
-                {isPro && (
-                  <div className="absolute -top-3 right-6 bg-amber-400 text-amber-950 text-xs font-bold px-3 py-1 rounded-full">
-                    MOST POPULAR
-                  </div>
-                )}
-                <CardContent className="p-8">
-                  <div className="flex items-center gap-2 mb-2">
-                    {isPro ? <Crown className="w-4 h-4 text-amber-500" /> : <Sparkles className="w-4 h-4 text-blue-500" />}
-                    <span className="text-sm font-semibold uppercase tracking-wider text-slate-500">{plan.name}</span>
-                  </div>
-                  <div className="flex items-baseline gap-1 mb-4">
-                    <span className="text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>{formatINR(plan.amount)}</span>
-                    <span className="text-slate-500 text-sm">/month</span>
-                  </div>
-
-                  <ul className="space-y-2.5 mb-6">
-                    {(PLAN_FEATURES[plan.plan_id] || []).map((f) => (
-                      <li key={f} className="flex items-start gap-2 text-sm text-slate-700">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
-                        {f}
-                      </li>
-                    ))}
-                  </ul>
-
-                  {isCurrent ? (
-                    <Button disabled className="w-full h-11" variant="outline">
-                      Current plan
-                    </Button>
-                  ) : (
-                    <div className="space-y-2">
-                      <Button
-                        onClick={() => handleRazorpay(plan.plan_id)}
-                        disabled={submitting === `rzp-${plan.plan_id}`}
-                        className={`w-full h-11 ${isPro ? "bg-blue-600 hover:bg-blue-700" : ""}`}
-                        variant={isPro ? "default" : "outline"}
-                        data-testid={`razorpay-${plan.plan_id}-btn`}
-                      >
-                        {submitting === `rzp-${plan.plan_id}` ? (
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                        ) : (
-                          <>Pay with Razorpay (UPI / Card)</>
-                        )}
-                      </Button>
-                      <Button
-                        onClick={() => handleSubscribe(plan.plan_id)}
-                        disabled={submitting === plan.plan_id}
-                        variant="ghost"
-                        size="sm"
-                        className="w-full h-9 text-xs text-slate-500 hover:text-slate-700"
-                        data-testid={`subscribe-${plan.plan_id}-btn`}
-                      >
-                        {submitting === plan.plan_id ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <>or pay with Stripe (international)</>
-                        )}
-                      </Button>
-                    </div>
+              <div key={group.key}>
+                <div className="flex items-center gap-3 mb-4">
+                  <h2 className="text-lg font-semibold text-slate-900" style={{ fontFamily: "Manrope" }}>
+                    {group.label}
+                  </h2>
+                  {group.badge && (
+                    <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200" variant="outline">
+                      {group.badge}
+                    </Badge>
                   )}
-                </CardContent>
-              </Card>
+                </div>
+                <div className="grid md:grid-cols-2 gap-6">
+                  {groupPlans.map((plan) => {
+                    const isPro = plan.tier === "pro" || plan.plan_id.startsWith("pro");
+                    const isCurrent = status?.plan === plan.plan_id && status?.active;
+                    return (
+                      <Card
+                        key={plan.plan_id}
+                        className={`relative border-slate-200 ${isPro ? "border-blue-300 shadow-lg shadow-blue-500/10" : ""}`}
+                        data-testid={`plan-card-${plan.plan_id}`}
+                      >
+                        {isPro && (
+                          <div className="absolute -top-3 right-6 bg-amber-400 text-amber-950 text-xs font-bold px-3 py-1 rounded-full">
+                            MOST POPULAR
+                          </div>
+                        )}
+                        <CardContent className="p-8">
+                          <div className="flex items-center gap-2 mb-2">
+                            {isPro ? <Crown className="w-4 h-4 text-amber-500" /> : <Sparkles className="w-4 h-4 text-blue-500" />}
+                            <span className="text-sm font-semibold uppercase tracking-wider text-slate-500">{plan.name}</span>
+                          </div>
+                          <div className="flex items-baseline gap-1 mb-4">
+                            <span className="text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>{formatINR(plan.amount)}</span>
+                            <span className="text-slate-500 text-sm">{(plan.months || 1) === 12 ? "/year" : "/month"}</span>
+                          </div>
+                          {(plan.months || 1) === 12 && (
+                            <div className="text-xs text-emerald-700 mb-3">
+                              Works out to {formatINR(Math.round(plan.amount / 12))}/month — 2 months free vs monthly.
+                            </div>
+                          )}
+
+                          <ul className="space-y-2.5 mb-6">
+                            {(PLAN_FEATURES[plan.tier || plan.plan_id.replace("_annual", "")] || []).map((f) => (
+                              <li key={f} className="flex items-start gap-2 text-sm text-slate-700">
+                                <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
+                                {f}
+                              </li>
+                            ))}
+                          </ul>
+
+                          {isCurrent ? (
+                            <Button disabled className="w-full h-11" variant="outline">
+                              Current plan
+                            </Button>
+                          ) : (
+                            <div className="space-y-2">
+                              <Button
+                                onClick={() => handleRazorpay(plan.plan_id)}
+                                disabled={submitting === `rzp-${plan.plan_id}`}
+                                className={`w-full h-11 ${isPro ? "bg-blue-600 hover:bg-blue-700" : ""}`}
+                                variant={isPro ? "default" : "outline"}
+                                data-testid={`razorpay-${plan.plan_id}-btn`}
+                              >
+                                {submitting === `rzp-${plan.plan_id}` ? (
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                ) : (
+                                  <>Pay with Razorpay (UPI / Card)</>
+                                )}
+                              </Button>
+                              <Button
+                                onClick={() => handleSubscribe(plan.plan_id)}
+                                disabled={submitting === plan.plan_id}
+                                variant="ghost"
+                                size="sm"
+                                className="w-full h-9 text-xs text-slate-500 hover:text-slate-700"
+                                data-testid={`subscribe-${plan.plan_id}-btn`}
+                              >
+                                {submitting === plan.plan_id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <>or pay with Stripe (international)</>
+                                )}
+                              </Button>
+                            </div>
+                          )}
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
+                </div>
+              </div>
             );
           })}
         </div>

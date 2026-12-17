@@ -26,6 +26,7 @@ async def signup(payload: SignupRequest, response: Response):
         "slug": slug,
         "owner_id": user_id,
         "plan": "trial",
+        "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
         "status": "open",
         "created_at": now_iso,
     })
@@ -121,6 +122,7 @@ async def google_session(request: Request, response: Response):
             "name": f"{name}'s Clinic",
             "owner_id": user_id,
             "plan": "trial",
+            "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
             "created_at": now_iso,
         })
         await db.users.insert_one({

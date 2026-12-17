@@ -18,6 +18,7 @@ import { buildWhatsAppLink, TEMPLATES, wa } from "../lib/whatsapp";
 import { MethodPicker, PAYMENT_METHODS } from "../components/QuickBillDialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "../components/ui/dialog";
 import UpiQrDialog from "../components/UpiQrDialog";
+import LockedFeature from "../components/LockedFeature";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 
@@ -37,17 +38,15 @@ export default function Billing() {
   const load = async () => {
     setLoading(true);
     try {
-      const [inv, sum] = await Promise.all([
-        api.get("/invoices", { params: { limit: 200 } }),
-        api.get("/billing/summary"),
-      ]);
+      const inv = await api.get("/invoices", { params: { limit: 200 } });
       setInvoices(inv.data.items || inv.data);
-      setSummary(sum.data);
     } catch (e) {
       toast.error("Failed to load billing");
     } finally {
       setLoading(false);
     }
+    // Revenue analytics is a gated feature — a 402 here must not fail the page
+    api.get("/billing/summary").then(({ data }) => setSummary(data)).catch(() => {});
   };
 
   useEffect(() => { load(); }, []);
@@ -180,7 +179,7 @@ export default function Billing() {
       .catch(() => toast.error("DOCX download failed"));
   };
 
-  if (loading || !summary) {
+  if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
@@ -207,9 +206,10 @@ export default function Billing() {
         </Link>
       </div>
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-8">
-        <Card className="border-slate-200 card-hover" data-testid="summary-paid">
+      {/* Summary cards — revenue analytics is plan-gated */}
+      <LockedFeature feature="revenue_analytics">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-8">
+          <Card className="border-slate-200 card-hover" data-testid="summary-paid">
           <CardContent className="p-6">
             <div className="w-10 h-10 rounded-lg bg-emerald-50 flex items-center justify-center mb-4">
               <IndianRupee className="w-5 h-5 text-emerald-600" />
@@ -221,58 +221,59 @@ export default function Billing() {
           </CardContent>
         </Card>
 
-        <Card className="border-slate-200 card-hover" data-testid="summary-unpaid">
-          <CardContent className="p-6">
-            <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center mb-4">
-              <AlertCircle className="w-5 h-5 text-amber-600" />
-            </div>
-            <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-              {formatINR(summary.unpaid_total)}
-            </div>
-            <div className="text-sm text-slate-500 mt-1">Outstanding</div>
-          </CardContent>
-        </Card>
+          <Card className="border-slate-200 card-hover" data-testid="summary-unpaid">
+            <CardContent className="p-6">
+              <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center mb-4">
+                <AlertCircle className="w-5 h-5 text-amber-600" />
+              </div>
+              <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+                {formatINR(summary.unpaid_total)}
+              </div>
+              <div className="text-sm text-slate-500 mt-1">Outstanding</div>
+            </CardContent>
+          </Card>
 
-        <Card className="border-slate-200 card-hover" data-testid="summary-count">
-          <CardContent className="p-6">
-            <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center mb-4">
-              <TrendingUp className="w-5 h-5 text-blue-600" />
-            </div>
-            <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-              {summary.invoice_count}
-            </div>
-            <div className="text-sm text-slate-500 mt-1">Total invoices</div>
-          </CardContent>
-        </Card>
-      </div>
+          <Card className="border-slate-200 card-hover" data-testid="summary-count">
+            <CardContent className="p-6">
+              <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center mb-4">
+                <TrendingUp className="w-5 h-5 text-blue-600" />
+              </div>
+              <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+                {summary.invoice_count}
+              </div>
+              <div className="text-sm text-slate-500 mt-1">Total invoices</div>
+            </CardContent>
+          </Card>
+        </div>
 
-      {/* Monthly revenue */}
-      {summary.monthly.length > 0 && (
-        <Card className="border-slate-200 mb-6">
-          <CardHeader>
-            <CardTitle className="text-lg" style={{ fontFamily: "Manrope" }}>Monthly revenue</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              {summary.monthly.map((m) => {
-                const max = Math.max(...summary.monthly.map((x) => x.revenue));
-                const pct = (m.revenue / max) * 100;
-                return (
-                  <div key={m.month}>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-sm font-medium text-slate-700">{m.month}</span>
-                      <span className="text-sm font-semibold text-slate-900">{formatINR(m.revenue)}</span>
+        {/* Monthly revenue */}
+        {summary.monthly.length > 0 && (
+          <Card className="border-slate-200 mb-6">
+            <CardHeader>
+              <CardTitle className="text-lg" style={{ fontFamily: "Manrope" }}>Monthly revenue</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-3">
+                {summary.monthly.map((m) => {
+                  const max = Math.max(...summary.monthly.map((x) => x.revenue));
+                  const pct = (m.revenue / max) * 100;
+                  return (
+                    <div key={m.month}>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-sm font-medium text-slate-700">{m.month}</span>
+                        <span className="text-sm font-semibold text-slate-900">{formatINR(m.revenue)}</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div className="h-full bg-gradient-to-r from-blue-500 to-sky-400" style={{ width: `${pct}%` }} />
+                      </div>
                     </div>
-                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                      <div className="h-full bg-gradient-to-r from-blue-500 to-sky-400" style={{ width: `${pct}%` }} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </CardContent>
-        </Card>
-      )}
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+      </LockedFeature>
 
       {/* Invoices */}
       <Card className="border-slate-200">

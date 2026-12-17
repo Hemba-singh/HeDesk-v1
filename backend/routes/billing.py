@@ -462,7 +462,7 @@ async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_bi
     return doc
 
 @api_router.get("/billing/summary")
-async def billing_summary(user: dict = Depends(require_billing_access)):
+async def billing_summary(user: dict = Depends(require_plan("revenue_analytics"))):
     # Single aggregation pipeline replaces fetching all invoices into memory
     clinic_q = clinic_filter(user)
     pipeline = [
@@ -502,6 +502,34 @@ async def billing_summary(user: dict = Depends(require_billing_access)):
 
 
 # ----------------------- Subscription / Stripe -----------------------
+async def activate_paid_plan(clinic_id: str, plan_id: str):
+    """Store the plan's tier on clinic.plan and extend expiry by the plan's months.
+
+    Renewals extend from the later of now or the current expiry, so paying
+    before the current period ends never loses remaining days.
+    """
+    plan = PLANS.get(plan_id)
+    if not plan:
+        logger.error(f"activate_paid_plan: unknown plan_id {plan_id!r} for clinic {clinic_id}")
+        return
+    now = datetime.now(timezone.utc)
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"plan_expires_at": 1})
+    base = now
+    if clinic and clinic.get("plan_expires_at"):
+        dt = clinic["plan_expires_at"]
+        if isinstance(dt, str):
+            dt = datetime.fromisoformat(dt)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if dt > now and clinic.get("plan") == plan["tier"]:
+            base = dt
+    new_expiry = base + timedelta(days=30 * plan["months"])
+    await db.clinics.update_one(
+        {"clinic_id": clinic_id},
+        {"$set": {"plan": plan["tier"], "plan_expires_at": new_expiry.isoformat()}},
+    )
+    logger.info(f"Clinic {clinic_id} activated {plan_id} (tier={plan['tier']}, expires {new_expiry.isoformat()})")
+
 def _make_stripe(http_request: Request):
     host = str(http_request.base_url).rstrip("/")
     webhook_url = f"{host}/api/webhook/stripe"
@@ -533,6 +561,21 @@ async def subscription_status(user: dict = Depends(get_current_user)):
         "expires_at": expires_at,
         "active": active,
         "clinic_name": clinic.get("name"),
+    }
+
+@api_router.get("/subscription/entitlements")
+async def subscription_entitlements(user: dict = Depends(get_current_user)):
+    """Single source of truth for the frontend: current plan state, feature
+    flags, and the plans catalog for the upgrade page."""
+    ent = await get_clinic_entitlements(user["clinic_id"])
+    return {
+        **ent,
+        "days_left": max(0, (datetime.fromisoformat(ent["trial_expires_at"]) - datetime.now(timezone.utc)).days)
+        if ent.get("trial_expires_at") else None,
+        "plans": [
+            {"plan_id": k, "name": v["name"], "amount": v["amount"], "currency": v["currency"], "months": v["months"]}
+            for k, v in PLANS.items()
+        ],
     }
 
 @api_router.post("/payments/checkout")
@@ -603,12 +646,7 @@ async def payment_status(session_id: str, http_request: Request, user: dict = De
     if new_pay_status == "paid" and txn.get("payment_status") != "paid":
         plan_id = txn.get("plan_id")
         clinic_id = txn.get("clinic_id")
-        new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
-        await db.clinics.update_one(
-            {"clinic_id": clinic_id},
-            {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
-        )
-        logger.info(f"Clinic {clinic_id} upgraded to {plan_id}")
+        await activate_paid_plan(clinic_id, plan_id)
 
     return {"status": new_status, "payment_status": new_pay_status, "plan_id": txn.get("plan_id")}
 
@@ -630,11 +668,7 @@ async def stripe_webhook(request: Request):
                 )
                 clinic_id = txn.get("clinic_id")
                 plan_id = txn.get("plan_id")
-                new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
-                await db.clinics.update_one(
-                    {"clinic_id": clinic_id},
-                    {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
-                )
+                await activate_paid_plan(clinic_id, plan_id)
         return {"received": True}
     except Exception as e:
         logger.error(f"Webhook error: {e}")
@@ -1310,11 +1344,7 @@ async def razorpay_verify(payload: RazorpayVerifyRequest, user: dict = Depends(r
 
     if txn.get("payment_status") != "paid":
         plan_id = txn.get("plan_id")
-        new_expiry = datetime.now(timezone.utc) + timedelta(days=30)
-        await db.clinics.update_one(
-            {"clinic_id": user["clinic_id"]},
-            {"$set": {"plan": plan_id, "plan_expires_at": new_expiry.isoformat()}},
-        )
+        await activate_paid_plan(user["clinic_id"], plan_id)
         await db.payment_transactions.update_one(
             {"session_id": payload.razorpay_order_id},
             {"$set": {

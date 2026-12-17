@@ -24,6 +24,17 @@ async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(requir
         raise HTTPException(status_code=400, detail="A user with this email already exists")
     if len(payload.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    # doctor_accounts limit: None = unlimited, int = max doctor seats on the plan
+    ent = await get_clinic_entitlements(user["clinic_id"])
+    limit = ent["features"].get("doctor_accounts")
+    if isinstance(limit, int) and payload.role == "doctor":
+        doctor_count = await db.users.count_documents({"clinic_id": user["clinic_id"], "role": "doctor"})
+        if doctor_count >= limit:
+            raise HTTPException(
+                status_code=402,
+                detail=f"Your plan includes {limit} doctor account{'s' if limit != 1 else ''}. "
+                       "Upgrade to Pro for unlimited doctors.",
+            )
     new_user_id = f"user_{uuid.uuid4().hex[:12]}"
     await db.users.insert_one({
         "user_id": new_user_id,

@@ -1,8 +1,10 @@
 import React, { useEffect } from "react";
 import "@/App.css";
 import { BrowserRouter, Routes, Route, useLocation, Navigate } from "react-router-dom";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
+import { EntitlementsProvider } from "./contexts/EntitlementsContext";
+import { setPaymentRequiredHandler } from "./lib/api";
 import ProtectedRoute from "./components/ProtectedRoute";
 import AppLayout from "./components/AppLayout";
 import Landing from "./pages/Landing";
@@ -288,12 +290,23 @@ function AppRouter() {
 }
 
 function App() {
+  useEffect(() => {
+    setPaymentRequiredHandler((detail) => {
+      toast.error(detail || "Your trial has ended — upgrade to continue.", {
+        action: { label: "Upgrade", onClick: () => (window.location.hash = "#/billing/upgrade") },
+      });
+    });
+    return () => setPaymentRequiredHandler(null);
+  }, []);
+
   return (
     <div className="App">
       <BrowserRouter>
         <AuthProvider>
-          <AppRouter />
-          <Toaster richColors position="bottom-right" />
+          <EntitlementsProvider>
+            <AppRouter />
+            <Toaster richColors position="bottom-right" />
+          </EntitlementsProvider>
         </AuthProvider>
       </BrowserRouter>
     </div>
