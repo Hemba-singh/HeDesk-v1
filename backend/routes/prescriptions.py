@@ -166,3 +166,44 @@ async def public_prescription(token: str):
         },
     }
 
+
+@api_router.get("/public/prescription/{token}/pdf")
+async def public_prescription_pdf(token: str):
+    """Shareable PDF for patients — same clinic-scoped template flow as the authed endpoint."""
+    rx = await db.prescriptions.find_one({"share_token": token}, {"_id": 0})
+    if not rx:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+
+    try:
+        from routes.templates import get_default_template_for, _load_template_bytes, build_prescription_context, _render_docx_bytes, _convert_docx_to_pdf
+        custom = await get_default_template_for(rx["clinic_id"], "prescription")
+        if custom:
+            tpl_bytes = await _load_template_bytes(custom)
+            ctx = await build_prescription_context(rx["prescription_id"], rx["clinic_id"])
+            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
+            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'inline; filename=rx-{rx["prescription_id"][-8:]}.pdf'},
+            )
+    except HTTPException as he:
+        if he.status_code != 503:
+            raise
+        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for prescription {rx['prescription_id']}")
+    except Exception as e:
+        logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
+
+    from routes.billing import _generate_prescription_pdf_bytes
+    patient = await db.patients.find_one({"patient_id": rx.get("patient_id"), "clinic_id": rx["clinic_id"]}, {"_id": 0}) or {}
+    clinic = await db.clinics.find_one({"clinic_id": rx["clinic_id"]}, {"_id": 0}) or {}
+    doctor = None
+    if rx.get("doctor_id"):
+        doctor = await db.users.find_one({"user_id": rx["doctor_id"]}, {"_id": 0, "password_hash": 0})
+    pdf_bytes = _generate_prescription_pdf_bytes(rx, clinic, patient, doctor)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename=rx-{rx["prescription_id"][-8:]}.pdf'},
+    )
+

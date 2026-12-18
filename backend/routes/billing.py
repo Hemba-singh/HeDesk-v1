@@ -1221,6 +1221,28 @@ async def public_invoice_pdf(token: str):
     inv = await db.invoices.find_one({"share_token": token}, {"_id": 0})
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
+
+    # Same clinic-scoped custom template flow as the authed endpoint.
+    try:
+        from routes.templates import get_default_template_for, _load_template_bytes, build_invoice_context, _render_docx_bytes, _convert_docx_to_pdf
+        custom = await get_default_template_for(inv["clinic_id"], "invoice") or await get_default_template_for(inv["clinic_id"], "receipt")
+        if custom:
+            tpl_bytes = await _load_template_bytes(custom)
+            ctx = await build_invoice_context(inv["invoice_id"], inv["clinic_id"])
+            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
+            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            return StreamingResponse(
+                io.BytesIO(pdf_bytes),
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'inline; filename=invoice-{inv["invoice_id"][-8:]}.pdf'},
+            )
+    except HTTPException as he:
+        if he.status_code != 503:
+            raise
+        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for shared invoice {inv['invoice_id']}")
+    except Exception as e:
+        logger.warning(f"Custom invoice template render failed, falling back to built-in: {e}")
+
     clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
     visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None

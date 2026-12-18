@@ -215,7 +215,12 @@ async def whatsapp_send_prescription(prescription_id: str, body: SendPrescriptio
 
     clinic_name = await _clinic_name(user["clinic_id"])
     origin = (body.origin or "").rstrip("/")
-    pdf_link = f"{origin}/api/prescriptions/{prescription_id}/pdf" if origin else ""
+    # Patients aren't logged in — the link must hit the public token-based PDF route.
+    if not presc.get("share_token"):
+        share_token = secrets.token_urlsafe(16)
+        await db.prescriptions.update_one({"prescription_id": prescription_id}, {"$set": {"share_token": share_token}})
+        presc["share_token"] = share_token
+    pdf_link = f"{origin}/api/public/prescription/{presc['share_token']}/pdf" if origin else ""
     diagnosis_line = f"\nDiagnosis: {presc.get('diagnosis')}" if presc.get("diagnosis") else ""
     caption = (
         f"Hello {(patient or {}).get('name', '')},\n\n"
