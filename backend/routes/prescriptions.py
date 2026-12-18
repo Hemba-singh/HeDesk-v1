@@ -74,9 +74,6 @@ async def get_prescription(prescription_id: str, user: dict = Depends(get_curren
 
 @api_router.get("/prescriptions/{prescription_id}/pdf")
 async def get_prescription_pdf(prescription_id: str, user: dict = Depends(get_current_user)):
-    """Generate PDF for a prescription — uses custom template if set, otherwise generates basic PDF."""
-    from routes.templates import get_default_template_for, build_prescription_context, _load_template_bytes, _render_docx_bytes, _convert_docx_to_pdf
-
     rx = await db.prescriptions.find_one(
         {"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
     )
@@ -84,20 +81,37 @@ async def get_prescription_pdf(prescription_id: str, user: dict = Depends(get_cu
         raise HTTPException(status_code=404, detail="Prescription not found")
 
     try:
-        template = await get_default_template_for(user["clinic_id"], "prescription")
-        if template:
-            tpl_bytes = await _load_template_bytes(template)
+        from routes.templates import get_default_template_for, _load_template_bytes, build_prescription_context, _render_docx_bytes, _convert_docx_to_pdf
+        custom = await get_default_template_for(user["clinic_id"], "prescription")
+        if custom:
+            tpl_bytes = await _load_template_bytes(custom)
             ctx = await build_prescription_context(prescription_id, user["clinic_id"])
             docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
             pdf_bytes = _convert_docx_to_pdf(docx_bytes)
-            return StreamingResponse(io.BytesIO(pdf_bytes), media_type="application/pdf",
-                                     headers={"Content-Disposition": f"attachment; filename=prescription-{prescription_id}.pdf"})
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
+            )
+    except HTTPException as he:
+        if he.status_code != 503:
+            raise
+        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for prescription {prescription_id}")
+    except Exception as e:
+        logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
 
-    raise HTTPException(status_code=501, detail="PDF generation requires a custom template (upload one in Templates)")
+    from routes.billing import _generate_prescription_pdf_bytes
+    patient = await db.patients.find_one({"patient_id": rx.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    doctor = None
+    if rx.get("doctor_id"):
+        doctor = await db.users.find_one({"user_id": rx["doctor_id"]}, {"_id": 0, "password_hash": 0})
+    pdf_bytes = _generate_prescription_pdf_bytes(rx, clinic, patient, doctor)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
+    )
 
 
 @api_router.put("/prescriptions/{prescription_id}")

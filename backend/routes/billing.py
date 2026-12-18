@@ -969,46 +969,6 @@ def _generate_prescription_pdf_bytes(presc: dict, clinic: dict, patient: dict, d
     buf.seek(0)
     return buf.read()
 
-@api_router.get("/prescriptions/{prescription_id}/pdf")
-async def download_prescription_pdf(prescription_id: str, user: dict = Depends(get_current_user)):
-    presc = await db.prescriptions.find_one({"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
-    if not presc:
-        raise HTTPException(status_code=404, detail="Prescription not found")
-
-    # If clinic has uploaded a custom default prescription template, use it.
-    try:
-        from routes.templates import get_default_template_for, _load_template_bytes, build_prescription_context, _render_docx_bytes, _convert_docx_to_pdf
-        custom = await get_default_template_for(user["clinic_id"], "prescription")
-        if custom:
-            tpl_bytes = await _load_template_bytes(custom)
-            ctx = await build_prescription_context(prescription_id, user["clinic_id"])
-            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
-            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
-            )
-    except HTTPException as he:
-        # 503 = LibreOffice still installing → fall through to built-in ReportLab so users never see a hard error.
-        if he.status_code != 503:
-            raise
-        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for prescription {prescription_id}")
-    except Exception as e:
-        logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
-
-    patient = await db.patients.find_one({"patient_id": presc.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
-    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
-    doctor = None
-    if presc.get("doctor_id"):
-        doctor = await db.users.find_one({"user_id": presc["doctor_id"]}, {"_id": 0, "password_hash": 0})
-    pdf_bytes = _generate_prescription_pdf_bytes(presc, clinic, patient, doctor)
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
-    )
-
 @api_router.get("/invoices/{invoice_id}/pdf")
 async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_billing_access)):
     inv = await db.invoices.find_one({"invoice_id": invoice_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
