@@ -557,7 +557,7 @@ async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(ge
         raise HTTPException(status_code=404, detail="Appointment not found")
 
     # Pro-plan gate: SMS reminders are a Pro feature
-    await require_plan_feature(user["clinic_id"], "sms_reminders")
+    ent = await require_plan_feature(user["clinic_id"], "sms_reminders")
 
     # Build template variables. Receptionist/clinic must define matching DLT template.
     clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
@@ -599,6 +599,6 @@ async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(ge
         "ok": True,
         "message": result.get("message", "SMS reminder sent"),
         "phone": apt.get("patient_phone"),
-        "plan": plan,
+        "plan": ent.get("plan", ""),
     }
 
