@@ -59,7 +59,7 @@ export default function Billing() {
       setUpiPayeeName(data?.upi_payee_name || data?.name || "");
     }).catch(() => {});
     wa.status().then((s) => setWaConfigured(!!s.configured)).catch(() => {});
-    api.get("/patients", { params: { limit: 500 } }).then(({ data }) => {
+    api.get("/patients", { params: { limit: 200 } }).then(({ data }) => {
       const list = data.items || data;
       const map = {};
       list.forEach((p) => { map[p.patient_id] = p.phone; });
@@ -215,7 +215,7 @@ export default function Billing() {
               <IndianRupee className="w-5 h-5 text-emerald-600" />
             </div>
             <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-              {formatINR(summary.paid_total)}
+              {formatINR(summary?.paid_total ?? 0)}
             </div>
             <div className="text-sm text-slate-500 mt-1">Total revenue (paid)</div>
           </CardContent>
@@ -227,7 +227,7 @@ export default function Billing() {
                 <AlertCircle className="w-5 h-5 text-amber-600" />
               </div>
               <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-                {formatINR(summary.unpaid_total)}
+                {formatINR(summary?.unpaid_total ?? 0)}
               </div>
               <div className="text-sm text-slate-500 mt-1">Outstanding</div>
             </CardContent>
@@ -239,7 +239,7 @@ export default function Billing() {
                 <TrendingUp className="w-5 h-5 text-blue-600" />
               </div>
               <div className="text-3xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-                {summary.invoice_count}
+                {summary?.invoice_count ?? 0}
               </div>
               <div className="text-sm text-slate-500 mt-1">Total invoices</div>
             </CardContent>
@@ -247,7 +247,7 @@ export default function Billing() {
         </div>
 
         {/* Monthly revenue */}
-        {summary.monthly.length > 0 && (
+        {(summary?.monthly?.length ?? 0) > 0 && (
           <Card className="border-slate-200 mb-6">
             <CardHeader>
               <CardTitle className="text-lg" style={{ fontFamily: "Manrope" }}>Monthly revenue</CardTitle>

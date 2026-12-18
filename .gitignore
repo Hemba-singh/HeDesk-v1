@@ -100,3 +100,6 @@ frontend/node_modules/.cache/default-development/10.pack
 frontend/node_modules/.cache/default-development/19.pack
 frontend/node_modules/.cache/default-development/4.pack
 frontend/node_modules/.cache/default-development/8.pack
+
+# Runtime local-disk storage (fallback backend)
+backend/uploads/

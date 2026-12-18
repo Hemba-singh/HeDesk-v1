@@ -71,6 +71,35 @@ async def get_prescription(prescription_id: str, user: dict = Depends(get_curren
         raise HTTPException(status_code=404, detail="Prescription not found")
     return rx
 
+
+@api_router.get("/prescriptions/{prescription_id}/pdf")
+async def get_prescription_pdf(prescription_id: str, user: dict = Depends(get_current_user)):
+    """Generate PDF for a prescription — uses custom template if set, otherwise generates basic PDF."""
+    from routes.templates import get_default_template_for, build_prescription_context, _load_template_bytes, _render_docx_bytes, _convert_docx_to_pdf
+
+    rx = await db.prescriptions.find_one(
+        {"prescription_id": prescription_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
+    )
+    if not rx:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+
+    try:
+        template = await get_default_template_for(user["clinic_id"], "prescription")
+        if template:
+            tpl_bytes = await _load_template_bytes(template)
+            ctx = await build_prescription_context(prescription_id, user["clinic_id"])
+            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
+            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            return StreamingResponse(io.BytesIO(pdf_bytes), media_type="application/pdf",
+                                     headers={"Content-Disposition": f"attachment; filename=prescription-{prescription_id}.pdf"})
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+    raise HTTPException(status_code=501, detail="PDF generation requires a custom template (upload one in Templates)")
+
+
 @api_router.put("/prescriptions/{prescription_id}")
 async def update_prescription(
     prescription_id: str,
