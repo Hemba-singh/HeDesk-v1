@@ -55,7 +55,7 @@ const LANDING_JSON_LD = {
       description: "Clinic management software for Indian doctors with appointments, patient records, billing, prescriptions and WhatsApp reminders.",
       offers: {
         "@type": "Offer",
-        price: "799",
+        price: "699",
         priceCurrency: "INR",
       },
       provider: { "@id": "https://hedesk.help/#organization" },
@@ -381,7 +381,7 @@ function StatsBar() {
   const stats = [
     { label: "clinics active", value: 800, prefix: "" },
     { label: "no-show reduction", value: 40, prefix: "", suffix: "%" },
-    { label: "months free trial", value: 1, prefix: "", suffix: "" },
+    { label: "days free trial", value: 14, prefix: "", suffix: "" },
     { label: "minutes to set up", value: 60, prefix: "<", suffix: "" },
   ];
   return (
@@ -693,7 +693,7 @@ function Pricing() {
             Honest pricing. No per-patient fees.
           </h2>
           <p style={{ fontFamily:"'DM Sans',sans-serif",fontSize:15,color:T.sub,lineHeight:1.7,marginTop:12 }}>
-            Cancel any time. No contracts. 30 days free, no card required.
+            Cancel any time. No contracts. 14-day free trial, no card required.
           </p>
         </div>
 
