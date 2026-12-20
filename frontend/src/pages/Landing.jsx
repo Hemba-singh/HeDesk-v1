@@ -656,24 +656,23 @@ function Testimonials() {
 /* ─── PRICING ────────────────────────────────────────────── */
 const PLANS = [
   {
-    name:"Basic", price:"₹699", sub:"/month",
+    name:"Basic", price:"₹699", sub:"/month", annual:"₹6,990/year · 2 months free",
     desc:"A single-doctor practice getting started.",
     features:["1 doctor + 1 receptionist","500 patients","Online booking microsite","WhatsApp reminders","PDF invoices"],
     cta:"Start free trial",
   },
   {
-    name:"Pro", price:"₹899", sub:"/month",
+    name:"Pro", price:"₹899", sub:"/month", annual:"₹8,990/year · 2 months free · all branches",
     desc:"Growing clinics that need to run on autopilot.",
     features:["Unlimited doctors and staff","Unlimited patients","Custom subdomain","Razorpay payments","DOCX exports","Priority support"],
     cta:"Start free trial",
     featured:true,
   },
   {
-    name:"Enterprise", price:"Coming soon", sub:"",
-    desc:"Multi-location chains with custom workflows.",
-    features:["Multi-location dashboard","Patient mobile app API","Custom roles and audit logs","Advanced reports","Dedicated success manager"],
-    cta:"Get notified",
-    soon:true,
+    name:"Hospital", price:"₹1,399", sub:"/month", annual:"₹13,990/year · 2 months free",
+    desc:"For small hospitals and nursing homes.",
+    features:["Beds & wards, bed board","Admissions, transfer & discharge","IPD billing & deposits","Nursing, vitals & emergency","OT, lab & radiology orders","Insurance claims"],
+    cta:"Start free trial",
   },
 ];
 
@@ -693,7 +692,7 @@ function Pricing() {
             Honest pricing. No per-patient fees.
           </h2>
           <p style={{ fontFamily:"'DM Sans',sans-serif",fontSize:15,color:T.sub,lineHeight:1.7,marginTop:12 }}>
-            Cancel any time. No contracts. 14-day free trial, no card required.
+            For clinics and small hospitals — 14-day free trial, no card required. Cancel any time. No contracts. Annual plans: pay for 10 months, get 12.
           </p>
         </div>
 
@@ -731,6 +730,8 @@ function Pricing() {
                 )}
               </div>
 
+              {p.annual && <p style={{ fontFamily:"'DM Sans',sans-serif",fontSize:13,fontWeight:600,
+                color:p.featured?"rgba(255,255,255,0.9)":T.blue,marginBottom:8 }}>{p.annual}</p>}
               <p style={{ fontFamily:"'DM Sans',sans-serif",fontSize:13,
                 color:p.featured?"rgba(255,255,255,0.7)":T.sub,marginBottom:24,lineHeight:1.6 }}>{p.desc}</p>
 
