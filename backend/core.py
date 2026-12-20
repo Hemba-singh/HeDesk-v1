@@ -70,6 +70,8 @@ PLANS = {
     "pro": {"name": "Pro", "amount": 899.0, "currency": "inr", "tier": "pro", "months": 1},
     "basic_annual": {"name": "Basic Annual", "amount": 6990.0, "currency": "inr", "tier": "basic", "months": 12},
     "pro_annual": {"name": "Pro Annual", "amount": 8990.0, "currency": "inr", "tier": "pro", "months": 12},
+    "hospital": {"name": "Hospital", "amount": 1399.0, "currency": "inr", "tier": "hospital", "months": 1},
+    "hospital_annual": {"name": "Hospital Annual", "amount": 13990.0, "currency": "inr", "tier": "hospital", "months": 12},
 }
 
 # Feature entitlements per tier. Active trials get pro-tier access for the
@@ -80,17 +82,26 @@ PLAN_FEATURES = {
         "revenue_analytics": False,
         "prescription_uploads": False,
         "doctor_accounts": 1,
+        "hospital": False,
     },
     "pro": {
         "sms_reminders": True,
         "revenue_analytics": True,
         "prescription_uploads": True,
         "doctor_accounts": None,  # unlimited
+        "hospital": False,
+    },
+    "hospital": {
+        "sms_reminders": True,
+        "revenue_analytics": True,
+        "prescription_uploads": True,
+        "doctor_accounts": None,
+        "hospital": True,
     },
 }
 
 TRIAL_DAYS = 14
-PLAN_RANK = {"expired": 0, "basic": 1, "trial": 2, "pro": 2}
+PLAN_RANK = {"expired": 0, "basic": 1, "trial": 2, "pro": 2, "hospital": 3}
 STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 # Storage backend selection: "auto" (objstore first, local disk fallback),
 # "local" (disk only), or "objstore" (objstore only). Local disk is the safety
@@ -442,7 +453,7 @@ class ResetPasswordRequest(BaseModel):
     new_password: str
 
 class CheckoutRequest(BaseModel):
-    plan_id: Literal["basic", "pro", "basic_annual", "pro_annual"]
+    plan_id: Literal["basic", "pro", "basic_annual", "pro_annual", "hospital", "hospital_annual"]
     origin_url: str
 
 class TeamMemberCreate(BaseModel):
@@ -485,7 +496,7 @@ class ClinicSlugUpdate(BaseModel):
     slug: str
 
 class RazorpayOrderRequest(BaseModel):
-    plan_id: Literal["basic", "pro", "basic_annual", "pro_annual"]
+    plan_id: Literal["basic", "pro", "basic_annual", "pro_annual", "hospital", "hospital_annual"]
 
 class RazorpayVerifyRequest(BaseModel):
     razorpay_order_id: str
@@ -610,6 +621,7 @@ PLAN_UPGRADE_DETAIL = {
     "revenue_analytics": "Revenue analytics require the Pro plan (₹899/mo).",
     "prescription_uploads": "Prescription image uploads require the Pro plan (₹899/mo).",
     "doctor_accounts": "Additional doctor accounts require the Pro plan (₹899/mo).",
+    "hospital": "Hospital management requires the Hospital plan (₹1,399/mo or ₹13,990/yr).",
 }
 
 
@@ -654,11 +666,11 @@ async def get_clinic_entitlements(clinic_id: str) -> dict:
             trial_dt = created_dt + timedelta(days=TRIAL_DAYS)
 
     paid_dt = _parse(expires_at)
-    paid_lapsed = plan in ("basic", "pro") and paid_dt is not None and paid_dt < now
+    paid_lapsed = plan in ("basic", "pro", "hospital") and paid_dt is not None and paid_dt < now
 
     trial_active = plan == "trial" and (trial_dt is None or trial_dt >= now)
 
-    if plan in ("basic", "pro") and not paid_lapsed:
+    if plan in ("basic", "pro", "hospital") and not paid_lapsed:
         features = dict(PLAN_FEATURES[plan])
         read_only = False
     elif trial_active:
@@ -966,3 +978,4 @@ __all__ = [
     if not _n.startswith("__")
     and not isinstance(globals().get(_n), _types.ModuleType)
 ]
+

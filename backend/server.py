@@ -43,6 +43,7 @@ from routes import (
     platform_admin,    # /api/padmin/auth/* — control panel session (adm.hedesk.help only)
     platform_clinics,  # /api/padmin/{dashboard,clinics,activity,export}
     platform_refunds,  # /api/padmin/{payments,refunds} + /api/webhook/razorpay
+    hospital,       # /hospital/* — IPD beds/admissions/billing/discharge + clinical slices
 )
 from routes.platform_admin import padmin_router
 
@@ -196,6 +197,13 @@ async def on_startup():
         await db.subscription_refunds.create_index("gateway_refund_id", sparse=True)
         await db.clinic_notes.create_index([("clinic_id", 1), ("created_at", -1)])
         await db.platform_settings.create_index("key", unique=True)
+        # Hospital IPD
+        await db.hospital_beds.create_index([("clinic_id", 1), ("status", 1)])
+        await db.hospital_beds.create_index("bed_id", unique=True)
+        await db.hospital_admissions.create_index([("clinic_id", 1), ("status", 1), ("admitted_at", -1)])
+        await db.hospital_admissions.create_index("admission_id", unique=True)
+        await db.hospital_bill_items.create_index([("clinic_id", 1), ("admission_id", 1)])
+        await db.hospital_deposits.create_index([("clinic_id", 1), ("admission_id", 1)])
         logger.info("Mongo indexes ensured")
     except Exception as e:
         logger.warning(f"Index creation skipped (non-fatal): {e}")
@@ -363,3 +371,4 @@ async def _ensure_libreoffice_installed():
 @app.on_event("shutdown")
 async def on_shutdown():
     client.close()
+
