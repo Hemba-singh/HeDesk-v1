@@ -24,7 +24,10 @@ async def require_hospital(user: dict = Depends(get_current_user)):
     ent = await get_clinic_entitlements(user["clinic_id"])
     clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id":0,"features":1})
     pilot = bool(((clinic or {}).get("features") or {}).get("hospital_enabled"))
-    if ent.get("plan") != "hospital" and not pilot:
+    # Feature-based gate: paid Hospital plan AND hospital-account 14-day
+    # trial (trial tier = hospital features) both pass; clinic trial (Pro
+    # features, hospital=False) and expired/read-only accounts do not.
+    if not (ent.get("features") or {}).get("hospital") and not pilot:
         raise HTTPException(402, "Hospital management requires the Hospital plan (₹1,399/mo or ₹13,990/yr).")
     return user
 
@@ -76,10 +79,10 @@ async def _get(coll, key, val, clinic_id):
 
 @api_router.get("/hospital/status")
 async def hospital_status(user: dict = Depends(require_hospital)):
-    cid=user["clinic_id"]
+    cid=user["clinic_id"]; ent=await get_clinic_entitlements(cid)
     beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0}).to_list(1000)
     adm=await db.hospital_admissions.count_documents({"clinic_id":cid,"status":"admitted"})
-    return {"enabled":True,"plan":"hospital","price_monthly":1399,"price_annual":13990,
+    return {"enabled":True,"plan":ent.get("plan"),"account_type":ent.get("account_type"),"price_monthly":1399,"price_annual":13990,
             "beds_total":len(beds),"beds_available":sum(b["status"]=="available" for b in beds),
             "beds_occupied":sum(b["status"]=="occupied" for b in beds),"admitted":adm}
 

@@ -35,6 +35,11 @@ async def _record_auth_attempt(scope: str, email: str, ip: str, ttl_hours: int =
 @api_router.post("/auth/signup")
 async def signup(payload: SignupRequest, response: Response, request: Request):
     email = payload.email.lower().strip()
+    phone = re.sub(r"[^0-9]", "", payload.phone or "")
+    if phone.startswith("91") and len(phone) == 12:
+        phone = phone[2:]
+    if len(phone) != 10:
+        raise HTTPException(status_code=400, detail="Enter a valid 10-digit mobile number (for WhatsApp setup help)")
     if len(payload.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
     ip = _client_ip(request)
@@ -57,6 +62,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "owner_id": user_id,
         "account_type": payload.account_type,
         "intended_plan": "hospital" if payload.account_type == "hospital" else "pro",
+        "phone": phone,
         "plan": "trial",
         "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
         "status": "open",
@@ -70,11 +76,14 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "name": payload.name,
         "role": payload.role,
         "account_type": payload.account_type,
+        "phone": phone,
+        "email_verified": False,
         "clinic_id": clinic_id,
         "provider": "email",
         "created_at": now_iso,
     })
 
+    await _send_verification_email(user_id, email, payload.name)
     token = create_access_token(user_id, email)
     set_auth_cookie(response, token)
 
@@ -84,6 +93,8 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "name": payload.name,
         "role": payload.role,
         "account_type": payload.account_type,
+        "phone": phone,
+        "email_verified": False,
         "clinic_id": clinic_id,
     }
 
@@ -129,6 +140,11 @@ async def google_session(request: Request, response: Response):
     body = await request.json()
     session_id = body.get("session_id")
     account_type = body.get("account_type") if body.get("account_type") in ("clinic", "hospital") else "clinic"
+    phone = re.sub(r"[^0-9]", "", str(body.get("phone") or ""))
+    if phone.startswith("91") and len(phone) == 12:
+        phone = phone[2:]
+    if phone and len(phone) != 10:
+        phone = ""  # Google signup: phone optional, ignore invalid
     if not session_id:
         raise HTTPException(status_code=400, detail="Missing session_id")
     try:
@@ -163,6 +179,7 @@ async def google_session(request: Request, response: Response):
             "owner_id": user_id,
             "account_type": account_type,
             "intended_plan": "hospital" if account_type == "hospital" else "pro",
+            "phone": phone,
             "plan": "trial",
             "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
             "created_at": now_iso,
@@ -174,6 +191,8 @@ async def google_session(request: Request, response: Response):
             "picture": picture,
             "role": "admin",
             "account_type": account_type,
+            "phone": phone,
+            "email_verified": True,
             "clinic_id": clinic_id,
             "provider": "google",
             "created_at": now_iso,
@@ -289,3 +308,58 @@ async def reset_password(payload: ResetPasswordRequest):
     )
     return {"ok": True, "message": "Password updated successfully."}
 
+
+
+# ----------------------- Email verification -----------------------
+# Soft verification: account works immediately (trial conversion first);
+# email_verified flips when the link is clicked. Tokens hashed, 24h expiry.
+async def _send_verification_email(user_id: str, email: str, name: str):
+    token = secrets.token_urlsafe(32)
+    await db.email_verification_tokens.insert_one({
+        "token_hash": hashlib.sha256(token.encode()).hexdigest(),
+        "user_id": user_id, "email": email, "used": False,
+        "expires_at": (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    origin = os.environ.get("APP_BASE_URL", "https://hedesk.help").rstrip("/")
+    link = f"{origin}/verify-email?token={token}"
+    html = f"""<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
+      <h2 style="color:#0F172A;">Verify your HeDesk email</h2>
+      <p style="color:#475569;">Hi {name or 'there'}, welcome to HeDesk. Confirm this email so trial and billing updates reach you. Link expires in 24 hours.</p>
+      <p style="margin:32px 0;"><a href="{link}" style="background:#2563EB;color:white;padding:12px 24px;text-decoration:none;border-radius:8px;font-weight:600;">Verify email</a></p>
+      <p style="color:#94A3B8;font-size:13px;">If you didn't sign up, ignore this email.</p></div>"""
+    await send_email(email, "Verify your HeDesk email", html)
+
+class VerifyEmailRequest(BaseModel):
+    token: str
+
+@api_router.post("/auth/verify-email")
+async def verify_email(payload: VerifyEmailRequest):
+    token_hash = hashlib.sha256(payload.token.encode()).hexdigest()
+    record = await db.email_verification_tokens.find_one(
+        {"token_hash": token_hash, "used": False}, {"_id": 0})
+    if not record:
+        raise HTTPException(status_code=400, detail="Invalid or already-used verification link")
+    expires_at = record["expires_at"]
+    if isinstance(expires_at, str):
+        expires_at = datetime.fromisoformat(expires_at)
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Verification link expired. Sign in and resend.")
+    await db.users.update_one({"user_id": record["user_id"]},
+        {"$set": {"email_verified": True, "email_verified_at": datetime.now(timezone.utc).isoformat()}})
+    await db.email_verification_tokens.update_one({"token_hash": token_hash},
+        {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}})
+    return {"ok": True, "message": "Email verified."}
+
+@api_router.post("/auth/resend-verification")
+async def resend_verification(request: Request, user: dict = Depends(get_current_user)):
+    if user.get("email_verified"):
+        return {"ok": True, "message": "Email already verified."}
+    ip = _client_ip(request)
+    if await _auth_attempt_count("resend_verification", user["email"], ip, 60) >= 3:
+        raise HTTPException(status_code=429, detail="Too many verification emails. Try again in an hour.")
+    await _record_auth_attempt("resend_verification", user["email"], ip)
+    await _send_verification_email(user["user_id"], user["email"], user.get("name", ""))
+    return {"ok": True, "message": "Verification email sent."}
