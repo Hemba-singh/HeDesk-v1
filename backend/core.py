@@ -303,6 +303,7 @@ class SignupRequest(BaseModel):
     name: str
     clinic_name: str
     account_type: Literal["clinic", "hospital"] = "clinic"
+    referral_code: str = ""  # optional ?ref= code, stored on the clinic
     phone: str = ""  # required at signup (validated in route); WhatsApp contact
     role: Literal["admin", "doctor", "receptionist"] = "admin"
 

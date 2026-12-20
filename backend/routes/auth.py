@@ -50,6 +50,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
 
+    referral_code = re.sub(r"[^A-Za-z0-9_-]", "", payload.referral_code or "")[:40].upper()
     clinic_id = f"clinic_{uuid.uuid4().hex[:12]}"
     user_id = f"user_{uuid.uuid4().hex[:12]}"
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -62,6 +63,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "owner_id": user_id,
         "account_type": payload.account_type,
         "intended_plan": "hospital" if payload.account_type == "hospital" else "pro",
+        "referral_code": referral_code or None,
         "phone": phone,
         "plan": "trial",
         "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
@@ -140,6 +142,7 @@ async def google_session(request: Request, response: Response):
     body = await request.json()
     session_id = body.get("session_id")
     account_type = body.get("account_type") if body.get("account_type") in ("clinic", "hospital") else "clinic"
+    referral_code = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("referral_code") or ""))[:40].upper()
     phone = re.sub(r"[^0-9]", "", str(body.get("phone") or ""))
     if phone.startswith("91") and len(phone) == 12:
         phone = phone[2:]
@@ -179,6 +182,7 @@ async def google_session(request: Request, response: Response):
             "owner_id": user_id,
             "account_type": account_type,
             "intended_plan": "hospital" if account_type == "hospital" else "pro",
+            "referral_code": referral_code or None,
             "phone": phone,
             "plan": "trial",
             "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),

@@ -181,8 +181,12 @@ class ReasonBody(BaseModel):
 
 
 class PlanChange(ReasonBody):
-    plan: Literal["trial", "basic", "pro", "cancelled"]
+    plan: Literal["trial", "basic", "pro", "hospital", "cancelled"]
     days: Optional[int] = Field(default=None, ge=1, le=1825)
+
+
+class ReferralPayout(ReasonBody):
+    status: Literal["pending", "paid", "not_eligible"]
 
 
 class TrialExtend(ReasonBody):
@@ -193,7 +197,8 @@ class ManualPayment(BaseModel):
     amount: float = Field(gt=0)
     method: Literal["bank_transfer", "cash", "cheque", "upi", "other"] = "bank_transfer"
     reference: Optional[str] = Field(default=None, max_length=120)
-    plan_id: Optional[Literal["basic", "pro"]] = None
+    plan_id: Optional[Literal["basic", "pro", "basic_annual", "pro_annual",
+                               "hospital", "hospital_annual"]] = None
     extend_days: int = Field(default=30, ge=0, le=1825)
     note: Optional[str] = Field(default=None, max_length=500)
 

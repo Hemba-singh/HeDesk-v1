@@ -12,6 +12,7 @@ from routes.platform_admin import (
     ClinicNote,
     ReasonBody,
     AlertRecipients,
+    ReferralPayout,
 )
 
 from datetime import datetime, timezone, timedelta
@@ -121,6 +122,53 @@ async def _payment_health(clinic_ids: list) -> dict:
     return {r["_id"]: r for r in rows}
 
 
+PAID_PLANS = ("basic", "pro", "hospital")
+MONTHLY_PRICE = {"basic": 699.0, "pro": 899.0, "hospital": 1399.0}
+
+
+def _account_type(clinic: dict) -> str:
+    return clinic.get("account_type") if clinic.get("account_type") in ("clinic", "hospital") else "clinic"
+
+
+def _days_left(ends: Optional[datetime]) -> Optional[int]:
+    if not ends:
+        return None
+    return (ends - datetime.now(timezone.utc)).days
+
+
+async def _latest_paid_plan(clinic_ids: list) -> dict:
+    """Most recent paid plan_id per clinic (for MRR annual/monthly split)."""
+    if not clinic_ids:
+        return {}
+    rows = await db.payment_transactions.find(
+        {"clinic_id": {"$in": clinic_ids}, "payment_status": "paid"},
+        {"_id": 0, "clinic_id": 1, "plan_id": 1, "amount": 1, "created_at": 1},
+    ).sort("created_at", -1).to_list(10000)
+    latest = {}
+    for r in rows:
+        latest.setdefault(r["clinic_id"], r)
+    return latest
+
+
+def _mrr_for(clinic: dict, latest_paid: Optional[dict]) -> float:
+    """Monthly-equivalent revenue for an active paid clinic/hospital."""
+    if clinic.get("plan") not in PAID_PLANS or clinic_state(clinic) not in ("active", "expiring"):
+        return 0.0
+    plan_id = (latest_paid or {}).get("plan_id")
+    if plan_id in PLANS:
+        return PLANS[plan_id]["amount"] / PLANS[plan_id]["months"]
+    return MONTHLY_PRICE.get(clinic["plan"], 0.0)
+
+
+def _referral_payout_due(clinic: dict, payments: list) -> float:
+    """₹1,000 if referred clinic paid annual; ₹300 after 3rd monthly payment."""
+    paid = [x for x in payments if x.get("payment_status") == "paid"]
+    if any(str(x.get("plan_id") or "").endswith("_annual") for x in paid):
+        return 1000.0
+    monthly = [x for x in paid if x.get("plan_id") in PAID_PLANS]
+    return 300.0 if len(monthly) >= 3 else 0.0
+
+
 async def _get_clinic_or_404(clinic_id: str) -> dict:
     clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"_id": 0})
     if not clinic:
@@ -134,7 +182,8 @@ async def padmin_dashboard(admin: dict = Depends(get_platform_admin)):
     now = datetime.now(timezone.utc)
     clinics = await db.clinics.find(
         {}, {"_id": 0, "clinic_id": 1, "name": 1, "plan": 1, "plan_expires_at": 1,
-             "created_at": 1, "suspended": 1}
+             "created_at": 1, "suspended": 1, "account_type": 1, "referral_code": 1,
+             "referral_payout_status": 1}
     ).to_list(5000)
 
     states = {"active": 0, "trial": 0, "expiring": 0, "expired": 0, "suspended": 0, "cancelled": 0}
@@ -180,8 +229,47 @@ async def padmin_dashboard(admin: dict = Depends(get_platform_admin)):
         }),
     )
 
+    # Account-type / plan split, MRR, funnel, referrals
+    by_type = {"clinic": 0, "hospital": 0}
+    by_plan: dict = {}
+    for c in clinics:
+        by_type[_account_type(c)] += 1
+        by_plan[c.get("plan", "trial")] = by_plan.get(c.get("plan", "trial"), 0) + 1
+    paid_ids = [c["clinic_id"] for c in clinics if c.get("plan") in PAID_PLANS]
+    latest_paid = await _latest_paid_plan(paid_ids)
+    mrr = round(sum(_mrr_for(c, latest_paid.get(c["clinic_id"])) for c in clinics), 2)
+    paid_active = sum(1 for c in clinics
+                      if c.get("plan") in PAID_PLANS and clinic_state(c) in ("active", "expiring"))
+    activated_ids = set()
+    for coll in (db.patients, db.appointments):
+        activated_ids.update(await coll.distinct("clinic_id"))
+    ever_paid_ids = set(await db.payment_transactions.distinct(
+        "clinic_id", {"payment_status": "paid"}))
+    total_signups = len(clinics)
+    funnel = {
+        "signups": total_signups,
+        "activated": len([c for c in clinics if c["clinic_id"] in activated_ids]),
+        "paid": len([c for c in clinics if c["clinic_id"] in ever_paid_ids]),
+    }
+    funnel["activation_pct"] = round(funnel["activated"] / total_signups * 100, 1) if total_signups else 0
+    funnel["paid_pct"] = round(funnel["paid"] / total_signups * 100, 1) if total_signups else 0
+    referred = [c for c in clinics if c.get("referral_code")]
+    referrals = {
+        "referred_signups": len(referred),
+        "referred_paid": len([c for c in referred if c["clinic_id"] in ever_paid_ids]),
+        "payout_pending": len([c for c in referred
+                               if (c.get("referral_payout_status") or "pending") == "pending"]),
+    }
+
     return {
         "clinics": {**states, "total": len(clinics)},
+        "by_account_type": by_type,
+        "by_plan": by_plan,
+        "paid_active": paid_active,
+        "mrr": mrr,
+        "arr": round(mrr * 12, 2),
+        "funnel": funnel,
+        "referrals": referrals,
         "revenue": {
             "this_month": round(rev_now, 2), "this_month_count": rev_now_n,
             "last_month": round(rev_prev, 2), "last_month_count": rev_prev_n,
@@ -202,6 +290,7 @@ async def padmin_clinics(
     q: Optional[str] = Query(None, description="name, slug, owner email or any staff email/phone"),
     state: Optional[str] = Query(None),
     plan: Optional[str] = Query(None),
+    account_type: Optional[str] = Query(None),
     sort: str = Query("created_at"),
     direction: int = Query(-1),
     skip: int = Query(0, ge=0),
@@ -211,6 +300,9 @@ async def padmin_clinics(
     query: dict = {}
     if plan:
         query["plan"] = plan
+    if account_type in ("clinic", "hospital"):
+        # Legacy clinics predate account_type and count as clinics
+        query["account_type"] = account_type if account_type == "hospital" else {"$in": ["clinic", None]}
     if q:
         needle = q.strip()
         rx = {"$regex": re.escape(needle), "$options": "i"}
@@ -219,7 +311,7 @@ async def padmin_clinics(
         ).limit(500).to_list(500)
         clinic_ids = list({s["clinic_id"] for s in staff if s.get("clinic_id")})
         query["$or"] = [{"name": rx}, {"slug": rx}, {"phone": rx}, {"email": rx},
-                        {"clinic_id": {"$in": clinic_ids}}]
+                        {"referral_code": rx}, {"clinic_id": {"$in": clinic_ids}}]
 
     rows = await db.clinics.find(query, {"_id": 0}).sort(sort, direction).to_list(5000)
     # `state` is derived (plan + expiry + suspension), so filter after loading
@@ -252,8 +344,14 @@ async def padmin_clinics(
         h = health.get(cid, {})
         c.update({
             "state": clinic_state(c),
+            "account_type": _account_type(c),
             "owner_email": owner.get("email"),
             "owner_name": owner.get("name"),
+            "owner_phone": owner.get("phone"),
+            "contact_email": c.get("email") or owner.get("email"),
+            "contact_phone": c.get("phone") or owner.get("phone"),
+            "days_left": _days_left(ends),
+            "is_paid": c.get("plan") in PAID_PLANS and clinic_state(c) in ("active", "expiring"),
             "staff_count": staff_counts.get(cid, 0),
             "patient_count": patient_counts.get(cid, 0),
             "appointment_count": appt_counts.get(cid, 0),
@@ -293,8 +391,17 @@ async def padmin_clinic_detail(clinic_id: str, admin: dict = Depends(get_platfor
         p["refunded_amount"] = round(refunded, 2)
         p["refundable_amount"] = round(max(0.0, float(p.get("amount", 0)) - refunded), 2)
     ends = trial_ends_at(clinic) or _parse(clinic.get("plan_expires_at"))
+    owner = next((s for s in staff if s.get("user_id") == clinic.get("owner_id")), staff[0] if staff else {})
     return {
-        "clinic": {**clinic, "state": clinic_state(clinic), "expires_at": _iso(ends) if ends else None},
+        "clinic": {**clinic, "state": clinic_state(clinic),
+                   "account_type": _account_type(clinic),
+                   "owner_email": owner.get("email"), "owner_name": owner.get("name"),
+                   "owner_phone": owner.get("phone"),
+                   "contact_email": clinic.get("email") or owner.get("email"),
+                   "contact_phone": clinic.get("phone") or owner.get("phone"),
+                   "days_left": _days_left(ends),
+                   "referral_payout_due": _referral_payout_due(clinic, payments) if clinic.get("referral_code") else 0,
+                   "expires_at": _iso(ends) if ends else None},
         "staff": staff,
         "features": features,
         "usage": {
@@ -312,12 +419,15 @@ async def padmin_clinic_detail(clinic_id: str, admin: dict = Depends(get_platfor
 async def padmin_change_plan(clinic_id: str, body: PlanChange, request: Request,
                              admin: dict = Depends(get_platform_admin)):
     clinic = await _get_clinic_or_404(clinic_id)
-    rank = {"cancelled": 0, "trial": 1, "basic": 2, "pro": 3}
+    rank = {"cancelled": 0, "trial": 1, "basic": 2, "pro": 3, "hospital": 4}
     old_plan = clinic.get("plan", "trial")
     now = datetime.now(timezone.utc)
     update = {"plan": body.plan}
-    if body.plan in ("basic", "pro"):
+    if body.plan in PAID_PLANS:
         update["plan_expires_at"] = _iso(now + timedelta(days=body.days or 30))
+        if body.plan == "hospital":
+            update["account_type"] = "hospital"
+            update["intended_plan"] = "hospital"
     elif body.plan == "cancelled":
         update["plan_expires_at"] = _iso(now)
     elif body.plan == "trial":
@@ -381,7 +491,10 @@ async def padmin_manual_payment(clinic_id: str, body: ManualPayment, request: Re
     await db.payment_transactions.insert_one(txn)
     update = {}
     if body.plan_id:
-        update["plan"] = body.plan_id
+        update["plan"] = PLANS[body.plan_id]["tier"] if body.plan_id in PLANS else body.plan_id
+        if update["plan"] == "hospital":
+            update["account_type"] = "hospital"
+            update["intended_plan"] = "hospital"
     if body.extend_days:
         base = _parse(clinic.get("plan_expires_at")) or now
         if base < now:
@@ -463,6 +576,61 @@ async def padmin_add_note(clinic_id: str, body: ClinicNote, request: Request,
                            entity_id=note["note_id"], meta={"preview": body.note[:120]})
     return note
 
+
+
+# ----------------------- Referrals -----------------------
+@padmin_router.get("/referrals")
+async def padmin_referrals(admin: dict = Depends(get_platform_admin)):
+    clinics = await db.clinics.find(
+        {"referral_code": {"$nin": [None, ""]}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(5000)
+    items = []
+    for c in clinics:
+        payments = await db.payment_transactions.find(
+            {"clinic_id": c["clinic_id"]}, {"_id": 0, "plan_id": 1, "amount": 1,
+                                            "payment_status": 1, "created_at": 1}
+        ).sort("created_at", 1).to_list(200)
+        owner = await db.users.find_one(
+            {"user_id": c.get("owner_id")}, {"_id": 0, "email": 1, "phone": 1, "name": 1}) or {}
+        due = _referral_payout_due(c, payments)
+        items.append({
+            "clinic_id": c["clinic_id"], "name": c.get("name"),
+            "account_type": _account_type(c), "plan": c.get("plan"),
+            "state": clinic_state(c), "referral_code": c.get("referral_code"),
+            "owner_email": owner.get("email"),
+            "contact_phone": c.get("phone") or owner.get("phone"),
+            "signup_at": c.get("created_at"),
+            "paid_payments": len([x for x in payments if x.get("payment_status") == "paid"]),
+            "payout_due": due,
+            "payout_status": c.get("referral_payout_status") or ("pending" if due else "not_due"),
+        })
+    by_code: dict = {}
+    for i in items:
+        row = by_code.setdefault(i["referral_code"],
+                                 {"referral_code": i["referral_code"], "signups": 0,
+                                  "paid": 0, "payout_due": 0.0})
+        row["signups"] += 1
+        row["paid"] += 1 if i["paid_payments"] else 0
+        if i["payout_status"] == "pending":
+            row["payout_due"] += i["payout_due"]
+    return {"items": items, "by_code": sorted(by_code.values(), key=lambda r: -r["signups"]),
+            "total_payout_due": round(sum(i["payout_due"] for i in items
+                                          if i["payout_status"] == "pending"), 2)}
+
+
+@padmin_router.put("/referrals/{clinic_id}/payout")
+async def padmin_referral_payout(clinic_id: str, body: ReferralPayout, request: Request,
+                                 admin: dict = Depends(get_platform_admin)):
+    clinic = await _get_clinic_or_404(clinic_id)
+    await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": {
+        "referral_payout_status": body.status,
+        "referral_payout_updated_at": _iso(datetime.now(timezone.utc)),
+        "referral_payout_updated_by": admin.get("email"),
+    }})
+    await log_admin_action(admin, "referral.payout.update", request, clinic_id=clinic_id,
+                           clinic_name=clinic.get("name"), reason=body.reason,
+                           meta={"status": body.status, "referral_code": clinic.get("referral_code")})
+    return {"ok": True, "payout_status": body.status}
 
 # ----------------------- Activity log -----------------------
 @padmin_router.get("/activity")
@@ -554,14 +722,16 @@ async def export_clinics(request: Request, admin: dict = Depends(get_platform_ad
         ends = trial_ends_at(c) or _parse(c.get("plan_expires_at"))
         h = health.get(c["clinic_id"], {})
         rows.append([
-            c["clinic_id"], c.get("name"), c.get("slug"), c.get("plan"), clinic_state(c),
+            c["clinic_id"], c.get("name"), _account_type(c), c.get("slug"), c.get("plan"),
+            clinic_state(c), c.get("phone"), c.get("referral_code"),
             _iso(ends) if ends else "", staff.get(c["clinic_id"], 0), patients.get(c["clinic_id"], 0),
             round(h.get("paid_amount", 0) or 0, 2), h.get("failed", 0), c.get("created_at"),
         ])
     await log_admin_action(admin, "export.clinics", request, meta={"rows": len(rows)})
     return _csv_response("hedesk-clinics.csv",
-                         ["clinic_id", "name", "slug", "plan", "state", "expires_at", "staff",
-                          "patients", "paid_total", "failed_payments", "created_at"], rows)
+                         ["clinic_id", "name", "account_type", "slug", "plan", "state", "phone",
+                          "referral_code", "expires_at", "staff", "patients", "paid_total",
+                          "failed_payments", "created_at"], rows)
 
 
 @padmin_router.get("/export/payments.csv")
