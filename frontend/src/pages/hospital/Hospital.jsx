@@ -802,8 +802,7 @@ function RoleHomeTab({ go }) {
             <Button onClick={() => go("opd")}><Stethoscope className="w-4 h-4 mr-1" /> Start OPD</Button>
             <Button variant="outline" onClick={() => go("journey")}>Patient</Button>
             <Button variant="outline" onClick={() => go("ot")}>OT list</Button>
-            <Button variant="outline" onClick={() => go("dashboard")}>Hospital dashboard</Button>
-          </div>
+                      </div>
           <div className="grid lg:grid-cols-2 gap-4">
             <Panel title="OPD queue today" icon={ClipboardList}>
               {!(data.tokens || []).filter((t) => !["completed", "cancelled"].includes(t.status)).length &&
@@ -984,7 +983,8 @@ function DashboardTab({ go }) {
   const lowStock = data?.alerts?.low_stock?.length || 0;
   return (
     <div className="space-y-4" data-testid="hospital-dashboard-tab">
-      <div className="flex justify-end">
+      <div className="flex items-center justify-between">
+        <div className="text-base font-semibold text-slate-900">Hospital numbers</div>
         <Button variant="outline" size="sm" onClick={reload}><RefreshCw className="w-4 h-4 mr-1" /> Refresh</Button>
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1014,7 +1014,7 @@ function DashboardTab({ go }) {
         <div className="flex flex-wrap gap-2">
           {[["front-office", "Register patient"], ["opd", "OPD consultation"], ["ipd", "Admit / beds"],
             ["emergency", "Emergency triage"], ["lab", "Order lab test"], ["billing", "Billing"],
-            ["mis", "MIS reports"]].map(([tab, label]) => (
+            ["mis", "Reports"]].map(([tab, label]) => (
             <Button key={tab} variant="outline" size="sm" onClick={() => go(tab)}>{label}</Button>
           ))}
         </div>
@@ -4007,7 +4007,6 @@ function SettingsTab() {
 const TABS = [
   { id: "home", label: "Dashboard", icon: Home },
   { id: "journey", label: "Patient", icon: Waypoints },
-  { id: "dashboard", label: "Overview", icon: LayoutDashboard },
   { id: "front-office", label: "Registration", icon: UserPlus },
   { id: "opd", label: "OPD", icon: Stethoscope },
   { id: "ipd", label: "IPD", icon: BedDouble },
@@ -4027,7 +4026,8 @@ const TABS = [
 
 export default function Hospital() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tabParam = searchParams.get("tab") || "home";
+  const rawTabParam = searchParams.get("tab") || "home";
+  const tabParam = rawTabParam === "dashboard" ? "home" : rawTabParam; // Overview merged into Dashboard
   const tab = TABS.some((t) => t.id === tabParam) ? tabParam : "home";
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(true);
@@ -4139,9 +4139,8 @@ export default function Hospital() {
         ))}
       </div>
       <PatientContextBar patient={patientContext} go={go} onClear={clearPatient} />
-      {tab === "home" && <RoleHomeTab go={go} />}
+      {tab === "home" && (<div className="space-y-6"><RoleHomeTab go={go} /><DashboardTab go={go} /></div>)}
       {tab === "journey" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} onPatient={setPatientContext} />}
-      {tab === "dashboard" && <DashboardTab go={go} />}
       {tab === "front-office" && <FrontOfficeTab go={go} onPatient={setPatientContext} onDone={clearPatient} />}
       {tab === "opd" && <OpdTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
       {tab === "ipd" && <IpdTab patientContext={patientContext} onPatient={setPatientContext} />}

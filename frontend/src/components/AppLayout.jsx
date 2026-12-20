@@ -70,7 +70,6 @@ const HOSPITAL_ROLES = ["admin", "doctor", "receptionist", "nurse", "pharmacist"
 const HOSPITAL_NAV = [
   { to: "/hospital?tab=home", label: "Dashboard", icon: Home, testid: "nav-hospital-home", roles: HOSPITAL_ROLES },
   { to: "/hospital?tab=journey", label: "Patient", icon: Waypoints, testid: "nav-hospital-journey", roles: HOSPITAL_ROLES },
-  { to: "/hospital?tab=dashboard", label: "Overview", icon: LayoutDashboard, testid: "nav-hospital-dashboard", roles: HOSPITAL_ROLES },
   { to: "/hospital?tab=front-office", label: "Registration", icon: UserPlus, testid: "nav-hospital-front-office", roles: ["admin", "doctor", "receptionist", "nurse"] },
   { to: "/hospital?tab=opd", label: "OPD", icon: Stethoscope, testid: "nav-hospital-opd", roles: ["admin", "doctor", "receptionist", "nurse"] },
   { to: "/hospital?tab=ipd", label: "IPD", icon: BedDouble, testid: "nav-hospital-ipd", roles: ["admin", "doctor", "receptionist", "nurse", "accountant"] },
@@ -137,7 +136,8 @@ export default function AppLayout({ children }) {
     if (query) {
       if (location.pathname !== path) return false;
       const want = new URLSearchParams(query).get("tab");
-      const current = new URLSearchParams(location.search).get("tab") || "home";
+      const rawTab = new URLSearchParams(location.search).get("tab") || "home";
+      const current = rawTab === "dashboard" ? "home" : rawTab;
       return want === current;
     }
     return location.pathname === path || location.pathname.startsWith(`${path}/`);
