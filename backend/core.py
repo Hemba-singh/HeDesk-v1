@@ -302,6 +302,7 @@ class SignupRequest(BaseModel):
     password: str
     name: str
     clinic_name: str
+    account_type: Literal["clinic", "hospital"] = "clinic"
     role: Literal["admin", "doctor", "receptionist"] = "admin"
 
 class LoginRequest(BaseModel):
@@ -638,7 +639,7 @@ async def get_clinic_entitlements(clinic_id: str) -> dict:
 
     clinic = await db.clinics.find_one(
         {"clinic_id": clinic_id},
-        {"_id": 0, "plan": 1, "plan_expires_at": 1, "trial_expires_at": 1, "created_at": 1},
+        {"_id": 0, "plan": 1, "plan_expires_at": 1, "trial_expires_at": 1, "created_at": 1, "account_type": 1},
     )
     if not clinic:
         return {"plan": "trial", "features": dict(PLAN_FEATURES["pro"]), "trial_expires_at": None,
@@ -674,7 +675,10 @@ async def get_clinic_entitlements(clinic_id: str) -> dict:
         features = dict(PLAN_FEATURES[plan])
         read_only = False
     elif trial_active:
-        features = dict(PLAN_FEATURES["pro"])
+        # Hospital signups trial the Hospital tier (₹1,399/mo after trial);
+        # clinic signups trial Pro. Legacy accounts default to clinic.
+        tier = "hospital" if clinic.get("account_type") == "hospital" else "pro"
+        features = dict(PLAN_FEATURES[tier])
         read_only = False
     elif plan == "trial":
         # Trial lapsed: read-only grace. Data stays; writes are blocked by
@@ -688,6 +692,7 @@ async def get_clinic_entitlements(clinic_id: str) -> dict:
         plan = "expired"
 
     return {
+        "account_type": clinic.get("account_type") or "clinic",
         "plan": plan,
         "features": features,
         "trial_expires_at": trial_dt.isoformat() if trial_dt else None,

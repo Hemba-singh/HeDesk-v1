@@ -23,11 +23,13 @@ export default function AuthCallback() {
 
     (async () => {
       try {
-        const { data } = await api.post("/auth/google/session", { session_id });
+        const account_type = localStorage.getItem("hedesk_account_type") === "hospital" ? "hospital" : "clinic";
+        const { data } = await api.post("/auth/google/session", { session_id, account_type });
+        localStorage.removeItem("hedesk_account_type");
         setUser(data);
         // Clear hash and go to dashboard
         window.history.replaceState(null, "", window.location.pathname);
-        navigate("/dashboard");
+        navigate(data.account_type === "hospital" ? "/hospital" : "/dashboard");
       } catch (e) {
         console.error("OAuth exchange failed", e);
         navigate("/login");

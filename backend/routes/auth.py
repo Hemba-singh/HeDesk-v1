@@ -25,6 +25,8 @@ async def signup(payload: SignupRequest, response: Response):
         "name": payload.clinic_name,
         "slug": slug,
         "owner_id": user_id,
+        "account_type": payload.account_type,
+        "intended_plan": "hospital" if payload.account_type == "hospital" else "pro",
         "plan": "trial",
         "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
         "status": "open",
@@ -37,6 +39,7 @@ async def signup(payload: SignupRequest, response: Response):
         "password_hash": hash_password(payload.password),
         "name": payload.name,
         "role": payload.role,
+        "account_type": payload.account_type,
         "clinic_id": clinic_id,
         "provider": "email",
         "created_at": now_iso,
@@ -50,6 +53,7 @@ async def signup(payload: SignupRequest, response: Response):
         "email": email,
         "name": payload.name,
         "role": payload.role,
+        "account_type": payload.account_type,
         "clinic_id": clinic_id,
     }
 
@@ -90,6 +94,7 @@ async def me(user: dict = Depends(get_current_user)):
 async def google_session(request: Request, response: Response):
     body = await request.json()
     session_id = body.get("session_id")
+    account_type = body.get("account_type") if body.get("account_type") in ("clinic", "hospital") else "clinic"
     if not session_id:
         raise HTTPException(status_code=400, detail="Missing session_id")
     try:
@@ -113,14 +118,17 @@ async def google_session(request: Request, response: Response):
     if existing:
         user_id = existing["user_id"]
         clinic_id = existing["clinic_id"]
+        account_type = existing.get("account_type") or "clinic"
     else:
         user_id = f"user_{uuid.uuid4().hex[:12]}"
         clinic_id = f"clinic_{uuid.uuid4().hex[:12]}"
         now_iso = datetime.now(timezone.utc).isoformat()
         await db.clinics.insert_one({
             "clinic_id": clinic_id,
-            "name": f"{name}'s Clinic",
+            "name": f"{name}'s {'Hospital' if account_type == 'hospital' else 'Clinic'}",
             "owner_id": user_id,
+            "account_type": account_type,
+            "intended_plan": "hospital" if account_type == "hospital" else "pro",
             "plan": "trial",
             "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
             "created_at": now_iso,
@@ -131,6 +139,7 @@ async def google_session(request: Request, response: Response):
             "name": name,
             "picture": picture,
             "role": "admin",
+            "account_type": account_type,
             "clinic_id": clinic_id,
             "provider": "google",
             "created_at": now_iso,
@@ -153,7 +162,7 @@ async def google_session(request: Request, response: Response):
         max_age=7 * 24 * 60 * 60,
         path="/",
     )
-    return {"user_id": user_id, "email": email, "name": name, "clinic_id": clinic_id}
+    return {"user_id": user_id, "email": email, "name": name, "account_type": account_type, "clinic_id": clinic_id}
 
 
 # ----------------------- Password Reset -----------------------

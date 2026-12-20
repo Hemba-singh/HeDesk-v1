@@ -15,6 +15,7 @@ export default function Signup() {
   const [form, setForm] = useState({
     name: "",
     clinic_name: "",
+    account_type: "clinic",
     email: "",
     password: "",
   });
@@ -32,7 +33,7 @@ export default function Signup() {
     try {
       await signup({ ...form, role: "admin" });
       toast.success("Welcome to HeDesk!");
-      navigate("/dashboard");
+      navigate(form.account_type === "hospital" ? "/hospital" : "/dashboard");
     } catch (e) {
       const msg = formatApiErrorDetail(e.response?.data?.detail) || e.message;
       setError(msg);
@@ -42,6 +43,7 @@ export default function Signup() {
   };
 
   const handleGoogleSignup = () => {
+    localStorage.setItem("hedesk_account_type", form.account_type);
     // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
     const redirectUrl = window.location.origin + "/dashboard";
     window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirectUrl)}`;
@@ -99,6 +101,29 @@ export default function Signup() {
 
           <form onSubmit={handleSubmit} className="space-y-3">
             <div>
+              <Label>I am signing up as</Label>
+              <div className="grid grid-cols-2 gap-2 mt-1.5" role="radiogroup" aria-label="Account type">
+                {[
+                  { value: "clinic", title: "Clinic", desc: "Basic ₹699 · Pro ₹899/mo" },
+                  { value: "hospital", title: "Hospital", desc: "₹1,399/mo · beds & IPD" },
+                ].map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.account_type === opt.value}
+                    data-testid={`signup-account-type-${opt.value}`}
+                    onClick={() => setForm({ ...form, account_type: opt.value })}
+                    className={`rounded-xl border p-3 text-left transition ${form.account_type === opt.value ? "border-blue-600 bg-blue-50 ring-1 ring-blue-600" : "border-slate-200 hover:border-slate-300"}`}
+                  >
+                    <span className="block font-semibold text-slate-900">{opt.title}</span>
+                    <span className="block text-xs text-slate-600 mt-0.5">{opt.desc}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-slate-500 mt-1.5">14-day free trial either way. No credit card.</p>
+            </div>
+            <div>
               <Label htmlFor="name">Your name</Label>
               <Input
                 id="name"
@@ -112,14 +137,14 @@ export default function Signup() {
               />
             </div>
             <div>
-              <Label htmlFor="clinic_name">Clinic name</Label>
+              <Label htmlFor="clinic_name">{form.account_type === "hospital" ? "Hospital name" : "Clinic name"}</Label>
               <Input
                 id="clinic_name"
                 name="clinic_name"
                 value={form.clinic_name}
                 onChange={handleChange}
                 required
-                placeholder="Sunrise Clinic"
+                placeholder={form.account_type === "hospital" ? "Sunrise Hospital" : "Sunrise Clinic"}
                 data-testid="signup-clinic-input"
                 className="mt-1.5 h-11"
               />
@@ -169,7 +194,7 @@ export default function Signup() {
               className="w-full h-11 bg-blue-600 hover:bg-blue-700"
               data-testid="signup-submit-btn"
             >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : "Create clinic account"}
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : form.account_type === "hospital" ? "Create hospital account" : "Create clinic account"}
             </Button>
           </form>
         </div>
