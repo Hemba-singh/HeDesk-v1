@@ -1,4 +1,11 @@
-@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;600;700;800&family=IBM+Plex+Sans:wght@300;400;500;600;700&display=swap');
+/* BoardUI-inspired design system, adapted manually for Tailwind v3.
+   BoardUI itself targets React 19 + Tailwind v4; HeDesk is React 19 +
+   Tailwind 3.4 + CRA/craco, so its CLI/MCP output (@theme tokens,
+   react-aria-components) is not drop-in compatible. The tokens below
+   mirror BoardUI's published theme (Inter, slate/blue palette, soft
+   6%/10% shadows, 10px control radius) in HeDesk's existing HSL
+   variable system. See frontend/BOARDUI.md. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,450;14..32,500;14..32,600;14..32,700;14..32,800&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -27,45 +34,67 @@
 
 body {
     margin: 0;
-    font-family: 'IBM Plex Sans', system-ui, sans-serif;
+    font-family: var(--font-inter);
+    font-size: 14.5px;
+    line-height: 1.55;
+    letter-spacing: -0.011em;
+    font-feature-settings: "cv11", "ss01";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
     background-color: #F8FAFC;
     color: #0F172A;
 }
 
 h1, h2, h3, h4, h5, h6 {
-    font-family: 'Manrope', system-ui, sans-serif;
-    letter-spacing: -0.02em;
+    font-family: var(--font-inter);
+    letter-spacing: -0.022em;
+    color: #0F172A;
+}
+
+::selection { background: #DBEAFE; color: #1E3A8A; }
+
+:focus-visible {
+    outline: 2px solid rgb(59 130 246 / 0.55);
+    outline-offset: 2px;
 }
 
 @layer base {
     :root {
-        --background: 210 40% 98%;
-        --foreground: 222 47% 11%;
+        --background: 210 40% 98%; /* slate-50 */
+        --foreground: 222 47% 11%; /* slate-900 */
         --card: 0 0% 100%;
         --card-foreground: 222 47% 11%;
         --popover: 0 0% 100%;
         --popover-foreground: 222 47% 11%;
         --primary: 221 83% 53%;
         --primary-foreground: 210 40% 98%;
-        --secondary: 199 89% 95%;
-        --secondary-foreground: 199 89% 38%;
+        --secondary: 210 40% 96%; /* slate-100 */
+        --secondary-foreground: 215 25% 27%; /* slate-700 */
         --muted: 210 40% 96%;
         --muted-foreground: 215 16% 47%;
-        --accent: 199 89% 95%;
-        --accent-foreground: 199 89% 38%;
+        --accent: 214 100% 97%; /* blue-50 */
+        --accent-foreground: 224 76% 48%; /* blue-700 */
         --destructive: 0 84% 60%;
         --destructive-foreground: 210 40% 98%;
-        --border: 214 32% 91%;
-        --input: 214 32% 91%;
-        --ring: 221 83% 53%;
+        --border: 217 38% 94%; /* BoardUI slate-200 #ebeff5 */
+        --input: 214 32% 91%; /* slate-200 */
+        --ring: 217 91% 60%; /* blue-500 */
         --chart-1: 221 83% 53%;
         --chart-2: 199 89% 48%;
         --chart-3: 160 84% 39%;
         --chart-4: 38 92% 50%;
         --chart-5: 0 84% 60%;
-        --radius: 0.75rem;
+        --radius: 0.625rem; /* BoardUI radius/2lg = 10px controls */
+        --font-inter: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        /* BoardUI soft-shadow recipes (6% / 10%) */
+        --shadow-card: 0 1px 1px 0 rgb(15 23 42 / 0.05);
+        --shadow-sm: 0 1px 2px 0 rgb(15 23 42 / 0.06), 0 1px 3px 0 rgb(15 23 42 / 0.10);
+        --shadow-md: 0 2px 4px -1px rgb(15 23 42 / 0.06), 0 4px 6px -1px rgb(15 23 42 / 0.10);
+        --shadow-lg: 0 4px 6px -2px rgb(15 23 42 / 0.05), 0 10px 15px -3px rgb(15 23 42 / 0.10);
+        --shadow-sidebar: 0 1px 0 0 rgb(15 23 42 / 0.02), 0 1px 12px 0 rgb(15 23 42 / 0.06), 0 0 1px 0 rgb(15 23 42 / 0.16);
+        --shadow-nav-selected: 0 0 0 1px rgb(59 130 246 / 0.35), inset 0 1px 0 0 rgb(255 255 255 / 0.6);
+        --shadow-dropdown: 0 1px 1px 0 rgb(15 23 42 / 0.04), 0 4px 4px 0 rgb(15 23 42 / 0.02), 0 12px 24px -8px rgb(15 23 42 / 0.12);
     }
 }
 
@@ -79,10 +108,11 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* Custom scrollbar */
-::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: #94A3B8; }
+* { scrollbar-width: thin; scrollbar-color: #CBD5E1 transparent; }
 
 /* Brand-specific helpers */
 .brand-gradient-text {
@@ -97,7 +127,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 .card-hover:hover {
     transform: translateY(-2px);
-    box-shadow: 0 10px 30px -8px rgba(37, 99, 235, 0.15);
+    box-shadow: var(--shadow-md); border-color: #DBEAFE;
 }
 
 .fade-in {
@@ -106,6 +136,35 @@ h1, h2, h3, h4, h5, h6 {
 @keyframes fadeIn {
     from { opacity: 0; transform: translateY(8px); }
     to { opacity: 1; transform: translateY(0); }
+}
+
+@layer components {
+    /* BoardUI-style surfaces, available to clinic + hospital screens */
+    .board-card {
+        @apply rounded-xl border border-slate-200/80 bg-white;
+        box-shadow: var(--shadow-card);
+    }
+    .board-panel {
+        @apply rounded-[20px] border border-slate-200/80 bg-white;
+        box-shadow: var(--shadow-sm);
+    }
+    .board-input {
+        @apply h-10 w-full rounded-[10px] border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400;
+        box-shadow: var(--shadow-card);
+    }
+    .board-input:focus {
+        @apply border-blue-400 outline-none ring-2 ring-blue-500/20;
+    }
+    .board-label {
+        @apply text-[13px] font-medium text-slate-700;
+    }
+    .board-table th {
+        @apply border-b border-slate-100 bg-slate-50/80 px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500;
+    }
+    .board-table td {
+        @apply border-b border-slate-100 px-3 py-2.5 text-sm text-slate-700;
+    }
+    .board-table tbody tr:hover { @apply bg-slate-50/70; }
 }
 
 @layer base {

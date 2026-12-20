@@ -147,10 +147,10 @@ export default function AppLayout({ children }) {
     return location.pathname === path || location.pathname.startsWith(`${path}/`);
   };
   const navClass = (item) =>
-    `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
+    `flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] leading-5 transition-colors duration-150 ${
       isNavActive(item)
-        ? "bg-blue-50 text-blue-700"
-        : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+        ? "bg-blue-50 text-blue-700 font-semibold shadow-nav-selected"
+        : "font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
     }`;
   const navItems = orderedNav.filter((n) =>
     (!user?.role || n.roles.includes(user.role)) &&
@@ -184,29 +184,29 @@ export default function AppLayout({ children }) {
 
   const Sidebar = (
     <aside
-      className="w-64 bg-white border-r border-slate-200 flex flex-col h-screen max-h-screen overflow-hidden sticky top-0"
+      className="w-[260px] bg-white border-r border-slate-200/80 shadow-sidebar flex flex-col h-screen max-h-screen overflow-hidden sticky top-0"
       data-testid="app-sidebar"
     >
-      <div className="px-6 py-6 border-b border-slate-200 flex items-center gap-2.5" data-testid="sidebar-brand">
+      <div className="px-5 py-5 border-b border-slate-100 flex items-center gap-2.5" data-testid="sidebar-brand">
         <img
           src="/logo.jpeg"
           alt="HeDesk"
           className="w-10 h-10 rounded-[22%] object-cover"
         />
         <div>
-          <div className="font-bold text-slate-900 text-lg leading-tight tracking-tight" style={{ fontFamily: "Manrope" }}>
+          <div className="font-bold text-slate-900 text-[17px] leading-tight tracking-tight">
             HeDesk
           </div>
           <div className="text-xs text-slate-500">{isHospital ? "Hospital Manager" : "Practice Manager"}</div>
         </div>
       </div>
 
-      <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-1">
+      <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-0.5">
         {/* Global search trigger */}
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
-          className="w-full flex items-center gap-3 px-3 py-2 mb-2 rounded-lg text-sm text-slate-500 bg-slate-50 hover:bg-slate-100 transition-colors border border-slate-200"
+          className="w-full flex items-center gap-2.5 px-3 py-2 mb-3 rounded-[10px] text-[13.5px] text-slate-500 bg-slate-50 hover:bg-slate-100 transition-colors border border-slate-200/80 shadow-card"
           data-testid="global-search-trigger"
           title="Search patients, appointments and more (Ctrl+K)"
         >
@@ -223,8 +223,8 @@ export default function AppLayout({ children }) {
             onClick={() => setMobileOpen(false)}
             className={navClass(item)}
           >
-            <item.icon className="w-5 h-5" strokeWidth={1.75} />
-            {item.label}
+            <item.icon className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} />
+            <span className="truncate">{item.label}</span>
           </NavLink>
         ))}
       </nav>
@@ -234,23 +234,23 @@ export default function AppLayout({ children }) {
           <div className="mb-2 space-y-1" data-testid="help-menu">
             <button type="button" data-testid="help-replay-tour" title="Replay the 5-step product tour"
               onClick={() => { setHelpOpen(false); setMobileOpen(false); setTourOpen(true); }}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-blue-50 hover:text-blue-700 transition-colors">
-              <PlayCircle className="w-5 h-5" strokeWidth={1.75} /> Replay product tour
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-blue-700 transition-colors">
+              <PlayCircle className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} /> Replay product tour
             </button>
             <a href="mailto:hello@hedesk.help?subject=HeDesk%20help" data-testid="help-email" title="Email HeDesk support"
-              className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-blue-50 hover:text-blue-700 transition-colors">
-              <Mail className="w-5 h-5" strokeWidth={1.75} /> Email support
+              className="flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] font-medium text-slate-600 hover:bg-slate-100/80 hover:text-blue-700 transition-colors">
+              <Mail className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} /> Email support
             </a>
           </div>
         )}
         <button type="button" onClick={() => setHelpOpen((v) => !v)} aria-expanded={helpOpen}
           title="Help: replay tour or contact support" data-testid="help-toggle"
-          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors">
-          <HelpCircle className="w-5 h-5" strokeWidth={1.75} /> Help &amp; tour
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors">
+          <HelpCircle className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} /> Help &amp; tour
         </button>
       </div>
 
-      <div className="shrink-0 p-3 border-t border-slate-200 bg-white">
+      <div className="shrink-0 p-3 border-t border-slate-100 bg-white">
         {profileOpen && (
           <div className="mb-2 space-y-1 max-h-[45vh] overflow-y-auto" data-testid="profile-menu">
             {profileItems.map((item) => (
@@ -265,17 +265,17 @@ export default function AppLayout({ children }) {
                 }}
                 className={navClass(item)}
               >
-                <item.icon className="w-5 h-5" strokeWidth={1.75} />
+                <item.icon className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} />
                 {item.label}
               </NavLink>
             ))}
             <button
               type="button"
               onClick={handleLogout}
-              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-red-50 hover:text-red-600 transition-colors"
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] font-medium text-slate-600 hover:bg-red-50 hover:text-red-600 transition-colors"
               data-testid="logout-btn"
             >
-              <LogOut className="w-5 h-5" strokeWidth={1.75} />
+              <LogOut className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} />
               Logout
             </button>
           </div>
@@ -313,15 +313,14 @@ export default function AppLayout({ children }) {
   return (
     <div className="flex min-h-screen bg-slate-50">
       {/* Mobile header */}
-      <div className="md:hidden fixed top-0 left-0 right-0 z-40 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+      <div className="md:hidden fixed top-0 left-0 right-0 z-40 bg-white/90 backdrop-blur border-b border-slate-200/80 shadow-card px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <div
-            className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white font-bold text-sm"
-            style={{ fontFamily: "Manrope" }}
+            className="w-8 h-8 rounded-[10px] bg-blue-600 shadow-sm flex items-center justify-center text-white font-bold text-sm"
           >
             H
           </div>
-          <span className="font-bold text-slate-900 tracking-tight" style={{ fontFamily: "Manrope" }}>
+          <span className="font-bold text-slate-900 tracking-tight">
             HeDesk
           </span>
         </div>

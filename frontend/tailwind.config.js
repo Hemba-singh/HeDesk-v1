@@ -13,6 +13,9 @@ module.exports = {
   			sm: 'calc(var(--radius) - 4px)'
   		},
   		colors: {
+			// BoardUI primitive overrides (rest of slate/blue = Tailwind defaults)
+			slate: { 200: '#ebeff5' },
+			blue: { 400: '#3392ff' },
   			background: 'hsl(var(--background))',
   			foreground: 'hsl(var(--foreground))',
   			card: {
