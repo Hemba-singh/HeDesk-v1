@@ -68,25 +68,25 @@ const PROFILE_NAV = [
 // Clinic accounts keep ALL_NAV exactly as before.
 const HOSPITAL_ROLES = ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"];
 const HOSPITAL_NAV = [
-  { to: "/hospital?tab=home", label: "Operations Command", icon: Home, testid: "nav-hospital-home", roles: HOSPITAL_ROLES },
-  { to: "/hospital?tab=journey", label: "Patient Record Timeline", icon: Waypoints, testid: "nav-hospital-journey", roles: HOSPITAL_ROLES },
-  { to: "/hospital?tab=dashboard", label: "Executive Overview", icon: LayoutDashboard, testid: "nav-hospital-dashboard", roles: HOSPITAL_ROLES },
-  { to: "/hospital?tab=front-office", label: "Registration & Front Desk", icon: UserPlus, testid: "nav-hospital-front-office", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/hospital?tab=opd", label: "Outpatient Services (OPD)", icon: Stethoscope, testid: "nav-hospital-opd", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/hospital?tab=ipd", label: "Inpatient & Bed Management", icon: BedDouble, testid: "nav-hospital-ipd", roles: ["admin", "doctor", "receptionist", "nurse", "accountant"] },
-  { to: "/hospital?tab=nursing", label: "Nursing Operations", icon: HeartPulse, testid: "nav-hospital-nursing", roles: ["admin", "doctor", "nurse"] },
-  { to: "/hospital?tab=emergency", label: "Emergency & Trauma Care", icon: Siren, testid: "nav-hospital-emergency", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/hospital?tab=ot", label: "Operating Theatre", icon: Scissors, testid: "nav-hospital-ot", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/hospital?tab=lab", label: "Laboratory Services", icon: FlaskConical, testid: "nav-hospital-lab", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
-  { to: "/hospital?tab=radiology", label: "Radiology & Imaging", icon: Scan, testid: "nav-hospital-radiology", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
-  { to: "/hospital?tab=pharmacy", label: "Pharmacy Operations", icon: Pill, testid: "nav-hospital-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
-  { to: "/hospital?tab=inventory", label: "Inventory & Supply Chain", icon: Boxes, testid: "nav-hospital-inventory", roles: ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"] },
-  { to: "/hospital?tab=billing", label: "Revenue Cycle & Billing", icon: Receipt, testid: "nav-hospital-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
-  { to: "/hospital?tab=insurance", label: "Insurance & TPA Claims", icon: ShieldCheck, testid: "nav-hospital-insurance", roles: ["admin", "doctor", "receptionist", "accountant"] },
-  { to: "/hospital?tab=mis", label: "Management Intelligence", icon: BarChart3, testid: "nav-hospital-mis", roles: ["admin", "doctor", "accountant"] },
-  { to: "/hospital?tab=audit", label: "Audit & Compliance", icon: ScrollText, testid: "nav-hospital-audit", roles: ["admin", "doctor", "accountant"] },
-  { to: "/team", label: "Workforce & Access", icon: UsersRound, testid: "nav-hospital-team", roles: ["admin", "doctor"] },
-  { to: "/hospital?tab=settings", label: "Enterprise Configuration", icon: SettingsIcon, testid: "nav-hospital-settings", roles: ["admin", "doctor"] },
+  { to: "/hospital?tab=home", label: "Dashboard", icon: Home, testid: "nav-hospital-home", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=journey", label: "Patient", icon: Waypoints, testid: "nav-hospital-journey", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=dashboard", label: "Overview", icon: LayoutDashboard, testid: "nav-hospital-dashboard", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=front-office", label: "Registration", icon: UserPlus, testid: "nav-hospital-front-office", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=opd", label: "OPD", icon: Stethoscope, testid: "nav-hospital-opd", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=ipd", label: "IPD", icon: BedDouble, testid: "nav-hospital-ipd", roles: ["admin", "doctor", "receptionist", "nurse", "accountant"] },
+  { to: "/hospital?tab=nursing", label: "Nursing", icon: HeartPulse, testid: "nav-hospital-nursing", roles: ["admin", "doctor", "nurse"] },
+  { to: "/hospital?tab=emergency", label: "Emergency", icon: Siren, testid: "nav-hospital-emergency", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=ot", label: "OT", icon: Scissors, testid: "nav-hospital-ot", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=lab", label: "Lab", icon: FlaskConical, testid: "nav-hospital-lab", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
+  { to: "/hospital?tab=radiology", label: "Radiology", icon: Scan, testid: "nav-hospital-radiology", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
+  { to: "/hospital?tab=pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-hospital-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
+  { to: "/hospital?tab=inventory", label: "Inventory", icon: Boxes, testid: "nav-hospital-inventory", roles: ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"] },
+  { to: "/hospital?tab=billing", label: "Billing", icon: Receipt, testid: "nav-hospital-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/hospital?tab=insurance", label: "Insurance", icon: ShieldCheck, testid: "nav-hospital-insurance", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/hospital?tab=mis", label: "Reports", icon: BarChart3, testid: "nav-hospital-mis", roles: ["admin", "doctor", "accountant"] },
+  { to: "/hospital?tab=audit", label: "Audit", icon: ScrollText, testid: "nav-hospital-audit", roles: ["admin", "doctor", "accountant"] },
+  { to: "/team", label: "Team", icon: UsersRound, testid: "nav-hospital-team", roles: ["admin", "doctor"] },
+  { to: "/hospital?tab=settings", label: "Settings", icon: SettingsIcon, testid: "nav-hospital-settings", roles: ["admin", "doctor"] },
 ];
 
 export default function AppLayout({ children }) {
@@ -155,13 +155,13 @@ export default function AppLayout({ children }) {
 
   useEffect(() => {
     document.title = isHospital
-      ? "HeDesk — Hospital Enterprise Suite"
+      ? "HeDesk — Hospital"
       : "HeDesk — Clinic Management";
   }, [isHospital]);
   const profileSource = isHospital ? [
-    { to: "/team", label: "Workforce & Access", icon: UsersRound, testid: "nav-hospital-workforce", roles: ["admin", "doctor"] },
-    { to: "/billing/upgrade", label: "Subscription & Licensing", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor", "accountant"] },
-    { to: "/hospital?tab=settings", label: "Enterprise Configuration", icon: SettingsIcon, testid: "nav-hospital-configuration", roles: ["admin", "doctor"] },
+    { to: "/team", label: "Team", icon: UsersRound, testid: "nav-hospital-workforce", roles: ["admin", "doctor"] },
+    { to: "/billing/upgrade", label: "Subscription", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor", "accountant"] },
+    { to: "/hospital?tab=settings", label: "Settings", icon: SettingsIcon, testid: "nav-hospital-configuration", roles: ["admin", "doctor"] },
   ] : PROFILE_NAV;
   const profileItems = profileSource.filter((n) => !user?.role || n.roles.includes(user.role));
 
@@ -198,7 +198,7 @@ export default function AppLayout({ children }) {
           <div className="font-bold text-slate-900 text-[17px] leading-tight tracking-tight">
             HeDesk
           </div>
-          <div className="text-xs text-slate-500">{isHospital ? "Hospital Enterprise Suite" : "Practice Manager"}</div>
+          <div className="text-xs text-slate-500">{isHospital ? "Hospital" : "Practice Manager"}</div>
         </div>
       </div>
 
