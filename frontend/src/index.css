@@ -1,11 +1,12 @@
-/* BoardUI-inspired design system, adapted manually for Tailwind v3.
+/* Manrope kept loaded for legacy inline display styles on marketing pages.
+   BoardUI-inspired design system, adapted manually for Tailwind v3.
    BoardUI itself targets React 19 + Tailwind v4; HeDesk is React 19 +
    Tailwind 3.4 + CRA/craco, so its CLI/MCP output (@theme tokens,
    react-aria-components) is not drop-in compatible. The tokens below
    mirror BoardUI's published theme (Inter, slate/blue palette, soft
    6%/10% shadows, 10px control radius) in HeDesk's existing HSL
    variable system. See frontend/BOARDUI.md. */
-@import url('https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,450;14..32,500;14..32,600;14..32,700;14..32,800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,450;14..32,500;14..32,600;14..32,700;14..32,800&family=Manrope:wght@600;700;800&display=swap');
 
 @tailwind base;
 @tailwind components;
