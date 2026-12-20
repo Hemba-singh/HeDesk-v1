@@ -42,3 +42,10 @@ def test_inventory_and_audit_shapes():
 
 def test_insurance_nav_imported():
     assert "ShieldCheck," in LAYOUT and "nav-hospital-insurance" in LAYOUT
+
+def test_backend_integrity_guards():
+    assert "Atomic bed claim" in H
+    assert "Bill already finalized; items cannot change" in H
+    assert 'row.pop("share_token",None)' in H
+    assert "Emergency case already" in H
+    assert "Purchase order already received" in H

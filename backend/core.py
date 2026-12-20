@@ -704,8 +704,8 @@ async def get_clinic_entitlements(clinic_id: str) -> dict:
         {"_id": 0, "plan": 1, "plan_expires_at": 1, "trial_expires_at": 1, "created_at": 1, "account_type": 1},
     )
     if not clinic:
-        return {"plan": "trial", "features": dict(PLAN_FEATURES["pro"]), "trial_expires_at": None,
-                "plan_expires_at": None, "read_only": False}
+        return {"plan": "expired", "features": {k: False for k in PLAN_FEATURES["pro"]},
+                "trial_expires_at": None, "plan_expires_at": None, "read_only": True}
 
     now = datetime.now(timezone.utc)
     plan = clinic.get("plan") or "trial"
@@ -731,7 +731,7 @@ async def get_clinic_entitlements(clinic_id: str) -> dict:
     paid_dt = _parse(expires_at)
     paid_lapsed = plan in ("basic", "pro", "hospital") and paid_dt is not None and paid_dt < now
 
-    trial_active = plan == "trial" and (trial_dt is None or trial_dt >= now)
+    trial_active = plan == "trial" and trial_dt is not None and trial_dt >= now
 
     if plan in ("basic", "pro", "hospital") and not paid_lapsed:
         features = dict(PLAN_FEATURES[plan])

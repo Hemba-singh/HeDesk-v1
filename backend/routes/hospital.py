@@ -173,6 +173,9 @@ def _validate_settings(settings):
     for key in ("opd_start", "opd_end"):
         if tim.get(key) and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(tim[key])):
             raise HTTPException(400, f"{key.replace('_',' ')} must be HH:MM")
+    templates=(settings.get("whatsapp") or {}).get("templates") or {}
+    if not isinstance(templates, dict) or any(not isinstance(v,str) for v in templates.values()):
+        raise HTTPException(400, "WhatsApp templates must be text")
     valid_roles = set(HOSPITAL_ROLES)
     module_roles=(settings.get("roles") or {}).get("module_roles") or {}
     if not isinstance(module_roles, dict):
@@ -317,7 +320,7 @@ async def update_bed(bed_id:str, body:BedUpdate, user:dict=Depends(require_modul
 @api_router.patch("/hospital/beds/{bed_id}/status")
 async def bed_status(bed_id:str, body:BedStatusIn, user:dict=Depends(require_module("ipd"))):
     bed=await _get("hospital_beds","bed_id",bed_id,user["clinic_id"])
-    if bed["status"]=="occupied" and body.status=="available" and bed.get("current_admission_id"):
+    if bed.get("current_admission_id") and body.status!="occupied":
         raise HTTPException(409,"Bed has an active admission; discharge or transfer first")
     await db.hospital_beds.update_one({"bed_id":bed_id},{"$set":{"status":body.status,"updated_at":_now()}})
     return {"ok":True,"bed_id":bed_id,"status":body.status}
@@ -334,8 +337,13 @@ async def admit(body:AdmissionIn, user:dict=Depends(require_module("ipd"))):
     if not patient: raise HTTPException(404,"Patient not found")
     doc={"admission_id":_id("adm"),"clinic_id":cid,**body.dict(),"patient_name":patient.get("name",""),
          "uhid":patient.get("uhid"),"status":"admitted","admitted_at":_now(),"discharged_at":None,"created_by":user.get("user_id")}
+    # Atomic bed claim: concurrent admits cannot double-book the same bed.
+    claimed=await db.hospital_beds.update_one(
+        {"bed_id":body.bed_id,"clinic_id":cid,"status":"available"},
+        {"$set":{"status":"occupied","current_admission_id":doc["admission_id"]}})
+    if not claimed.modified_count:
+        raise HTTPException(409,"Bed was just taken; refresh the bed board")
     await db.hospital_admissions.insert_one(dict(doc))
-    await db.hospital_beds.update_one({"bed_id":body.bed_id},{"$set":{"status":"occupied","current_admission_id":doc["admission_id"]}})
     if body.deposit>0:
         await db.hospital_deposits.insert_one({"deposit_id":_id("dep"),"clinic_id":cid,
             "admission_id":doc["admission_id"],"amount":body.deposit,"mode":"cash","note":"Admission deposit","created_at":_now()})
@@ -359,8 +367,12 @@ async def transfer(admission_id:str, body:TransferIn, user:dict=Depends(require_
     new=await _get("hospital_beds","bed_id",body.bed_id,cid)
     if new.get("is_active") is False: raise HTTPException(409,"Bed is deactivated in Hospital Settings")
     if new["status"]!="available": raise HTTPException(409,f"Bed is {new['status']}")
-    await db.hospital_beds.update_one({"bed_id":adm["bed_id"]},{"$set":{"status":"cleaning","current_admission_id":None}})
-    await db.hospital_beds.update_one({"bed_id":body.bed_id},{"$set":{"status":"occupied","current_admission_id":admission_id}})
+    claimed=await db.hospital_beds.update_one(
+        {"bed_id":body.bed_id,"clinic_id":cid,"status":"available"},
+        {"$set":{"status":"occupied","current_admission_id":admission_id}})
+    if not claimed.modified_count:
+        raise HTTPException(409,"Bed was just taken; refresh the bed board")
+    await db.hospital_beds.update_one({"bed_id":adm["bed_id"],"clinic_id":cid},{"$set":{"status":"cleaning","current_admission_id":None}})
     await db.hospital_transfers.insert_one({"transfer_id":_id("trf"),"clinic_id":cid,"admission_id":admission_id,
         "from_bed_id":adm["bed_id"],"to_bed_id":body.bed_id,"reason":body.reason,"created_at":_now()})
     await db.hospital_admissions.update_one({"admission_id":admission_id},{"$set":{"bed_id":body.bed_id}})
@@ -418,12 +430,14 @@ async def _bill(cid, admission_id):
             "finalized_invoice_id":adm.get("bill_finalized_invoice_id")}
 
 @api_router.get("/hospital/admissions/{admission_id}/bill")
-async def ipd_bill(admission_id:str, user:dict=Depends(require_hospital)):
+async def ipd_bill(admission_id:str, user:dict=Depends(require_module("billing"))):
     return await _bill(user["clinic_id"],admission_id)
 
 @api_router.post("/hospital/admissions/{admission_id}/bill-items")
 async def add_bill_item(admission_id:str, body:BillItemIn, user:dict=Depends(require_module("billing"))):
-    await _get("hospital_admissions","admission_id",admission_id,user["clinic_id"])
+    adm_doc=await _get("hospital_admissions","admission_id",admission_id,user["clinic_id"])
+    if adm_doc.get("bill_finalized_invoice_id"):
+        raise HTTPException(409,"Bill already finalized; items cannot change")
     data=body.dict()
     if data.get("gst_pct") is None:  # fall back to Hospital Settings default GST
         data["gst_pct"]=(await _hospital_settings(user["clinic_id"]))["billing"]["default_gst_pct"]
@@ -463,6 +477,7 @@ async def list_notes(admission_id:Optional[str]=Query(None), user:dict=Depends(r
 
 @api_router.post("/hospital/emergency/triage")
 async def triage(body:TriageIn, user:dict=Depends(require_module("emergency"))):
+    if body.patient_id: await _patient(user["clinic_id"],body.patient_id)
     doc={"triage_id":_id("er"),"clinic_id":user["clinic_id"],**body.dict(),"status":"waiting","created_at":_now()}
     await db.hospital_emergency.insert_one(dict(doc)); await log_audit(user,"hospital.triage","emergency",doc["triage_id"],{"triage":body.triage,"mlc":body.mlc}); return doc
 
@@ -475,6 +490,8 @@ async def list_er(status:Optional[str]=Query(None), user:dict=Depends(require_ho
 
 @api_router.post("/hospital/ot/bookings")
 async def ot_book(body:OTIn, user:dict=Depends(require_module("ot"))):
+    if body.admission_id:
+        await _get("hospital_admissions","admission_id",body.admission_id,user["clinic_id"])
     doc={"ot_id":_id("ot"),"clinic_id":user["clinic_id"],**body.dict(),"status":"scheduled","created_at":_now()}
     await db.hospital_ot_bookings.insert_one(dict(doc)); await log_audit(user,"hospital.ot_book","ot_booking",doc["ot_id"],{"procedure":body.procedure}); return doc
 
@@ -485,13 +502,16 @@ async def ot_list(user:dict=Depends(require_hospital)):
 
 async def _order(coll,prefix,body,user):
     data=body.dict(); catalog=None
+    if data.get("patient_id"): await _patient(user["clinic_id"],data["patient_id"])
+    if data.get("admission_id"):
+        await _get("hospital_admissions","admission_id",data["admission_id"],user["clinic_id"])
     catalog_coll="hospital_lab_tests" if prefix=="lab" else "hospital_radiology_services"
     key="lab_test_id" if prefix=="lab" else "radiology_service_id"
     if data.get("catalog_id"):
         catalog=await _get(catalog_coll,key,data["catalog_id"],user["clinic_id"])
     else:  # match by name so OPD free-text orders pick up catalog pricing
         catalog=await db[catalog_coll].find_one(
-            {"clinic_id":user["clinic_id"],"is_active":{"$ne":False},
+            {"clinic_id":user["clinic_id"],
              "name":{"$regex":f"^{re.escape(str(data.get('test_name') or '').strip())}$","$options":"i"}},{"_id":0})
     if catalog:
         if catalog.get("is_active") is False:
@@ -619,7 +639,7 @@ async def whatsapp_notify(body:NotifyIn, user:dict=Depends(require_module("front
     return await _whatsapp_notify(user,patient,body.template,body.message,body.ref_id)
 
 @api_router.get("/hospital/whatsapp/notifications")
-async def whatsapp_notifications(user:dict=Depends(require_hospital)):
+async def whatsapp_notifications(user:dict=Depends(require_module("front_office"))):
     return {"items":await db.hospital_notifications.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("created_at",-1).to_list(200)}
 
 # ---- Masters: departments, doctors, tariffs, packages, lab/radiology catalogs ----
@@ -672,6 +692,12 @@ class RadiologyServiceUpdate(BaseModel):
     preparation:Optional[str]=None; is_active:Optional[bool]=None
 
 async def _master_create(coll,prefix,body,user,event):
+    name=str(getattr(body,"name","") or "").strip()
+    if name:
+        exists=await db[coll].find_one(
+            {"clinic_id":user["clinic_id"],
+             "name":{"$regex":f"^{re.escape(name)}$","$options":"i"}},{"_id":0,"name":1})
+        if exists: raise HTTPException(409,f"{name} already exists; edit it instead")
     doc={f"{prefix}_id":_id(prefix),"clinic_id":user["clinic_id"],**body.dict(),
          "created_at":_now(),"updated_at":_now()}
     await db[coll].insert_one(dict(doc))
@@ -714,23 +740,23 @@ async def update_hospital_doctor(doctor_id:str, body:DoctorUpdate, user:dict=Dep
     return await _master_update("hospital_doctors","doctor",doctor_id,body,user,"hospital.doctor_update")
 
 @api_router.post("/hospital/tariffs")
-async def create_tariff(body:TariffIn, user:dict=Depends(require_module("billing"))):
+async def create_tariff(body:TariffIn, user:dict=Depends(require_module("settings"))):
     return await _master_create("hospital_tariffs","tariff",body,user,"hospital.tariff")
 @api_router.get("/hospital/tariffs")
 async def list_tariffs(active_only:bool=False, user:dict=Depends(require_hospital)):
     return await _master_list("hospital_tariffs",user,active_only,500)
 @api_router.patch("/hospital/tariffs/{tariff_id}")
-async def update_tariff(tariff_id:str, body:TariffUpdate, user:dict=Depends(require_module("billing"))):
+async def update_tariff(tariff_id:str, body:TariffUpdate, user:dict=Depends(require_module("settings"))):
     return await _master_update("hospital_tariffs","tariff",tariff_id,body,user,"hospital.tariff_update")
 
 @api_router.post("/hospital/packages")
-async def create_package(body:PackageIn, user:dict=Depends(require_module("billing"))):
+async def create_package(body:PackageIn, user:dict=Depends(require_module("settings"))):
     return await _master_create("hospital_packages","package",body,user,"hospital.package")
 @api_router.get("/hospital/packages")
 async def list_packages(active_only:bool=False, user:dict=Depends(require_hospital)):
     return await _master_list("hospital_packages",user,active_only,200)
 @api_router.patch("/hospital/packages/{package_id}")
-async def update_package(package_id:str, body:PackageUpdate, user:dict=Depends(require_module("billing"))):
+async def update_package(package_id:str, body:PackageUpdate, user:dict=Depends(require_module("settings"))):
     return await _master_update("hospital_packages","package",package_id,body,user,"hospital.package_update")
 
 @api_router.post("/hospital/lab/tests")
@@ -782,7 +808,7 @@ async def _setup_checklist(cid, settings):
     return {"items":items,"done":sum(i["done"] for i in items),"total":len(items)}
 
 @api_router.get("/hospital/settings")
-async def get_hospital_settings(user:dict=Depends(require_hospital)):
+async def get_hospital_settings(user:dict=Depends(require_module("settings"))):
     cid=user["clinic_id"]; settings=await _hospital_settings(cid)
     counts={}
     for key,coll in (("departments","hospital_departments"),("doctors","hospital_doctors"),
@@ -844,8 +870,13 @@ async def hospital_setup_defaults(user:dict=Depends(require_module("settings")))
         n=0
         for row in rows:
             doc=make(row)
-            exists=await db[coll].find_one({"clinic_id":cid,"name":doc["name"]},{"_id":0,"name":1})
-            if exists: continue
+            exists=await db[coll].find_one({"clinic_id":cid,"name":doc["name"]},{"_id":0})
+            if exists:
+                if exists.get("is_active") is False:
+                    await db[coll].update_one({f"{prefix}_id":exists[f"{prefix}_id"],"clinic_id":cid},
+                                              {"$set":{"is_active":True,"updated_at":_now()}})
+                    n+=1
+                continue
             doc.update({f"{prefix}_id":_id(prefix),"clinic_id":cid,"is_active":True,
                         "created_at":_now(),"updated_at":_now()})
             await db[coll].insert_one(dict(doc)); n+=1
@@ -976,11 +1007,13 @@ async def patient_emr(patient_id:str, user:dict=Depends(require_hospital)):
     adm_ids=[a["admission_id"] for a in admissions]
     nursing=await db.hospital_nursing_notes.find(
         {"clinic_id":cid,"admission_id":{"$in":adm_ids}},{"_id":0}).sort("created_at",-1).to_list(200) if adm_ids else []
-    return {"patient":patient,"visits":await rows("visits"),"prescriptions":await rows("prescriptions"),
+    prescriptions=await rows("prescriptions"); invoices=await rows("invoices")
+    for row in prescriptions+invoices: row.pop("share_token",None)
+    return {"patient":patient,"visits":await rows("visits"),"prescriptions":prescriptions,
             "admissions":admissions,"lab_orders":await rows("hospital_lab_orders"),
             "radiology_orders":await rows("hospital_radiology_orders"),
             "vitals":await rows("hospital_vitals"),"consultations":await rows("hospital_consultations"),
-            "nursing_notes":nursing,"invoices":await rows("invoices")}
+            "nursing_notes":nursing,"invoices":invoices}
 
 # ---- OPD: vitals + consultation (diagnosis, eRx, lab/rad orders) ----
 class VitalsIn(BaseModel):
@@ -992,6 +1025,8 @@ class VitalsIn(BaseModel):
 @api_router.post("/hospital/opd/vitals")
 async def record_vitals(body:VitalsIn, user:dict=Depends(require_module("opd"))):
     patient=await _patient(user["clinic_id"],body.patient_id)
+    if body.admission_id:
+        await _get("hospital_admissions","admission_id",body.admission_id,user["clinic_id"])
     doc={"vitals_id":_id("vit"),"clinic_id":user["clinic_id"],"uhid":patient.get("uhid"),"patient_name":patient.get("name"),
          **body.dict(),"recorded_by":user.get("user_id"),"created_at":_now()}
     if body.weight_kg and body.height_cm:
@@ -1149,6 +1184,8 @@ async def update_emergency(triage_id:str, body:EmergencyUpdate, user:dict=Depend
 async def emergency_admit(triage_id:str, body:EmergencyAdmitIn, user:dict=Depends(require_module("emergency"))):
     cid=user["clinic_id"]
     er=await _get("hospital_emergency","triage_id",triage_id,cid)
+    if er.get("status") in ("admitted","discharged","referred","deceased"):
+        raise HTTPException(409,f"Emergency case already {er.get('status')}")
     patient_id=er.get("patient_id")
     if not patient_id:  # fast-track registration for unknown/unregistered patient
         patient_id=_id("pat")
@@ -1209,6 +1246,8 @@ def _flag_parameters(params):
 @api_router.patch("/hospital/lab/orders/{order_id}")
 async def update_lab_order(order_id:str, body:LabUpdate, user:dict=Depends(require_module("lab"))):
     order=await _get("hospital_lab_orders","order_id",order_id,user["clinic_id"])
+    if order.get("status") in ("completed","critical","cancelled") and body.status not in (None,order.get("status")):
+        raise HTTPException(409,"Lab order already final; result cannot change")
     updates={k:v for k,v in body.dict().items() if v is not None and k!="notify_whatsapp"}
     if body.parameters is not None: updates["parameters"]=_flag_parameters(body.parameters)
     if body.status in ("completed","critical"):
@@ -1227,6 +1266,8 @@ async def update_lab_order(order_id:str, body:LabUpdate, user:dict=Depends(requi
 @api_router.patch("/hospital/radiology/orders/{order_id}")
 async def update_radiology_order(order_id:str, body:RadiologyUpdate, user:dict=Depends(require_module("radiology"))):
     order=await _get("hospital_radiology_orders","order_id",order_id,user["clinic_id"])
+    if order.get("status") in ("reported","cancelled") and body.status not in (None,order.get("status")):
+        raise HTTPException(409,"Radiology order already final; report cannot change")
     updates={k:v for k,v in body.dict().items() if v is not None and k!="notify_whatsapp"}
     if body.status=="reported": updates["reported_at"]=_now()
     updates["updated_at"]=_now()
@@ -1287,8 +1328,10 @@ async def issue_stock(body:IssueIn, user:dict=Depends(require_module("inventory"
     cid=user["clinic_id"]
     await _get("hospital_inventory_items","item_id",body.item_id,cid)
     if body.quantity<=0: raise HTTPException(400,"Quantity must be positive")
+    today=datetime.now(timezone.utc).date().isoformat()
     batches=await db.hospital_stock.find(
-        {"clinic_id":cid,"item_id":body.item_id,"store":body.store,"quantity":{"$gt":0}},
+        {"clinic_id":cid,"item_id":body.item_id,"store":body.store,"quantity":{"$gt":0},
+         "$or":[{"expiry_date":None},{"expiry_date":{"$gte":today}}]},
         {"_id":0}).sort("expiry_date",1).to_list(500)
     if sum(b["quantity"] for b in batches)<body.quantity:
         raise HTTPException(409,"Insufficient stock in this store")
@@ -1330,7 +1373,9 @@ async def list_pos(user:dict=Depends(require_hospital)):
 @api_router.post("/hospital/inventory/purchase-orders/{po_id}/grn")
 async def receive_grn(po_id:str, body:GrnIn, user:dict=Depends(require_module("inventory"))):
     cid=user["clinic_id"]
-    await _get("hospital_purchase_orders","po_id",po_id,cid)
+    po=await _get("hospital_purchase_orders","po_id",po_id,cid)
+    if po.get("status")=="received":
+        raise HTTPException(409,"Purchase order already received (GRN done)")
     received=[]
     for r in body.received:
         await _get("hospital_inventory_items","item_id",r.item_id,cid)
@@ -1375,12 +1420,18 @@ async def add_split_payments(admission_id:str, body:SplitPaymentsIn, user:dict=D
 
 @api_router.post("/hospital/admissions/{admission_id}/discount")
 async def set_discount(admission_id:str, body:DiscountIn, user:dict=Depends(require_module("billing"))):
-    await _get("hospital_admissions","admission_id",admission_id,user["clinic_id"])
     if not body.amount and not body.percent:
         raise HTTPException(400,"Give discount amount or percent")
+    if body.amount and body.percent:
+        raise HTTPException(400,"Give discount amount or percent, not both")
+    adm_doc=await _get("hospital_admissions","admission_id",admission_id,user["clinic_id"])
+    if adm_doc.get("bill_finalized_invoice_id"):
+        raise HTTPException(409,"Bill already finalized; discount cannot change")
     # Approval-based discount: above the Hospital Settings threshold needs
     # admin/doctor, not front desk/accounts alone.
     bill=await _bill(user["clinic_id"],admission_id)
+    if body.amount and body.amount>bill["subtotal"]+bill["gst_total"]:
+        raise HTTPException(400,"Discount cannot exceed the bill total")
     pct=body.percent or (100*body.amount/bill["subtotal"] if bill["subtotal"] else 0)
     threshold=float((await _hospital_settings(user["clinic_id"]))["billing"]["discount_approval_pct"])
     if pct>threshold and user.get("role") not in ("admin","doctor","super_admin"):
@@ -1394,7 +1445,9 @@ async def set_discount(admission_id:str, body:DiscountIn, user:dict=Depends(requ
 @api_router.post("/hospital/admissions/{admission_id}/refunds")
 async def add_refund(admission_id:str, body:RefundIn, user:dict=Depends(require_module("billing"))):
     await _get("hospital_admissions","admission_id",admission_id,user["clinic_id"])
-    if body.amount<=0: raise HTTPException(400,"Refund amount must be positive")
+    bill=await _bill(user["clinic_id"],admission_id)
+    if body.amount>max(0,bill["paid"]):
+        raise HTTPException(400,"Refund cannot exceed amount paid")
     doc={"refund_id":_id("ref"),"clinic_id":user["clinic_id"],"admission_id":admission_id,
          **body.dict(),"created_by":user.get("user_id"),"created_at":_now()}
     await db.hospital_refunds.insert_one(dict(doc))
@@ -1430,16 +1483,22 @@ async def finalize_bill(admission_id:str, user:dict=Depends(require_module("bill
                      +[{"method":p["mode"],"amount":p["amount"]} for p in bill["payments"]],
              "status":"paid" if bill["balance"]<=0 else ("partial" if bill["paid"]>0 else "unpaid"),
              "share_token":secrets.token_urlsafe(16),"created_at":_now()}
-    await db.invoices.insert_one(dict(invoice))
-    await db.hospital_admissions.update_one({"admission_id":admission_id},
+    claimed=await db.hospital_admissions.update_one(
+        {"admission_id":admission_id,"clinic_id":cid,
+         "$or":[{"bill_finalized_invoice_id":None},{"bill_finalized_invoice_id":{"$exists":False}}]},
         {"$set":{"bill_finalized_invoice_id":invoice["invoice_id"]}})
+    if not claimed.modified_count:
+        raise HTTPException(409,"Bill already finalized")
+    await db.invoices.insert_one(dict(invoice))
     await log_audit(user,"hospital.bill_finalize","admission",admission_id,
                     {"invoice_id":invoice["invoice_id"],"total":bill["total"]})
     return {"ok":True,"invoice":invoice,"bill":bill}
 
 @api_router.post("/hospital/admissions/{admission_id}/apply-package")
 async def apply_package(admission_id:str, package_id:str=Query(...), user:dict=Depends(require_module("billing"))):
-    await _get("hospital_admissions","admission_id",admission_id,user["clinic_id"])
+    adm_doc=await _get("hospital_admissions","admission_id",admission_id,user["clinic_id"])
+    if adm_doc.get("bill_finalized_invoice_id"):
+        raise HTTPException(409,"Bill already finalized; packages cannot change")
     package=await _get("hospital_packages","package_id",package_id,user["clinic_id"])
     if package.get("is_active") is False:
         raise HTTPException(409,"Package is deactivated in Hospital Settings")

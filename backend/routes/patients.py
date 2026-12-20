@@ -35,6 +35,10 @@ async def create_patient(payload: PatientCreate, allow_duplicate: bool = False,
     # Duplicate-profile prevention: same phone + same name (case-insensitive)
     # or same ABHA id already registered -> 409 with the existing UHID so the
     # front desk reuses that profile instead of creating a second one.
+    if allow_duplicate and user.get("role") not in ("admin","doctor","super_admin"):
+        raise HTTPException(403, "Only admin/doctor can allow a duplicate patient")
+    if user.get("role") not in ("admin","doctor","receptionist","nurse","super_admin"):
+        raise HTTPException(403, "Your role cannot register patients")
     if not allow_duplicate:
         dup_query = {"clinic_id": user["clinic_id"], "phone": payload.phone,
                      "name": {"$regex": f"^{re.escape(payload.name.strip())}$", "$options": "i"}}
@@ -72,10 +76,10 @@ async def list_patients(
     query = clinic_filter(user)
     if q:
         query["$or"] = [
-            {"name": {"$regex": q, "$options": "i"}},
-            {"phone": {"$regex": q, "$options": "i"}},
-            {"uhid": {"$regex": q, "$options": "i"}},
-            {"abha_id": {"$regex": q, "$options": "i"}},
+            {"name": {"$regex": re.escape(q), "$options": "i"}},
+            {"phone": {"$regex": re.escape(q), "$options": "i"}},
+            {"uhid": {"$regex": re.escape(q), "$options": "i"}},
+            {"abha_id": {"$regex": re.escape(q), "$options": "i"}},
         ]
     total = await db.patients.count_documents(query)
     patients = await (
@@ -107,12 +111,20 @@ async def update_patient(patient_id: str, payload: PatientUpdate, user: dict = D
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Patient not found")
-    p = await db.patients.find_one({"patient_id": patient_id}, {"_id": 0})
+    await log_audit(user, "patient.update", "patient", patient_id, {"fields": sorted(updates.keys())})
+    p = await db.patients.find_one({"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     return p
 
 @api_router.delete("/patients/{patient_id}")
 async def delete_patient(patient_id: str, user: dict = Depends(get_current_user)):
-    await db.patients.delete_one({"patient_id": patient_id, "clinic_id": user["clinic_id"]})
+    if user.get("role") not in ("admin","doctor","super_admin"):
+        raise HTTPException(403, "Only admin/doctor can delete a patient")
+    res = await db.patients.update_one(
+        {"patient_id": patient_id, "clinic_id": user["clinic_id"]},
+        {"$set": {"is_deleted": True, "deleted_at": datetime.now(timezone.utc).isoformat()}})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    await log_audit(user, "patient.delete", "patient", patient_id, {"soft_delete": True})
     return {"ok": True}
 
 
