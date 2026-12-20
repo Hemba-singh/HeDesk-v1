@@ -10,7 +10,7 @@ import {
   ClipboardList, Droplets, FlaskConical, HeartPulse, IndianRupee, LayoutDashboard,
   Loader2, MessageCircle, Pill, Receipt, RefreshCw, Scan, Scissors, ScrollText,
   Search, Settings as SettingsIcon, ShieldCheck, Siren, Stethoscope, Syringe, UserPlus, Users,
-  Clock3, Home, Wallet, Waypoints, ArrowRight, X,
+  Clock3, Home, Wallet, Waypoints, ArrowRight, X, Printer, RotateCcw, History,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -3264,6 +3264,123 @@ function SharesBilling({ refreshKey }) {
   );
 }
 
+
+/** GHIMS-style billing history: filter bar + dense table + totals footer.
+    Data is the hospital's own bills (GET /hospital/billing/bills). */
+function BillingHistory({ refreshKey, onChanged }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const monthStart = today.slice(0, 8) + "01";
+  const blank = { q: "", bill_no: "", from: monthStart, to: today,
+    referral_type: "", status: "", bill_type: "", show: "25" };
+  const [f, setF] = useState(blank);
+  const [applied, setApplied] = useState(blank);
+  const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
+  const { data, loading, reload } = useLoad(
+    () => getItems("/hospital/billing/bills", applied.bill_type ? { bill_type: applied.bill_type } : {}),
+    [refreshKey, applied.bill_type]);
+  const rows = (data || []).filter((b) => {
+    const q = applied.q.trim().toLowerCase();
+    if (q && !`${b.patient_name || ""} ${b.uhid || ""} ${b.patient_phone || ""}`.toLowerCase().includes(q)) return false;
+    if (applied.bill_no && !String(b.bill_number || b.invoice_number || "").toLowerCase()
+      .includes(applied.bill_no.trim().toLowerCase())) return false;
+    const day = String(b.created_at || "").slice(0, 10);
+    if (applied.from && day && day < applied.from) return false;
+    if (applied.to && day && day > applied.to) return false;
+    if (applied.referral_type && (b.referral_type || "self") !== applied.referral_type) return false;
+    if (applied.status && String(b.status || "").toLowerCase() !== applied.status) return false;
+    return true;
+  });
+  const shown = rows.slice(0, Number(applied.show) || 25);
+  const tot = rows.reduce((a, b) => ({
+    bill: a.bill + Number(b.subtotal ?? b.total ?? 0) + Number(b.gst_total || 0),
+    discount: a.discount + Number(b.discount || 0),
+    payable: a.payable + Number(b.total || 0),
+    paid: a.paid + Number(b.paid || 0),
+    due: a.due + Number(b.balance || 0),
+  }), { bill: 0, discount: 0, payable: 0, paid: 0, due: 0 });
+  const th = "px-2.5 py-2 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-500 whitespace-nowrap";
+  const td = "px-2.5 py-2 text-[13px] text-slate-700 whitespace-nowrap align-top";
+  return (
+    <Panel title="Billing History" icon={History}
+      action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2" data-testid="billing-history-filters">
+        <F label="Patient name / UHID" value={f.q} onChange={set("q")} placeholder="Search by patient | UHID" />
+        <F label="Bill No" value={f.bill_no} onChange={set("bill_no")} placeholder="Bill / invoice no" />
+        <F label="Date from" type="date" value={f.from} onChange={set("from")} />
+        <F label="Date to" type="date" value={f.to} onChange={set("to")} />
+        <Sel label="Bill type" value={f.bill_type} onChange={set("bill_type")}
+          options={[{ value: "opd", label: "OPD" }, { value: "lab_radio", label: "Lab & Radio" },
+            { value: "emergency", label: "EMG" }]} placeholder="All types" />
+        <Sel label="Referral type" value={f.referral_type} onChange={set("referral_type")}
+          options={BILL_REFERRAL_TYPES} placeholder="All referrals" />
+        <Sel label="Status" value={f.status} onChange={set("status")}
+          options={["active", "paid", "partial", "due", "finalized", "cancelled"]} placeholder="All status" />
+        <Sel label="Show" value={f.show} onChange={set("show")}
+          options={["10", "25", "50", "100"]} placeholder="25" />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-slate-500 bg-slate-50 border border-slate-200/80 rounded-[10px] px-3 py-2">
+          Total: {rows.length} record(s) found
+        </span>
+        <Button size="sm" onClick={() => setApplied(f)} data-testid="billing-history-search">
+          <Search className="w-4 h-4 mr-1" /> Search</Button>
+        <Button size="sm" variant="outline" onClick={() => window.print()}>
+          <Printer className="w-4 h-4 mr-1" /> Print</Button>
+        <Button size="sm" variant="outline"
+          onClick={() => { setF(blank); setApplied(blank); }}>
+          <RotateCcw className="w-4 h-4 mr-1" /> Reset</Button>
+      </div>
+      {loading && !data ? <Spinner /> : !rows.length ? (
+        <Empty text="No bills match these filters." />
+      ) : (
+        <div className="overflow-x-auto rounded-[10px] border border-slate-200/80 shadow-card">
+          <table className="min-w-[980px] w-full border-collapse bg-white" data-testid="billing-history-table">
+            <thead><tr className="bg-slate-50 border-b border-slate-200/80">
+              {["Sl.", "Bill No", "Patient", "Service / Dept", "Doctor", "Referral",
+                "Bill Amt", "Discount", "Payable", "Paid", "Due", "Collected by", "Bill Date", "Status"]
+                .map((h) => <th key={h} className={th}>{h}</th>)}
+            </tr></thead>
+            <tbody>
+              {shown.map((b, i) => (
+                <tr key={idOf(b, "bill_id")} className="border-b border-slate-100 hover:bg-blue-50/50">
+                  <td className={td}>{i + 1}</td>
+                  <td className={`${td} font-medium text-slate-900`}>{b.bill_number || b.invoice_number || "—"}</td>
+                  <td className={td}>
+                    <div className="font-medium text-slate-900">{b.patient_name || "Patient"}</div>
+                    {b.uhid && <div className="text-xs text-blue-700">UHID {b.uhid}</div>}
+                  </td>
+                  <td className={td}>{[title(b.bill_type), b.department].filter(Boolean).join(" · ") || "—"}</td>
+                  <td className={td}>{b.doctor_name || "—"}</td>
+                  <td className={td}>{title(b.referral_type || "self")}{b.referral_name ? ` · ${b.referral_name}` : ""}</td>
+                  <td className={td}>{formatINR(Number(b.subtotal ?? b.total ?? 0) + Number(b.gst_total || 0))}</td>
+                  <td className={td}>{formatINR(b.discount)}</td>
+                  <td className={`${td} font-medium`}>{formatINR(b.total)}</td>
+                  <td className={td}>{formatINR(b.paid)}</td>
+                  <td className={`${td} ${Number(b.balance) > 0 ? "text-red-600 font-medium" : "text-emerald-700"}`}>
+                    {formatINR(b.balance)}</td>
+                  <td className={td}>{b.collected_by || b.created_by_name ||
+                    [...new Set((b.payments || []).map((x) => title(x.mode)))].join(", ") || "—"}</td>
+                  <td className={td}>{fmtDT(b.created_at)}</td>
+                  <td className={td}><StatusBadge status={b.status} /></td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot><tr className="bg-slate-50 border-t border-slate-200 font-semibold text-[13px] text-slate-900">
+              <td className={td} colSpan={6}>Totals ({rows.length} bills)</td>
+              <td className={td}>{formatINR(tot.bill)}</td>
+              <td className={td}>{formatINR(tot.discount)}</td>
+              <td className={td}>{formatINR(tot.payable)}</td>
+              <td className={td}>{formatINR(tot.paid)}</td>
+              <td className={`${td} ${tot.due > 0 ? "text-red-600" : ""}`}>{formatINR(tot.due)}</td>
+              <td className={td} colSpan={3} />
+            </tr></tfoot>
+          </table>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 const BILLING_SECTIONS = [
   ["opd", "OPD Ticket & Services", Stethoscope],
   ["lab_radio", "Lab & Radio", FlaskConical],
@@ -3273,6 +3390,7 @@ const BILLING_SECTIONS = [
   ["emergency", "EMG Final Billing", Siren],
   ["ip", "IP Final Billing", BedDouble],
   ["shares", "Referral & Runner Share", Users],
+  ["history", "Billing History", History],
   ["masters", "Tariffs & Packages", ClipboardList],
 ];
 
@@ -3363,6 +3481,7 @@ function BillingTab({ go, patientContext, onPatient, initialSection = "opd" }) {
             </Panel>
           )}
           {section === "shares" && <SharesBilling refreshKey={refreshKey} />}
+          {section === "history" && <BillingHistory refreshKey={refreshKey} onChanged={bump} />}
           {section === "masters" && (
             <div className="grid lg:grid-cols-2 gap-4">
               <Panel title="Tariff master" icon={ClipboardList}>
