@@ -20,6 +20,7 @@ import BillingUpgrade from "./pages/BillingUpgrade";
 import PlatformAdmin from "./pages/PlatformAdmin";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
+import VerifyEmail from "./pages/VerifyEmail";
 import Settings from "./pages/Settings";
 import DocumentTemplates from "./pages/DocumentTemplates";
 import BillingNew from "./pages/BillingNew";
@@ -119,6 +120,7 @@ function AppRouter() {
       <Route path="/signup" element={<Signup />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/verify-email" element={<VerifyEmail />} />
       <Route path="/privacy" element={<Privacy />} />
       <Route path="/terms" element={<Terms />} />
       <Route path="/blog" element={<BlogIndex />} />

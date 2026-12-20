@@ -17,6 +17,7 @@ export default function Signup() {
     clinic_name: "",
     account_type: "clinic",
     email: "",
+    phone: "",
     password: "",
   });
   const [loading, setLoading] = useState(false);
@@ -32,7 +33,7 @@ export default function Signup() {
     setLoading(true);
     try {
       await signup({ ...form, role: "admin" });
-      toast.success("Welcome to HeDesk!");
+      toast.success("Welcome to HeDesk! We sent a verification link to your email.");
       navigate(form.account_type === "hospital" ? "/hospital" : "/dashboard");
     } catch (e) {
       const msg = formatApiErrorDetail(e.response?.data?.detail) || e.message;
@@ -44,6 +45,7 @@ export default function Signup() {
 
   const handleGoogleSignup = () => {
     localStorage.setItem("hedesk_account_type", form.account_type);
+    if (form.phone) localStorage.setItem("hedesk_phone", form.phone);
     // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
     const redirectUrl = window.location.origin + "/dashboard";
     window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirectUrl)}`;
@@ -164,6 +166,13 @@ export default function Signup() {
               />
             </div>
             <div>
+              <Label htmlFor="phone">Mobile number (WhatsApp)</Label>
+              <Input id="phone" name="phone" type="tel" inputMode="numeric" value={form.phone}
+                onChange={handleChange} required pattern="[0-9+ ]{10,15}"
+                placeholder="98765 43210" data-testid="signup-phone-input" className="mt-1.5 h-11" />
+              <p className="text-xs text-slate-500 mt-1">For free setup help and trial reminders. No spam.</p>
+            </div>
+            <div>
               <Label htmlFor="password">Password</Label>
               <Input
                 id="password"
@@ -172,8 +181,8 @@ export default function Signup() {
                 value={form.password}
                 onChange={handleChange}
                 required
-                minLength={6}
-                placeholder="At least 6 characters"
+                minLength={8}
+                placeholder="At least 8 characters"
                 data-testid="signup-password-input"
                 className="mt-1.5 h-11"
               />

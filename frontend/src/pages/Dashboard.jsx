@@ -21,6 +21,9 @@ import {
   UserPlus,
   Receipt,
   IndianRupee,
+  CheckCircle2,
+  Circle,
+  MailWarning,
 } from "lucide-react";
 import { toast } from "sonner";
 import { openWhatsApp, TEMPLATES, formatAppointmentDateTime } from "../lib/whatsapp";
@@ -159,6 +162,42 @@ export default function Dashboard() {
           </Button>
         </Link>
       </div>
+
+
+      {/* Email verification + onboarding checklist (15-min setup) */}
+      {user && user.email_verified === false && (
+        <Card className="mb-6 border-amber-200 bg-amber-50" data-testid="verify-email-banner">
+          <CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm text-amber-900"><MailWarning className="w-4 h-4" /> Verify your email so trial &amp; billing updates reach you.</div>
+            <Button variant="outline" size="sm" onClick={async () => { try { await api.post("/auth/resend-verification"); toast.success("Verification email sent"); } catch (e) { toast.error(e.response?.data?.detail || "Could not resend"); } }}>Resend verification</Button>
+          </CardContent>
+        </Card>
+      )}
+      {(() => {
+        const steps = [
+          { label: "Add your first patient", done: (data.total_patients || 0) > 0, to: "/patients" },
+          { label: "Book your first appointment", done: (data.today_appointments_count || 0) > 0 || (data.upcoming_appointments?.length || 0) > 0, to: "/appointments" },
+          { label: "Generate your first bill", done: (data.revenue_total || 0) > 0, to: "/billing" },
+          { label: "Set clinic timings & services", done: false, to: "/settings" },
+          { label: "Share your online booking link", done: false, to: "/settings" },
+        ];
+        const doneCount = steps.filter((s) => s.done).length;
+        if (doneCount >= 3) return null;
+        return (
+          <Card className="mb-8 border-blue-200" data-testid="onboarding-checklist">
+            <CardHeader className="pb-2"><CardTitle className="text-base">Get set up in 15 minutes · {doneCount}/{steps.length} done</CardTitle></CardHeader>
+            <CardContent className="space-y-2">
+              {steps.map((s) => (
+                <Link key={s.label} to={s.to} className="flex items-center gap-2 text-sm hover:text-blue-700">
+                  {s.done ? <CheckCircle2 className="w-4 h-4 text-emerald-600" /> : <Circle className="w-4 h-4 text-slate-400" />}
+                  <span className={s.done ? "line-through text-slate-400" : "text-slate-700"}>{s.label}</span>
+                </Link>
+              ))}
+              <p className="text-xs text-slate-500 pt-1">Stuck? Reply on WhatsApp — we help with setup and patient import free during trial.</p>
+            </CardContent>
+          </Card>
+        );
+      })()}
 
       {/* Quick actions bar */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-8" data-testid="dashboard-quick-actions">

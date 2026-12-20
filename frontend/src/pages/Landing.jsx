@@ -264,8 +264,8 @@ function Hero() {
               ].map((background, i) => <span key={i} style={{ background }} />)}
             </div>
             <div>
-              <strong>80+ clinics</strong>
-              <small>across Northeast India</small>
+              <strong>Built for Northeast India first</strong>
+              <small>clinics &amp; small hospitals</small>
             </div>
           </div>
         </motion.div>
@@ -379,8 +379,8 @@ function DashboardCard() {
 /* ─── STATS BAR ──────────────────────────────────────────── */
 function StatsBar() {
   const stats = [
-    { label: "clinics active", value: 800, prefix: "" },
-    { label: "no-show reduction", value: 40, prefix: "", suffix: "%" },
+    { label: "rupees/month to start", value: 699, prefix: "₹" },
+    { label: "months free on annual", value: 2, prefix: "", suffix: "" },
     { label: "days free trial", value: 14, prefix: "", suffix: "" },
     { label: "minutes to set up", value: 60, prefix: "<", suffix: "" },
   ];
@@ -603,12 +603,12 @@ function Workflow() {
 
 /* ─── TESTIMONIALS ───────────────────────────────────────── */
 const REVIEWS = [
-  { name:"Dr. Anjali Mehta", role:"GP · Imphal", quote:"I shut down my Excel sheets the day we switched. Patient checkout went from 12 minutes to 90 seconds." },
-  { name:"Dr. Rohan Patel", role:"Pediatrician · Pune", quote:"WhatsApp reminders cut my no-show rate by 40%. I'd pay for that feature alone." },
-  { name:"Sneha Iyer", role:"Receptionist · Bangalore", quote:"The walk-in queue is genius. Patients see their token, doctors see who's next." },
-  { name:"Dr. Karthik N.", role:"Dermatologist · Chennai", quote:"Online booking brings 30+ new patients a month. Better than any ad spend." },
-  { name:"Dr. Priya Sharma", role:"Multi-specialty · Delhi", quote:"HeDesk handles 4 doctors and 3 receptionists without breaking a sweat." },
-  { name:"Dr. Mohan Reddy", role:"Cardiologist · Hyderabad", quote:"Invoice + Rx sent on WhatsApp in under a minute. Patients genuinely love it." },
+  { name:"Dental & aesthetic clinics", role:"Appointments + follow-ups", quote:"Online booking, walk-in queue and WhatsApp reminders in one place — no register, no double booking." },
+  { name:"Eye & specialty clinics", role:"Records + prescriptions", quote:"Patient history, visit notes and prescriptions linked together, searchable in seconds." },
+  { name:"Small hospitals & nursing homes", role:"Beds + IPD billing", quote:"Bed board, admissions, deposits and discharge summaries at ₹1,399/month — not per user." },
+  { name:"Multi-branch clinics", role:"Pro covers all branches", quote:"One Pro plan at ₹899/month covers all your branches. Annual: pay for 10 months, get 12." },
+  { name:"New clinics", role:"14-day free trial", quote:"Start free with setup help on WhatsApp. No credit card, cancel any time." },
+  { name:"Busy reception desks", role:"Queue + billing", quote:"Token queue for walk-ins, GST invoices, and Rx + bill shared on WhatsApp." },
 ];
 
 function Testimonials() {
@@ -619,12 +619,12 @@ function Testimonials() {
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
             <div style={{ width:28,height:1,background:T.blue }}/>
             <span style={{ fontFamily:"'DM Sans',sans-serif",fontSize:13,color:T.blue,fontWeight:500 }}>
-              Loved by doctors
+              Who HeDesk is for
             </span>
           </div>
           <h2 style={{ fontFamily:"'Plus Jakarta Sans',sans-serif",fontWeight:800,
             fontSize:"clamp(28px,4vw,44px)",letterSpacing:"-0.02em",color:T.text,lineHeight:1.1 }}>
-            Built with clinics across India.
+            Built for clinics & small hospitals in India.
           </h2>
         </div>
       </div>
@@ -634,9 +634,6 @@ function Testimonials() {
           {[...REVIEWS,...REVIEWS].map((r,i)=>(
             <div key={i} className={i >= REVIEWS.length ? "review-card review-duplicate" : "review-card"} style={{ width:300,flexShrink:0,padding:24,
               background:T.card,border:`1px solid ${T.border}`,borderRadius:16 }}>
-              <div style={{ display:"flex",gap:2,marginBottom:12 }}>
-                {[1,2,3,4,5].map(j=><Star key={j} size={13} fill={T.amber} color={T.amber}/>)}
-              </div>
               <p style={{ fontFamily:"'DM Sans',sans-serif",fontSize:14,color:T.sub,lineHeight:1.7,marginBottom:20 }}>
                 "{r.quote}"
               </p>
@@ -658,13 +655,13 @@ const PLANS = [
   {
     name:"Basic", price:"₹699", sub:"/month", annual:"₹6,990/year · 2 months free",
     desc:"A single-doctor practice getting started.",
-    features:["1 doctor + 1 receptionist","500 patients","Online booking microsite","WhatsApp reminders","PDF invoices"],
+    features:["Appointments & walk-in queue","Patient records & prescriptions","Billing & PDF invoices","Online booking microsite","WhatsApp reminders"],
     cta:"Start free trial",
   },
   {
     name:"Pro", price:"₹899", sub:"/month", annual:"₹8,990/year · 2 months free · all branches",
     desc:"Growing clinics that need to run on autopilot.",
-    features:["Unlimited doctors and staff","Unlimited patients","Custom subdomain","Razorpay payments","DOCX exports","Priority support"],
+    features:["Everything in Basic","All branches covered — ₹899 total","SMS reminders","Revenue analytics","Prescription uploads","Additional doctor accounts"],
     cta:"Start free trial",
     featured:true,
   },
@@ -785,7 +782,7 @@ function FinalCTA() {
           </h2>
           <p style={{ fontFamily:"'DM Sans',sans-serif",fontSize:16,color:T.sub,
             maxWidth:480,margin:"0 auto 32px",lineHeight:1.7,position:"relative" }}>
-            Join 80+ practices across India. Start free in two minutes — no credit card, no commitment.
+            Start your 14-day free trial in minutes — no credit card, no commitment. Setup help on WhatsApp.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 relative">
             <LiquidGlassButton to="/signup" icon={<ArrowRight size={16}/>}>Start free trial</LiquidGlassButton>
