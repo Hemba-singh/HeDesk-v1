@@ -4075,6 +4075,12 @@ export default function Hospital() {
   const [checking, setChecking] = useState(true);
   const [enriched, setEnriched] = useState(null);
   const [showMore, setShowMore] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQ, setPaletteQ] = useState("");
+  const [paletteResults, setPaletteResults] = useState([]);
+  const [recentPatients, setRecentPatients] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("hedesk_recent_patients") || "[]"); } catch { return []; }
+  });
 
   const urlPatient = patientFromParams(searchParams);
   const patientContext = urlPatient
@@ -4126,13 +4132,51 @@ export default function Hospital() {
     const params = { tab };
     const bill = searchParams.get("bill");
     if (bill) params.bill = bill;
-    if (pt?.patient_id) Object.assign(params, patientToParams({ ...pt, ...extra }));
+    if (pt?.patient_id) {
+      Object.assign(params, patientToParams({ ...pt, ...extra }));
+      // Recent patients: one tap back to last patients, no re-search.
+      setRecentPatients((prev) => {
+        const next = [{ patient_id: pt.patient_id, name: pt.name || "", uhid: pt.uhid || "", phone: pt.phone || "" },
+          ...prev.filter((r) => r.patient_id !== pt.patient_id)].slice(0, 6);
+        try { localStorage.setItem("hedesk_recent_patients", JSON.stringify(next)); } catch {}
+        return next;
+      });
+    }
     setSearchParams(params);
   }, [tab, searchParams, setSearchParams]);
   const clearPatient = useCallback(() => {
     setEnriched(null);
     go("patient", { clearPatient: true, view: "new" });
   }, [go]);
+
+  // Keyboard-first (case-study: power users 40% faster): Ctrl/Cmd+K opens
+  // patient search from anywhere; Alt+1..5 jumps Dashboard/Patient/OPD/
+  // Billing/Emergency. Ignored while typing, except Ctrl+K / Esc.
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault(); setPaletteOpen((v) => !v); return;
+      }
+      if (e.key === "Escape") { setPaletteOpen(false); return; }
+      const tag = (e.target?.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+      if (e.altKey && ["1", "2", "3", "4", "5"].includes(e.key)) {
+        e.preventDefault();
+        go(["home", "patient", "opd", "billing", "emergency"][Number(e.key) - 1]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [go]);
+  useEffect(() => {
+    if (!paletteOpen || paletteQ.trim().length < 2) { setPaletteResults([]); return; }
+    const h = setTimeout(() => {
+      api.get("/patients", { params: { q: paletteQ.trim(), limit: 8 } })
+        .then(({ data }) => setPaletteResults(itemsOf(data)))
+        .catch(() => setPaletteResults([]));
+    }, 250);
+    return () => clearTimeout(h);
+  }, [paletteOpen, paletteQ]);
 
   useEffect(() => {
     let alive = true;
@@ -4205,7 +4249,64 @@ export default function Hospital() {
           </button>
         ))}
       </div>
+      <button type="button" onClick={() => setPaletteOpen(true)} data-testid="hospital-search-patient"
+        className="mb-4 flex w-full sm:w-auto items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-500 hover:bg-blue-50">
+        <Search className="w-4 h-4" /> Search patient — name, phone, UHID
+        <kbd className="ml-2 rounded border border-slate-200 bg-slate-50 px-1.5 text-xs">Ctrl K</kbd>
+      </button>
+      {!patientContext && recentPatients.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5" data-testid="recent-patients">
+          <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Recent</span>
+          {recentPatients.map((r) => (
+            <button key={r.patient_id} type="button"
+              onClick={() => go("patient", { view: "history", ...patientToParams(r) })}
+              className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-blue-50">
+              {r.name || "Patient"}{r.uhid ? ` · ${r.uhid}` : ""}
+            </button>
+          ))}
+        </div>
+      )}
+      {patientContext && (
+        <div className="mb-4 flex flex-wrap items-center gap-1 text-xs font-medium text-slate-500" data-testid="patient-flow-stepper">
+          {["Patient", "OPD / Emergency", "Lab · Pharmacy", "Admit / Billing", "Done"].map((step, i) => (
+            <span key={step} className="flex items-center gap-1">
+              <span className={`rounded-full px-2.5 py-1 ${i === 0 ? "bg-blue-600 text-white" : "bg-slate-100"}`}>{step}</span>
+              {i < 4 && <ArrowRight className="w-3 h-3 text-slate-300" />}
+            </span>
+          ))}
+        </div>
+      )}
       <PatientContextBar patient={patientContext} go={go} onClear={clearPatient} canTab={canTab} />
+      {paletteOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 p-4" onClick={() => setPaletteOpen(false)} data-testid="patient-palette">
+          <div className="mx-auto mt-16 max-w-lg rounded-xl bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-2 border-b border-slate-100 px-4 py-3">
+              <Search className="w-4 h-4 text-slate-400" />
+              <input autoFocus value={paletteQ} onChange={(e) => setPaletteQ(e.target.value)}
+                placeholder="Search patient — name, phone, UHID, ABHA"
+                className="w-full text-sm outline-none" data-testid="patient-palette-input" />
+              <kbd className="rounded border border-slate-200 bg-slate-50 px-1.5 text-xs text-slate-500">Esc</kbd>
+            </div>
+            <div className="max-h-80 overflow-y-auto p-2">
+              {(paletteQ.trim().length >= 2 ? paletteResults : recentPatients).map((pt) => (
+                <button key={pt.patient_id} type="button"
+                  onClick={() => { setPaletteOpen(false); setPaletteQ(""); go("patient", { view: "history", ...patientToParams(pt) }); }}
+                  className="w-full rounded-lg px-3 py-2.5 text-left text-sm hover:bg-blue-50">
+                  <span className="font-semibold text-slate-900">{pt.name || "Patient"}</span>
+                  <span className="text-xs text-slate-500">{pt.uhid ? ` · UHID ${pt.uhid}` : ""}{pt.phone ? ` · ${pt.phone}` : ""}</span>
+                </button>
+              ))}
+              {paletteQ.trim().length >= 2 && !paletteResults.length && (
+                <p className="px-3 py-4 text-sm text-slate-500">No patient found. <button type="button" className="font-semibold text-blue-700 underline"
+                  onClick={() => { setPaletteOpen(false); go("patient", { view: "new", clearPatient: true }); }}>Register new patient</button></p>
+              )}
+              {paletteQ.trim().length < 2 && !recentPatients.length && (
+                <p className="px-3 py-4 text-sm text-slate-500">Type 2+ letters to search. Recent patients will appear here.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {tabDenied && (
         <Card data-testid="hospital-tab-denied"><CardContent className="p-8 text-center">
           <ShieldCheck className="w-8 h-8 mx-auto mb-3 text-slate-400" />
