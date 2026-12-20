@@ -69,6 +69,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
         "status": "open",
         "created_at": now_iso,
+        "last_login_at": now_iso,
     })
 
     await db.users.insert_one({
@@ -83,6 +84,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "clinic_id": clinic_id,
         "provider": "email",
         "created_at": now_iso,
+        "last_login_at": now_iso,
     })
 
     await _send_verification_email(user_id, email, payload.name)
@@ -112,6 +114,10 @@ async def login(payload: LoginRequest, response: Response, request: Request):
         await _record_auth_attempt("login_failed", email, ip)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     await db.auth_attempts.delete_many({"scope": "login_failed", "email": email})
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"last_login_at": now_iso}})
+    if user.get("clinic_id") and user["clinic_id"] != "super":
+        await db.clinics.update_one({"clinic_id": user["clinic_id"]}, {"$set": {"last_login_at": now_iso}})
 
     token = create_access_token(user["user_id"], email)
     set_auth_cookie(response, token)
@@ -131,6 +137,48 @@ async def logout(response: Response, request: Request):
         await db.user_sessions.delete_one({"session_token": session_token})
     clear_auth_cookies(response)
     return {"ok": True}
+
+@api_router.post("/auth/impersonation/end")
+async def end_impersonation(response: Response, request: Request):
+    """End a support login-as session: revoke server-side, clear cookies,
+    audit. Works with an expired token too so the banner button never traps
+    the admin in a dead session."""
+    token = request.cookies.get("access_token")
+    session = None
+    if token:
+        try:
+            payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM],
+                                 options={"verify_exp": False})
+            if payload.get("type") == "impersonation":
+                session = await db.impersonation_sessions.find_one(
+                    {"session_id": payload.get("sid")}, {"_id": 0})
+                if session and not session.get("revoked"):
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    await db.impersonation_sessions.update_one(
+                        {"session_id": session["session_id"]},
+                        {"$set": {"revoked": True, "revoked_reason": "ended_by_admin",
+                                  "revoked_at": now_iso}})
+                    try:
+                        await db.admin_audit_logs.insert_one({
+                            "log_id": f"alog_{uuid.uuid4().hex[:12]}",
+                            "action": "clinic.impersonate.end",
+                            "admin_id": session.get("admin_id"),
+                            "admin_email": session.get("admin_email"),
+                            "clinic_id": session.get("clinic_id"),
+                            "clinic_name": session.get("clinic_name"),
+                            "entity_type": "impersonation",
+                            "entity_id": session["session_id"],
+                            "reason": session.get("reason"),
+                            "meta": {"mode": session.get("mode")},
+                            "created_at": now_iso,
+                        })
+                    except Exception as e:
+                        logger.warning(f"impersonation end audit failed: {e}")
+        except jwt.PyJWTError:
+            pass
+    clear_auth_cookies(response)
+    return {"ok": True, "ended": bool(session)}
+
 
 @api_router.get("/auth/me")
 async def me(user: dict = Depends(get_current_user)):
@@ -209,6 +257,11 @@ async def google_session(request: Request, response: Response):
         "expires_at": expires_at.isoformat(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await db.users.update_one({"user_id": user_id}, {"$set": {"last_login_at": now_iso}})
+    if clinic_id and clinic_id != "super":
+        await db.clinics.update_one({"clinic_id": clinic_id}, {"$set": {"last_login_at": now_iso}})
 
     response.set_cookie(
         key="session_token",

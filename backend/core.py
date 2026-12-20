@@ -225,14 +225,14 @@ def create_access_token(user_id: str, email: str) -> str:
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
-def set_auth_cookie(response: Response, token: str):
+def set_auth_cookie(response: Response, token: str, max_age: int = 12 * 60 * 60):
     response.set_cookie(
         key="access_token",
         value=token,
         httponly=True,
         secure=True,
         samesite="none",
-        max_age=12 * 60 * 60,
+        max_age=max_age,
         path="/",
     )
 
@@ -271,6 +271,54 @@ async def get_current_user(request: Request) -> dict:
                 user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
                 if user:
                     return await assert_clinic_active(user)
+            elif payload.get("type") == "impersonation":
+                # Support login-as: JWT alone is never enough. A live,
+                # revocable server session must match admin+target+clinic,
+                # and the session hard-expires in <=30 minutes.
+                session = await db.impersonation_sessions.find_one(
+                    {"session_id": payload.get("sid")}, {"_id": 0})
+                now = datetime.now(timezone.utc)
+                expires = None
+                if session:
+                    try:
+                        expires = datetime.fromisoformat(str(session.get("expires_at")).replace("Z", "+00:00"))
+                        if expires.tzinfo is None:
+                            expires = expires.replace(tzinfo=timezone.utc)
+                    except ValueError:
+                        expires = None
+                if (not session or session.get("revoked") or not expires or expires <= now
+                        or session.get("admin_id") != payload.get("admin_id")
+                        or session.get("target_user_id") != payload.get("sub")
+                        or session.get("clinic_id") != payload.get("clinic_id")):
+                    raise HTTPException(status_code=401, detail="Impersonation session ended. Please sign in again.")
+                user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+                if not user or user.get("clinic_id") != session["clinic_id"] or user.get("role") == "super_admin":
+                    raise HTTPException(status_code=401, detail="Impersonation session ended. Please sign in again.")
+                path = request.url.path.lower()
+                # Never let a support session change credentials, take
+                # payment, or manage the team — even in full mode.
+                if any(s in path for s in ("password", "checkout", "razorpay", "stripe",
+                                            "/auth/signup", "/auth/forgot", "/team")):
+                    raise HTTPException(status_code=403, detail="This action is blocked during an impersonation session.")
+                if (session.get("mode") != "full" and request.method.upper() not in ("GET", "HEAD", "OPTIONS")
+                        and not path.endswith(("/auth/impersonation/end", "/auth/logout"))):
+                    raise HTTPException(status_code=403, detail="Read-only impersonation session: changes are blocked. Start a full session from the control panel if a fix is needed.")
+                user["impersonation"] = {
+                    "session_id": session["session_id"],
+                    "admin_email": session.get("admin_email"),
+                    "mode": session.get("mode", "read_only"),
+                    "clinic_id": session["clinic_id"],
+                    "clinic_name": session.get("clinic_name"),
+                    "expires_at": session["expires_at"],
+                }
+                # Admin may inspect a suspended clinic to diagnose it;
+                # suspension still blocks the clinic's own staff above.
+                return user
+            elif payload.get("type"):
+                # padmin / other token types are never clinic credentials.
+                raise HTTPException(status_code=401, detail="Not authenticated")
+        except HTTPException:
+            raise
         except jwt.PyJWTError:
             pass
 

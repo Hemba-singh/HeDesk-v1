@@ -43,6 +43,7 @@ from routes import (
     platform_admin,    # /api/padmin/auth/* — control panel session (adm.hedesk.help only)
     platform_clinics,  # /api/padmin/{dashboard,clinics,activity,export}
     platform_refunds,  # /api/padmin/{payments,refunds} + /api/webhook/razorpay
+    platform_ops,   # /api/padmin/{impersonate,broadcasts,health-alerts} + /broadcast/opt-out
     hospital,       # /hospital/* — IPD beds/admissions/billing/discharge + clinical slices
 )
 from routes.platform_admin import padmin_router
@@ -210,6 +211,18 @@ async def on_startup():
         await db.subscription_refunds.create_index("gateway_refund_id", sparse=True)
         await db.clinic_notes.create_index([("clinic_id", 1), ("created_at", -1)])
         await db.platform_settings.create_index("key", unique=True)
+        await db.impersonation_sessions.create_index("session_id", unique=True)
+        await db.impersonation_sessions.create_index([("admin_id", 1), ("revoked", 1)])
+        await db.impersonation_sessions.create_index([("clinic_id", 1), ("created_at", -1)])
+        await db.broadcasts.create_index("broadcast_id", unique=True)
+        await db.broadcasts.create_index([("segment", 1), ("channel", 1), ("confirmed_at", -1)])
+        await db.broadcast_recipients.create_index("recipient_id", unique=True)
+        await db.broadcast_recipients.create_index([("broadcast_id", 1), ("status", 1)])
+        await db.broadcast_recipients.create_index(
+            [("broadcast_id", 1), ("clinic_id", 1), ("channel", 1)], unique=True)
+        await db.broadcast_optouts.create_index([("clinic_id", 1), ("channel", 1)], unique=True)
+        await db.health_alert_acks.create_index("alert_key", unique=True)
+        await db.users.create_index([("clinic_id", 1), ("last_login_at", -1)])
         await db.webhook_events.create_index("event_key", unique=True)
         await db.auth_attempts.create_index([("scope", 1), ("email", 1), ("created_at", -1)])
         await db.auth_attempts.create_index("expires_at", expireAfterSeconds=0)
