@@ -322,17 +322,17 @@ function patientFromParams(params) {
 }
 
 const PATIENT_ACTIONS = [
-  { id: "opd", tab: "opd", label: "OPD Consultation", sub: "Vitals + doctor queue", icon: Stethoscope, cls: "border-blue-200 hover:bg-blue-50" },
+  { id: "opd", tab: "opd", label: "OPD", sub: "Doctor visit", icon: Stethoscope, cls: "border-blue-200 hover:bg-blue-50" },
   { id: "lab", tab: "lab", label: "Lab", sub: "Order tests", icon: FlaskConical, cls: "border-violet-200 hover:bg-violet-50" },
   { id: "radiology", tab: "radiology", label: "Radiology", sub: "X-ray / CT / MRI / USG", icon: Scan, cls: "border-indigo-200 hover:bg-indigo-50" },
-  { id: "admit", tab: "ipd", label: "Admit (IPD)", sub: "Pick a bed", icon: BedDouble, cls: "border-cyan-200 hover:bg-cyan-50" },
+  { id: "admit", tab: "ipd", label: "Admit", sub: "IPD · pick a bed", icon: BedDouble, cls: "border-cyan-200 hover:bg-cyan-50" },
   { id: "emergency", tab: "emergency", label: "Emergency", sub: "Triage now", icon: Siren, cls: "border-red-200 hover:bg-red-50" },
   { id: "billing", tab: "billing", label: "Billing", sub: "OPD / Lab / dues", icon: Receipt, cls: "border-amber-200 hover:bg-amber-50", extra: { bill: "opd" } },
-  { id: "journey", tab: "journey", label: "Patient", sub: "Complete clinical & financial record", icon: Waypoints, cls: "border-slate-200 hover:bg-slate-50" },
-  { id: "done", tab: null, label: "Done / Next patient", sub: "Clear & register next", icon: CheckCircle2, cls: "border-emerald-200 hover:bg-emerald-50" },
+  { id: "journey", tab: "journey", label: "Patient record", sub: "Full history", icon: Waypoints, cls: "border-slate-200 hover:bg-slate-50" },
+  { id: "done", tab: null, label: "Done", sub: "Next patient", icon: CheckCircle2, cls: "border-emerald-200 hover:bg-emerald-50" },
 ];
 
-function PatientActionScreen({ patient, go, onDone, heading = "What next for this patient?" }) {
+function PatientActionScreen({ patient, go, onDone, heading = "What next?" }) {
   if (!patient?.patient_id) return null;
   return (
     <div data-testid="patient-action-screen">
@@ -355,7 +355,6 @@ function PatientActionScreen({ patient, go, onDone, heading = "What next for thi
 }
 
 function PatientContextBar({ patient, go, onClear }) {
-  const [showActions, setShowActions] = useState(false);
   if (!patient?.patient_id) return null;
   const meta = [
     patient.uhid && `UHID ${patient.uhid}`,
@@ -374,28 +373,13 @@ function PatientContextBar({ patient, go, onClear }) {
           {meta && <div className="text-xs text-slate-600">{meta}</div>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" data-testid="patient-next-step"
-            onClick={() => setShowActions((v) => !v)}>
-            Next step <ArrowRight className="w-4 h-4 ml-1" />
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => go("journey")}>
-            <Waypoints className="w-4 h-4 mr-1" /> Timeline
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => go("front-office", { clearPatient: true })}>
-            Change patient
-          </Button>
-          <Button size="sm" variant="ghost" title="Done — clear patient" onClick={onClear}>
-            <X className="w-4 h-4" />
-          </Button>
+          {[["opd","OPD"],["lab","Lab"],["radiology","Radiology"],["ipd","Admit"],["billing","Billing"],["journey","Record"]].map(([t,label]) => (
+            <Button key={t} size="sm" variant={t==="opd" ? "default" : "outline"}
+              data-testid={`patient-go-${t}`} onClick={() => go(t, t==="billing" ? { bill: "opd" } : {})}>{label}</Button>
+          ))}
+          <Button size="sm" variant="ghost" onClick={onClear}>Done</Button>
         </div>
       </div>
-      {showActions && (
-        <div className="mt-3">
-          <PatientActionScreen patient={patient} heading=""
-            go={(tab, extra) => { setShowActions(false); go(tab, extra); }}
-            onDone={() => { setShowActions(false); onClear(); }} />
-        </div>
-      )}
     </div>
   );
 }
@@ -984,7 +968,7 @@ function DashboardTab({ go }) {
   return (
     <div className="space-y-4" data-testid="hospital-dashboard-tab">
       <div className="flex items-center justify-between">
-        <div className="text-base font-semibold text-slate-900">Hospital numbers</div>
+        <div className="text-base font-semibold text-slate-900">Today</div>
         <Button variant="outline" size="sm" onClick={reload}><RefreshCw className="w-4 h-4 mr-1" /> Refresh</Button>
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1010,12 +994,13 @@ function DashboardTab({ go }) {
           <AmountList value={mis.department_revenue} empty="No department revenue yet." />
         </Panel>
       </div>
-      <Panel title="Quick actions" icon={LayoutDashboard}>
-        <div className="flex flex-wrap gap-2">
-          {[["front-office", "Register patient"], ["opd", "OPD consultation"], ["ipd", "Admit / beds"],
-            ["emergency", "Emergency triage"], ["lab", "Order lab test"], ["billing", "Billing"],
-            ["mis", "Reports"]].map(([tab, label]) => (
-            <Button key={tab} variant="outline" size="sm" onClick={() => go(tab)}>{label}</Button>
+      <Panel title="Start here" icon={LayoutDashboard}>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          {[["front-office", "New patient"], ["journey", "Find patient"], ["opd", "OPD"],
+            ["billing", "Billing"], ["emergency", "Emergency"], ["ipd", "Admit"],
+            ["lab", "Lab"], ["pharmacy", "Pharmacy"]].map(([tab, label]) => (
+            <Button key={tab} variant={tab === "front-office" ? "default" : "outline"}
+              className="h-12 text-base" onClick={() => go(tab)}>{label}</Button>
           ))}
         </div>
       </Panel>
@@ -1090,16 +1075,14 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
   const tokenAction = (t, status) =>
     patch(`/hospital/tokens/${idOf(t, "token_id")}`, { status }, `Token ${title(status)}`, reload);
 
-  const submitLabel = mode === "new"
-    ? (form.issue_token ? "Register new patient & issue token" : "Register new patient (no token)")
-    : (form.issue_token ? "Register existing patient & issue token" : "Register existing patient (no token)");
+  const submitLabel = form.issue_token ? "Register & get token" : "Register patient";
   const resultPatientId = result?.patient?.patient_id || result?.patient_id;
   const stepCls = "text-xs font-semibold uppercase tracking-wide text-blue-700 pt-2";
 
   return (
     <div className="space-y-4" data-testid="hospital-front-office-tab">
       <div className="grid lg:grid-cols-2 gap-4">
-        <Panel title="Registration — Patient Registration" icon={UserPlus}>
+        <Panel title="Registration" icon={UserPlus}>
           <div className="grid grid-cols-2 gap-2" role="group" aria-label="Patient type">
             {[["new", "New patient", "First visit — create UHID"],
               ["existing", "Existing patient", "Already has a UHID"]].map(([id, label, sub]) => (
@@ -1132,15 +1115,19 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
               <F label="Age" type="number" value={form.age} onChange={set("age")} />
               <Sel label="Gender" value={form.gender} onChange={set("gender")}
                 options={["male", "female", "other"]} />
+            </div>
+          )}
+          <details className="rounded-lg border border-slate-200 bg-white px-3 py-2">
+            <summary className="text-sm font-medium text-slate-600 cursor-pointer">More details (optional)</summary>
+            <div className="grid grid-cols-2 gap-2 pt-3">
+              {mode === "new" && (<>
               <F label="Date of birth" type="date" value={form.dob} onChange={set("dob")} />
               <Sel label="Blood group" value={form.blood_group} onChange={set("blood_group")}
                 options={["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]} />
               <F label="Address" value={form.address} onChange={set("address")} />
               <F label="City" value={form.city} onChange={set("city")} />
               <F label="ABHA ID" value={form.abha_id} onChange={set("abha_id")} className="col-span-2" />
-            </div>
-          )}
-          <div className="grid grid-cols-2 gap-2">
+              </>)}
             <F label="Attendant name" value={form.attendant_name} onChange={set("attendant_name")} />
             <F label="Attendant phone" value={form.attendant_phone} onChange={set("attendant_phone")} />
             <F label="Emergency contact" value={form.emergency_contact} onChange={set("emergency_contact")} />
@@ -1152,7 +1139,8 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
               <F label="Referral name" value={form.referral_name} onChange={set("referral_name")}
                 className="col-span-2" />
             )}
-          </div>
+            </div>
+          </details>
 
           <div className={stepCls}>Step 2 · Visit &amp; token</div>
           <div className="grid grid-cols-2 gap-2">
@@ -1166,7 +1154,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
             )}
             <F label="Doctor" value={form.doctor_name} onChange={set("doctor_name")} className="col-span-2" />
           </div>
-          <Check label="Issue OPD token for this visit (untick to register only — e.g. for admission)"
+          <Check label="Give OPD token"
             checked={form.issue_token} onChange={set("issue_token")} />
           {form.issue_token && (
             <Check label="Send token on WhatsApp" checked={form.notify_whatsapp} onChange={set("notify_whatsapp")} />
@@ -1234,11 +1222,10 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
                     )}
                     {t.patient_id && (
                       <Button size="sm" variant="outline"
-                        onClick={() => onPatient && onPatient(
-                          { patient_id: t.patient_id, name: t.patient_name, uhid: t.uhid },
-                          { token_number: t.token_number, token_id: t.token_id,
-                            department: t.department, doctor_name: t.doctor_name })}>
-                        Next step
+                        onClick={() => go("opd", { patient: t.patient_id, pname: t.patient_name || "", uhid: t.uhid || "",
+                          token: t.token_number ?? "", token_id: t.token_id || "",
+                          dept: t.department || "", doctor: t.doctor_name || "" })}>
+                        OPD →
                       </Button>
                     )}
                     {t.patient_id && (
@@ -4032,6 +4019,7 @@ export default function Hospital() {
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(true);
   const [enriched, setEnriched] = useState(null);
+  const [showMore, setShowMore] = useState(false);
 
   const urlPatient = patientFromParams(searchParams);
   const patientContext = urlPatient
@@ -4118,21 +4106,36 @@ export default function Hospital() {
   );
 
   const active = TABS.find((t) => t.id === tab);
+  const FAST = ["home", "front-office", "journey", "opd", "billing", "emergency"];
+  const fastTabs = TABS.filter((t) => FAST.includes(t.id));
+  const moreTabs = TABS.filter((t) => !FAST.includes(t.id));
   return (
     <div className="p-4 sm:p-6 lg:p-10 max-w-7xl mx-auto fade-in" data-testid="hospital-page">
       <div className="mb-5">
         <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2 flex items-center gap-2">
           <Building2 className="w-3.5 h-3.5" /> Hospital
         </div>
-        <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+        <h1 className="text-2xl lg:text-3xl font-bold text-slate-900">
           {active?.label || "Hospital"}
         </h1>
       </div>
-      <div className="flex gap-1.5 overflow-x-auto pb-2 mb-5" data-testid="hospital-tabs">
-        {TABS.map((t) => (
+      <div className="flex flex-wrap gap-1.5 pb-2 mb-5" data-testid="hospital-tabs">
+        {fastTabs.map((t) => (
+          <button key={t.id} type="button" onClick={() => go(t.id)} data-testid={`hospital-tab-${t.id}`}
+            className={`flex items-center gap-1.5 whitespace-nowrap px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
+              tab === t.id ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700"
+            }`}>
+            <t.icon className="w-4 h-4" /> {t.id === "front-office" ? "New patient" : t.id === "journey" ? "Find patient" : t.label}
+          </button>
+        ))}
+        <button type="button" onClick={() => setShowMore((v) => !v)} data-testid="hospital-tab-more"
+          className="px-4 py-2.5 rounded-lg text-sm font-medium bg-white border border-slate-200 text-slate-600 hover:bg-slate-50">
+          {showMore ? "Less" : "More"} ▾
+        </button>
+        {(showMore || moreTabs.some((t) => t.id === tab)) && moreTabs.map((t) => (
           <button key={t.id} type="button" onClick={() => go(t.id)} data-testid={`hospital-tab-${t.id}`}
             className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-              tab === t.id ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+              tab === t.id ? "bg-blue-600 text-white" : "bg-slate-50 border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
             }`}>
             <t.icon className="w-4 h-4" /> {t.label}
           </button>
