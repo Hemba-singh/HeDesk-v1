@@ -10,7 +10,7 @@ import { Button } from "../components/ui/button";
 import { Printer, Share2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 
 export default function PrescriptionView({ open, onOpenChange, prescription, patient }) {
   const [clinic, setClinic] = useState(null);

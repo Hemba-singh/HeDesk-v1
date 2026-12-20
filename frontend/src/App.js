@@ -68,7 +68,7 @@ function detectMicrositeSlug() {
   const m = host.match(/^([a-z0-9-]+)\.(hedesk\.(in|help))$/i);
   if (!m) return null;
   const candidate = m[1].toLowerCase();
-  if (["www", "app", "admin", "api", "dashboard"].includes(candidate)) return null;
+  if (["www", "app", "admin", "adm", "api", "dashboard", "help"].includes(candidate)) return null;
   return candidate;
 }
 

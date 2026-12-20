@@ -20,7 +20,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import UpiQrDialog from "../components/UpiQrDialog";
 import LockedFeature from "../components/LockedFeature";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 
 export default function Billing() {
   const [invoices, setInvoices] = useState([]);

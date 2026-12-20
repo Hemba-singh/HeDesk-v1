@@ -22,7 +22,8 @@ from collections import defaultdict, deque
 from fastapi import HTTPException, Depends, Request, Header, Query
 from typing import Optional, List
 from pydantic import BaseModel, EmailStr, Field
-import uuid, hmac, hashlib, jwt, bcrypt, secrets, asyncio, threading
+import uuid, hmac, hashlib, jwt, bcrypt, secrets, asyncio, threading, re
+import resend
 
 # ----------------------- Rate limiting (in-memory token bucket) -----------------------
 # Keyed by (ip, scope). Each scope has its own limit. Resets every window.

@@ -4,7 +4,7 @@ import axios from "axios";
 import { Stethoscope, MapPin, Phone, Mail, Clock, Calendar, ArrowRight, AlertTriangle, ExternalLink, Menu, X, Navigation } from "lucide-react";
 import { Badge } from "../../components/ui/badge";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 const publicApi = axios.create({ baseURL: `${BACKEND_URL}/api` });
 
 const NAV = [

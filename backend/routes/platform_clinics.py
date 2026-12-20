@@ -20,6 +20,7 @@ from fastapi import HTTPException, Depends, Request, Query
 from fastapi.responses import StreamingResponse
 from typing import Optional
 import io
+import re
 import csv
 import uuid
 import asyncio
