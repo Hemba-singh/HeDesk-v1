@@ -502,6 +502,16 @@ async def billing_summary(user: dict = Depends(require_plan("revenue_analytics")
 
 
 # ----------------------- Subscription / Stripe -----------------------
+def _add_calendar_months(dt, months: int):
+    """Add calendar months (annual = 12 months / 365-366 days, not 360)."""
+    import calendar as _calendar
+    month_index = dt.month - 1 + months
+    year = dt.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(dt.day, _calendar.monthrange(year, month)[1])
+    return dt.replace(year=year, month=month, day=day)
+
+
 async def activate_paid_plan(clinic_id: str, plan_id: str):
     """Store the plan's tier on clinic.plan and extend expiry by the plan's months.
 
@@ -513,7 +523,9 @@ async def activate_paid_plan(clinic_id: str, plan_id: str):
         logger.error(f"activate_paid_plan: unknown plan_id {plan_id!r} for clinic {clinic_id}")
         return
     now = datetime.now(timezone.utc)
-    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"plan_expires_at": 1})
+    # NOTE: "plan" must be projected too, otherwise the renewal-stacking
+    # check below always sees plan=None and remaining days are lost.
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"plan": 1, "plan_expires_at": 1})
     base = now
     if clinic and clinic.get("plan_expires_at"):
         dt = clinic["plan_expires_at"]
@@ -523,7 +535,7 @@ async def activate_paid_plan(clinic_id: str, plan_id: str):
             dt = dt.replace(tzinfo=timezone.utc)
         if dt > now and clinic.get("plan") == plan["tier"]:
             base = dt
-    new_expiry = base + timedelta(days=30 * plan["months"])
+    new_expiry = _add_calendar_months(base, plan["months"])
     await db.clinics.update_one(
         {"clinic_id": clinic_id},
         {"$set": {"plan": plan["tier"], "plan_expires_at": new_expiry.isoformat()}},
@@ -1317,25 +1329,43 @@ async def razorpay_verify(payload: RazorpayVerifyRequest, user: dict = Depends(r
         logger.error(f"Razorpay signature verify failed: {e}")
         raise HTTPException(status_code=400, detail="Invalid payment signature")
 
-    # Activate plan
     txn = await db.payment_transactions.find_one({"session_id": payload.razorpay_order_id}, {"_id": 0})
     if not txn:
         raise HTTPException(status_code=404, detail="Order not found")
     if txn.get("clinic_id") != user["clinic_id"]:
         raise HTTPException(status_code=403, detail="Order does not belong to this clinic")
-
-    if txn.get("payment_status") != "paid":
-        plan_id = txn.get("plan_id")
-        await activate_paid_plan(user["clinic_id"], plan_id)
-        await db.payment_transactions.update_one(
-            {"session_id": payload.razorpay_order_id},
-            {"$set": {
-                "status": "complete",
-                "payment_status": "paid",
-                "payment_id": payload.razorpay_payment_id,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }},
-        )
-        logger.info(f"Razorpay: clinic {user['clinic_id']} upgraded to {plan_id}")
+    await claim_and_activate_razorpay(payload.razorpay_order_id, payload.razorpay_payment_id, source="verify")
     return {"ok": True, "plan_id": txn.get("plan_id")}
+
+
+async def claim_and_activate_razorpay(order_id: str, payment_id: str, source: str = "webhook"):
+    """Idempotently mark a Razorpay order paid and activate the plan.
+
+    Shared by the browser verify callback and the Razorpay webhook so a
+    payment activates exactly once even if the browser closes before
+    verify, or both paths race: only the caller that atomically flips
+    payment_status to "paid" activates the plan.
+    Returns the transaction dict, or None if the order is unknown.
+    """
+    txn = await db.payment_transactions.find_one({"session_id": order_id}, {"_id": 0})
+    if not txn:
+        logger.warning(f"Razorpay {source}: unknown order {order_id}")
+        return None
+    if txn.get("payment_status") == "paid":
+        return txn
+    claimed = await db.payment_transactions.find_one_and_update(
+        {"session_id": order_id, "payment_status": {"$ne": "paid"}},
+        {"$set": {
+            "status": "complete",
+            "payment_status": "paid",
+            "payment_id": payment_id,
+            "paid_via": source,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }},
+    )
+    if not claimed:
+        return txn  # another path (verify/webhook) already activated it
+    await activate_paid_plan(txn["clinic_id"], txn.get("plan_id"))
+    logger.info(f"Razorpay ({source}): clinic {txn['clinic_id']} upgraded to {txn.get('plan_id')}")
+    return txn
 

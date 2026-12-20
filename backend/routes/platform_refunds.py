@@ -248,23 +248,93 @@ async def padmin_sync_refund(refund_id: str, request: Request,
     return {"ok": True, "refund": {**refund, **update}, "synced": True}
 
 
-# ----------------------- Razorpay webhook (refund confirmations) -----------------------
+# ----------------------- Razorpay webhook -----------------------
 @api_router.post("/webhook/razorpay")
 async def razorpay_webhook(request: Request):
-    """refund.processed / refund.failed flip a pending refund to its final state."""
+    """Razorpay webhook: payment activation + refund confirmations.
+
+    - payment.captured / order.paid: activate the clinic's plan even if
+      the browser never called /payments/razorpay/verify (reconciliation).
+      Idempotent via claim_and_activate_razorpay's atomic flip.
+    - payment.failed: mark the transaction failed (unless already paid).
+    - refund.processed / refund.failed: flip a pending refund's state.
+
+    Fails closed: without RAZORPAY_WEBHOOK_SECRET set, nothing is trusted.
+    Set the same secret in Razorpay Dashboard -> Webhooks, pointing at
+    https://hedesk.help/api/webhook/razorpay with events payment.captured,
+    order.paid, payment.failed, refund.processed, refund.failed.
+    """
+    import os
     secret = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "")
     body = await request.body()
-    if secret:
-        signature = request.headers.get("X-Razorpay-Signature", "")
-        expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(expected, signature):
-            raise HTTPException(status_code=400, detail="Invalid signature")
+    if not secret:
+        logger.error("Razorpay webhook rejected: RAZORPAY_WEBHOOK_SECRET not set")
+        raise HTTPException(status_code=503, detail="Webhook not configured")
+    signature = request.headers.get("X-Razorpay-Signature", "")
+    expected = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    if not signature or not hmac.compare_digest(expected, signature):
+        raise HTTPException(status_code=400, detail="Invalid signature")
     try:
         payload = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid payload")
     event = payload.get("event", "")
-    entity = (((payload.get("payload") or {}).get("refund") or {}).get("entity")) or {}
+    entities = payload.get("payload") or {}
+
+    # Record each (event, entity id) once for audit/replay visibility.
+    entity_id = ""
+    for kind in ("payment", "order", "refund"):
+        entity_id = ((entities.get(kind) or {}).get("entity") or {}).get("id") or entity_id
+    if event and entity_id:
+        try:
+            await db.webhook_events.insert_one({
+                "event_key": f"razorpay:{event}:{entity_id}",
+                "provider": "razorpay", "event": event, "entity_id": entity_id,
+                "created_at": _iso(datetime.now(timezone.utc)),
+            })
+        except DuplicateKeyError:
+            pass  # replay of an already-recorded event; handlers are idempotent
+
+    if event in ("payment.captured", "order.paid"):
+        payment = ((entities.get("payment") or {}).get("entity")) or {}
+        order = ((entities.get("order") or {}).get("entity")) or {}
+        order_id = payment.get("order_id") or order.get("id")
+        payment_id = payment.get("id") or ""
+        if not order_id:
+            return {"received": True, "ignored": True}
+        txn = await db.payment_transactions.find_one({"session_id": order_id}, {"_id": 0})
+        if not txn:
+            # Patient-app / payment-link orders are not subscription txns.
+            logger.info(f"Razorpay webhook {event}: no subscription txn for order {order_id}")
+            return {"received": True, "ignored": True}
+        # Amount must match the plan we sold; never activate on mismatch.
+        amount_paise = payment.get("amount") or order.get("amount")
+        expected_paise = int(round(float(txn.get("amount") or 0) * 100))
+        if amount_paise is not None and expected_paise and int(amount_paise) != expected_paise:
+            logger.error(
+                f"Razorpay webhook amount mismatch order {order_id}: "
+                f"got {amount_paise}, expected {expected_paise}; not activating")
+            await db.payment_transactions.update_one(
+                {"session_id": order_id, "payment_status": {"$ne": "paid"}},
+                {"$set": {"payment_status": "amount_mismatch",
+                          "updated_at": _iso(datetime.now(timezone.utc))}})
+            return {"received": True, "ignored": True, "reason": "amount_mismatch"}
+        from routes.billing import claim_and_activate_razorpay
+        await claim_and_activate_razorpay(order_id, payment_id, source="webhook")
+        return {"received": True, "event": event}
+
+    if event == "payment.failed":
+        payment = ((entities.get("payment") or {}).get("entity")) or {}
+        order_id = payment.get("order_id")
+        if order_id:
+            await db.payment_transactions.update_one(
+                {"session_id": order_id, "payment_status": {"$nin": ["paid"]}},
+                {"$set": {"payment_status": "failed", "status": "failed",
+                          "failure_reason": payment.get("error_description") or "Payment failed",
+                          "updated_at": _iso(datetime.now(timezone.utc))}})
+        return {"received": True, "event": event}
+
+    entity = ((entities.get("refund") or {}).get("entity")) or {}
     gateway_refund_id = entity.get("id")
     if not event.startswith("refund.") or not gateway_refund_id:
         return {"received": True, "ignored": True}
