@@ -786,7 +786,7 @@ function FinalCTA() {
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 relative">
             <LiquidGlassButton to="/signup" icon={<ArrowRight size={16}/>}>Start free trial</LiquidGlassButton>
-            <LiquidGlassButton href="mailto:sanasamhembasingh@gmail.com" variant="secondary">Schedule demo</LiquidGlassButton>
+            <LiquidGlassButton href="mailto:hello@hedesk.help?subject=HeDesk%20demo" variant="secondary">Schedule demo</LiquidGlassButton>
           </div>
         </motion.div>
       </div>
