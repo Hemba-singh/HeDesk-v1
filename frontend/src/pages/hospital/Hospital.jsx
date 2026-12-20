@@ -328,7 +328,7 @@ const PATIENT_ACTIONS = [
   { id: "admit", tab: "ipd", label: "Admit (IPD)", sub: "Pick a bed", icon: BedDouble, cls: "border-cyan-200 hover:bg-cyan-50" },
   { id: "emergency", tab: "emergency", label: "Emergency", sub: "Triage now", icon: Siren, cls: "border-red-200 hover:bg-red-50" },
   { id: "billing", tab: "billing", label: "Billing", sub: "OPD / Lab / dues", icon: Receipt, cls: "border-amber-200 hover:bg-amber-50", extra: { bill: "opd" } },
-  { id: "journey", tab: "journey", label: "Patient Journey", sub: "Full timeline", icon: Waypoints, cls: "border-slate-200 hover:bg-slate-50" },
+  { id: "journey", tab: "journey", label: "Patient Record Timeline", sub: "Complete clinical & financial record", icon: Waypoints, cls: "border-slate-200 hover:bg-slate-50" },
   { id: "done", tab: null, label: "Done / Next patient", sub: "Clear & register next", icon: CheckCircle2, cls: "border-emerald-200 hover:bg-emerald-50" },
 ];
 
@@ -379,7 +379,7 @@ function PatientContextBar({ patient, go, onClear }) {
             Next step <ArrowRight className="w-4 h-4 ml-1" />
           </Button>
           <Button size="sm" variant="outline" onClick={() => go("journey")}>
-            <Waypoints className="w-4 h-4 mr-1" /> Journey
+            <Waypoints className="w-4 h-4 mr-1" /> Timeline
           </Button>
           <Button size="sm" variant="outline" onClick={() => go("front-office", { clearPatient: true })}>
             Change patient
@@ -580,7 +580,7 @@ function JourneyTab({ go, initialPatientId, onPatient }) {
             </Panel>
           )}
 
-          <Panel title="Patient journey — one timeline, every department" icon={Waypoints}>
+          <Panel title="Patient Record Timeline — one timeline, every department" icon={Waypoints}>
             <div className="flex flex-wrap gap-1.5">
               {JOURNEY_FILTERS.map(([id, label]) => (
                 <button key={id} type="button" onClick={() => setFilter(id)}
@@ -638,18 +638,18 @@ function JourneyTab({ go, initialPatientId, onPatient }) {
 }
 
 const HOME_META = {
-  reception: { title: "Reception home", sub: "Register, token, queue — your front desk at a glance." },
-  nurse: { title: "Nurse home", sub: "Admitted patients, medicines due, vitals and handovers." },
-  doctor: { title: "Doctor home", sub: "OPD queue, admitted patients, reports and emergency." },
-  billing: { title: "Billing home", sub: "Dues, deposits, collections and insurance claims." },
-  pharmacy: { title: "Pharmacy home", sub: "Today's prescriptions waiting to dispense." },
-  lab: { title: "Lab home", sub: "Pending lab and radiology worklists." },
+  reception: { title: "Front Desk Operations Command", sub: "Registration, tokens and patient flow — live." },
+  nurse: { title: "Nursing Operations Command", sub: "Admitted patients, medication due, vitals and handovers." },
+  doctor: { title: "Clinical Operations Command", sub: "Outpatient queue, inpatients, diagnostics and emergency." },
+  billing: { title: "Revenue Cycle Command", sub: "Dues, deposits, collections and insurance claims." },
+  pharmacy: { title: "Pharmacy Operations Command", sub: "Today's prescriptions waiting to dispense." },
+  lab: { title: "Diagnostics Operations Command", sub: "Pending laboratory and radiology worklists." },
 };
 
 function RoleHomeTab({ go }) {
   const { data, loading, reload } = useLoad(() => getData("/hospital/home"));
   if (loading && !data) return <Spinner />;
-  if (!data) return <Empty text="Could not load your home screen." />;
+  if (!data) return <Empty text="Could not load Operations Command." />;
   const home = data.home || "doctor";
   const meta = HOME_META[home] || HOME_META.doctor;
   const c = data.counts || {};
@@ -661,7 +661,7 @@ function RoleHomeTab({ go }) {
             t.wait_minutes != null ? `waiting ${t.wait_minutes} min` : ""].filter(Boolean).join(" · ")}
       right={<>
         <StatusBadge status={t.status} />
-        {t.patient_id && <Button size="sm" variant="outline" onClick={() => journey(t.patient_id)}>Journey</Button>}
+        {t.patient_id && <Button size="sm" variant="outline" onClick={() => journey(t.patient_id)}>Timeline</Button>}
         {actions}
       </>} />
   );
@@ -672,7 +672,7 @@ function RoleHomeTab({ go }) {
             `admitted ${fmtD(a.admitted_at)}`].filter(Boolean).join(" · ")}
       right={<>
         {extra}
-        {a.patient_id && <Button size="sm" variant="outline" onClick={() => journey(a.patient_id)}>Journey</Button>}
+        {a.patient_id && <Button size="sm" variant="outline" onClick={() => journey(a.patient_id)}>Timeline</Button>}
       </>} />
   );
   const emergencyPanel = (
@@ -720,9 +720,9 @@ function RoleHomeTab({ go }) {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("front-office", { clearPatient: true })}><UserPlus className="w-4 h-4 mr-1" /> Register + token</Button>
-            <Button variant="outline" onClick={() => go("journey")}><Waypoints className="w-4 h-4 mr-1" /> Patient journey</Button>
+            <Button variant="outline" onClick={() => go("journey")}><Waypoints className="w-4 h-4 mr-1" /> Patient Record Timeline</Button>
             <Button variant="outline" onClick={() => go("emergency")}>Emergency triage</Button>
-            <Button variant="outline" onClick={() => go("billing")}>Billing</Button>
+            <Button variant="outline" onClick={() => go("billing")}>Revenue Cycle & Billing</Button>
           </div>
           <Panel title="Today's token queue" icon={ClipboardList}>
             {!(data.tokens || []).length && <Empty text="No tokens yet today. Register the first patient." />}
@@ -754,7 +754,7 @@ function RoleHomeTab({ go }) {
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("nursing")}><HeartPulse className="w-4 h-4 mr-1" /> Nursing</Button>
             <Button variant="outline" onClick={() => go("opd")}>Record vitals (OPD)</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient Record Timeline</Button>
           </div>
           <Panel title="Medicines due (MAR)" icon={Syringe}>
             {!(data.mar_due || []).length && <Empty text="No medicines scheduled right now." />}
@@ -800,7 +800,7 @@ function RoleHomeTab({ go }) {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("opd")}><Stethoscope className="w-4 h-4 mr-1" /> Start OPD</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient Record Timeline</Button>
             <Button variant="outline" onClick={() => go("ot")}>OT list</Button>
             <Button variant="outline" onClick={() => go("dashboard")}>Hospital dashboard</Button>
           </div>
@@ -823,7 +823,7 @@ function RoleHomeTab({ go }) {
                   sub={o.result || fmtDT(o.created_at)}
                   right={<>
                     <StatusBadge status={o.status} />
-                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Journey</Button>}
+                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Timeline</Button>}
                   </>} />
               ))}
             </Panel>
@@ -858,7 +858,7 @@ function RoleHomeTab({ go }) {
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("billing")}><Receipt className="w-4 h-4 mr-1" /> Open billing</Button>
             <Button variant="outline" onClick={() => go("insurance")}>Insurance / TPA</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient Record Timeline</Button>
             <Button variant="outline" onClick={() => go("mis")}>MIS reports</Button>
           </div>
           <Panel title="Dues — admitted patients with balance" icon={Wallet}>
@@ -870,7 +870,7 @@ function RoleHomeTab({ go }) {
                       `Total ${formatINR(d.total)} · Paid ${formatINR(d.paid)}`].filter(Boolean).join(" · ")}
                 right={<>
                   <span className="font-semibold text-red-600">{formatINR(d.balance)} due</span>
-                  {d.patient_id && <Button size="sm" variant="outline" onClick={() => journey(d.patient_id)}>Journey</Button>}
+                  {d.patient_id && <Button size="sm" variant="outline" onClick={() => journey(d.patient_id)}>Timeline</Button>}
                   <Button size="sm" onClick={() => go("billing", { bill: "dues", patient: d.patient_id || "", pname: d.patient_name || "", uhid: d.uhid || "" })}>Collect</Button>
                 </>} />
             ))}
@@ -901,7 +901,7 @@ function RoleHomeTab({ go }) {
           <div className="flex flex-wrap gap-2">
             <Link to="/pharmacy"><Button><Pill className="w-4 h-4 mr-1" /> Open pharmacy</Button></Link>
             <Button variant="outline" onClick={() => go("inventory")}>Inventory</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient Record Timeline</Button>
           </div>
           <Panel title="Today's prescriptions" icon={Pill}>
             {!(data.prescriptions_today || []).length && <Empty text="No prescriptions today yet." />}
@@ -910,7 +910,7 @@ function RoleHomeTab({ go }) {
                 sub={[(rx.medicines || []).map((m) => m.name).filter(Boolean).join(", "),
                       rx.doctor_name || "", fmtDT(rx.created_at)].filter(Boolean).join(" · ")}
                 right={rx.patient_id
-                  ? <Button size="sm" variant="outline" onClick={() => journey(rx.patient_id)}>Journey</Button>
+                  ? <Button size="sm" variant="outline" onClick={() => journey(rx.patient_id)}>Timeline</Button>
                   : null} />
             ))}
           </Panel>
@@ -928,7 +928,7 @@ function RoleHomeTab({ go }) {
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("lab")}><FlaskConical className="w-4 h-4 mr-1" /> Lab worklist</Button>
             <Button variant="outline" onClick={() => go("radiology")}>Radiology</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient Record Timeline</Button>
           </div>
           <div className="grid lg:grid-cols-2 gap-4">
             <Panel title="Lab pending" icon={FlaskConical}>
@@ -938,7 +938,7 @@ function RoleHomeTab({ go }) {
                   sub={fmtDT(o.created_at)}
                   right={<>
                     <StatusBadge status={o.status} />
-                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Journey</Button>}
+                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Timeline</Button>}
                   </>} />
               ))}
             </Panel>
@@ -949,7 +949,7 @@ function RoleHomeTab({ go }) {
                   sub={[o.modality || "", fmtDT(o.created_at)].filter(Boolean).join(" · ")}
                   right={<>
                     <StatusBadge status={o.status} />
-                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Journey</Button>}
+                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Timeline</Button>}
                   </>} />
               ))}
             </Panel>
@@ -1099,7 +1099,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
   return (
     <div className="space-y-4" data-testid="hospital-front-office-tab">
       <div className="grid lg:grid-cols-2 gap-4">
-        <Panel title="New Patient / Front Office — registration" icon={UserPlus}>
+        <Panel title="Registration & Front Desk — Patient Registration" icon={UserPlus}>
           <div className="grid grid-cols-2 gap-2" role="group" aria-label="Patient type">
             {[["new", "New patient", "First visit — create UHID"],
               ["existing", "Existing patient", "Already has a UHID"]].map(([id, label, sub]) => (
@@ -2236,7 +2236,7 @@ function LabTab({ go, patientContext, onPatient }) {
           {ordered && form.patient_id && (
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={() => go("billing", { bill: "lab_radio" })}>Lab billing</Button>
-              <Button size="sm" variant="outline" onClick={() => go("journey")}>Patient Journey</Button>
+              <Button size="sm" variant="outline" onClick={() => go("journey")}>Patient Record Timeline</Button>
               <Button size="sm" variant="ghost" onClick={() => setOrdered(false)}>Order another</Button>
             </div>
           )}
@@ -4005,24 +4005,24 @@ function SettingsTab() {
 /* --------------------------------------------------------------------- main */
 
 const TABS = [
-  { id: "home", label: "My Home", icon: Home },
-  { id: "journey", label: "Patient Journey", icon: Waypoints },
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "front-office", label: "New Patient / Front Office", icon: UserPlus },
-  { id: "opd", label: "OPD", icon: Stethoscope },
-  { id: "ipd", label: "IPD & Beds", icon: BedDouble },
-  { id: "nursing", label: "Nursing", icon: HeartPulse },
-  { id: "emergency", label: "Emergency", icon: Siren },
-  { id: "ot", label: "OT", icon: Scissors },
-  { id: "lab", label: "Laboratory", icon: FlaskConical },
-  { id: "radiology", label: "Radiology", icon: Scan },
-  { id: "pharmacy", label: "Pharmacy", icon: Pill },
-  { id: "inventory", label: "Inventory", icon: Boxes },
-  { id: "billing", label: "Billing", icon: Receipt },
-  { id: "insurance", label: "Insurance", icon: ShieldCheck },
-  { id: "mis", label: "MIS Reports", icon: BarChart3 },
-  { id: "audit", label: "Audit", icon: ScrollText },
-  { id: "settings", label: "Hospital Settings", icon: SettingsIcon },
+  { id: "home", label: "Operations Command", icon: Home },
+  { id: "journey", label: "Patient Record Timeline", icon: Waypoints },
+  { id: "dashboard", label: "Executive Overview", icon: LayoutDashboard },
+  { id: "front-office", label: "Registration & Front Desk", icon: UserPlus },
+  { id: "opd", label: "Outpatient Services (OPD)", icon: Stethoscope },
+  { id: "ipd", label: "Inpatient & Bed Management", icon: BedDouble },
+  { id: "nursing", label: "Nursing Operations", icon: HeartPulse },
+  { id: "emergency", label: "Emergency & Trauma Care", icon: Siren },
+  { id: "ot", label: "Operating Theatre", icon: Scissors },
+  { id: "lab", label: "Laboratory Services", icon: FlaskConical },
+  { id: "radiology", label: "Radiology & Imaging", icon: Scan },
+  { id: "pharmacy", label: "Pharmacy Operations", icon: Pill },
+  { id: "inventory", label: "Inventory & Supply Chain", icon: Boxes },
+  { id: "billing", label: "Revenue Cycle & Billing", icon: Receipt },
+  { id: "insurance", label: "Insurance & TPA Claims", icon: ShieldCheck },
+  { id: "mis", label: "Management Intelligence", icon: BarChart3 },
+  { id: "audit", label: "Audit & Compliance", icon: ScrollText },
+  { id: "settings", label: "Enterprise Configuration", icon: SettingsIcon },
 ];
 
 export default function Hospital() {
