@@ -328,7 +328,7 @@ const PATIENT_ACTIONS = [
   { id: "admit", tab: "ipd", label: "Admit", sub: "IPD · pick a bed", icon: BedDouble, cls: "border-cyan-200 hover:bg-cyan-50" },
   { id: "emergency", tab: "emergency", label: "Emergency", sub: "Triage now", icon: Siren, cls: "border-red-200 hover:bg-red-50" },
   { id: "billing", tab: "billing", label: "Billing", sub: "OPD / Lab / dues", icon: Receipt, cls: "border-amber-200 hover:bg-amber-50", extra: { bill: "opd" } },
-  { id: "journey", tab: "journey", label: "Patient record", sub: "Full history", icon: Waypoints, cls: "border-slate-200 hover:bg-slate-50" },
+  { id: "patient", tab: "patient", extra: { view: "history" }, label: "Patient record", sub: "Full history", icon: Waypoints, cls: "border-slate-200 hover:bg-slate-50" },
   { id: "done", tab: null, label: "Done", sub: "Next patient", icon: CheckCircle2, cls: "border-emerald-200 hover:bg-emerald-50" },
 ];
 
@@ -373,9 +373,9 @@ function PatientContextBar({ patient, go, onClear, canTab }) {
           {meta && <div className="text-xs text-slate-600">{meta}</div>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {[["opd","OPD"],["lab","Lab"],["radiology","Radiology"],["ipd","Admit"],["billing","Billing"],["journey","Record"]].filter(([t]) => !canTab || canTab(t)).map(([t,label]) => (
+          {[["opd","OPD"],["lab","Lab"],["radiology","Radiology"],["ipd","Admit"],["billing","Billing"],["patient","Record"]].filter(([t]) => !canTab || canTab(t)).map(([t,label]) => (
             <Button key={t} size="sm" variant={t==="opd" ? "default" : "outline"}
-              data-testid={`patient-go-${t}`} onClick={() => go(t, t==="billing" ? { bill: "opd" } : {})}>{label}</Button>
+              data-testid={`patient-go-${t}`} onClick={() => go(t, t==="billing" ? { bill: "opd" } : t==="patient" ? { view: "history" } : {})}>{label}</Button>
           ))}
           <Button size="sm" variant="ghost" onClick={onClear}>Done</Button>
         </div>
@@ -637,7 +637,7 @@ function RoleHomeTab({ go }) {
   const home = data.home || "doctor";
   const meta = HOME_META[home] || HOME_META.doctor;
   const c = data.counts || {};
-  const journey = (patientId) => patientId && go("journey", { patient: patientId });
+  const journey = (patientId) => patientId && go("patient", { patient: patientId, view: "history" });
   const tokenRow = (t, actions) => (
     <Row key={t.token_id}
       title={`Token ${t.token_number} · ${t.patient_name || "Patient"}`}
@@ -703,8 +703,8 @@ function RoleHomeTab({ go }) {
               sub="Send patients to pharmacy" />
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => go("front-office", { clearPatient: true })}><UserPlus className="w-4 h-4 mr-1" /> Register + token</Button>
-            <Button variant="outline" onClick={() => go("journey")}><Waypoints className="w-4 h-4 mr-1" /> Patient</Button>
+            <Button onClick={() => go("patient", { clearPatient: true, view: "new" })}><UserPlus className="w-4 h-4 mr-1" /> Register + token</Button>
+            <Button variant="outline" onClick={() => go("patient", { view: "history" })}><Waypoints className="w-4 h-4 mr-1" /> Patient</Button>
             <Button variant="outline" onClick={() => go("emergency")}>Emergency triage</Button>
             <Button variant="outline" onClick={() => go("billing")}>Billing</Button>
           </div>
@@ -738,7 +738,7 @@ function RoleHomeTab({ go }) {
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("nursing")}><HeartPulse className="w-4 h-4 mr-1" /> Nursing</Button>
             <Button variant="outline" onClick={() => go("opd")}>Record vitals (OPD)</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient</Button>
+            <Button variant="outline" onClick={() => go("patient", { view: "history" })}>Patient</Button>
           </div>
           <Panel title="Medicines due (MAR)" icon={Syringe}>
             {!(data.mar_due || []).length && <Empty text="No medicines scheduled right now." />}
@@ -784,7 +784,7 @@ function RoleHomeTab({ go }) {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("opd")}><Stethoscope className="w-4 h-4 mr-1" /> Start OPD</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient</Button>
+            <Button variant="outline" onClick={() => go("patient", { view: "history" })}>Patient</Button>
             <Button variant="outline" onClick={() => go("ot")}>OT list</Button>
                       </div>
           <div className="grid lg:grid-cols-2 gap-4">
@@ -841,7 +841,7 @@ function RoleHomeTab({ go }) {
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("billing")}><Receipt className="w-4 h-4 mr-1" /> Open billing</Button>
             <Button variant="outline" onClick={() => go("insurance")}>Insurance / TPA</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient</Button>
+            <Button variant="outline" onClick={() => go("patient", { view: "history" })}>Patient</Button>
             <Button variant="outline" onClick={() => go("mis")}>MIS reports</Button>
           </div>
           <Panel title="Dues — admitted patients with balance" icon={Wallet}>
@@ -884,7 +884,7 @@ function RoleHomeTab({ go }) {
           <div className="flex flex-wrap gap-2">
             <Link to="/pharmacy"><Button><Pill className="w-4 h-4 mr-1" /> Open pharmacy</Button></Link>
             <Button variant="outline" onClick={() => go("inventory")}>Inventory</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient</Button>
+            <Button variant="outline" onClick={() => go("patient", { view: "history" })}>Patient</Button>
           </div>
           <Panel title="Today's prescriptions" icon={Pill}>
             {!(data.prescriptions_today || []).length && <Empty text="No prescriptions today yet." />}
@@ -911,7 +911,7 @@ function RoleHomeTab({ go }) {
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => go("lab")}><FlaskConical className="w-4 h-4 mr-1" /> Lab worklist</Button>
             <Button variant="outline" onClick={() => go("radiology")}>Radiology</Button>
-            <Button variant="outline" onClick={() => go("journey")}>Patient</Button>
+            <Button variant="outline" onClick={() => go("patient", { view: "history" })}>Patient</Button>
           </div>
           <div className="grid lg:grid-cols-2 gap-4">
             <Panel title="Lab pending" icon={FlaskConical}>
@@ -996,11 +996,13 @@ function DashboardTab({ go }) {
       </div>
       <Panel title="Start here" icon={LayoutDashboard}>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-          {[["front-office", "New patient"], ["journey", "Find patient"], ["opd", "OPD"],
+          {[["patient-new", "New patient"], ["patient-find", "Find patient"], ["opd", "OPD"],
             ["billing", "Billing"], ["emergency", "Emergency"], ["ipd", "Admit"],
             ["lab", "Lab"], ["pharmacy", "Pharmacy"]].map(([tab, label]) => (
-            <Button key={tab} variant={tab === "front-office" ? "default" : "outline"}
-              className="h-12 text-base" onClick={() => go(tab)}>{label}</Button>
+            <Button key={tab} variant={tab === "patient-new" ? "default" : "outline"}
+              className="h-12 text-base" onClick={() => tab.startsWith("patient-")
+                ? go("patient", { view: tab === "patient-new" ? "new" : "find", clearPatient: tab === "patient-new" })
+                : go(tab)}>{label}</Button>
           ))}
         </div>
       </Panel>
@@ -1364,7 +1366,7 @@ function OpdTab({ go, patientContext, onPatient }) {
           <div className="border border-emerald-200 bg-emerald-50 rounded-lg p-3">
             <PatientActionScreen patient={patientContext?.patient_id === patientId ? patientContext : { patient_id: patientId }}
               heading="Consultation saved — what next?" go={go}
-              onDone={() => { setSavedConsult(false); setPatientId(""); if (onPatient) onPatient(null); go("front-office", { clearPatient: true }); }} />
+              onDone={() => { setSavedConsult(false); setPatientId(""); if (onPatient) onPatient(null); go("patient", { clearPatient: true, view: "new" }); }} />
           </div>
         )}
       </Panel>
@@ -2223,7 +2225,7 @@ function LabTab({ go, patientContext, onPatient }) {
           {ordered && form.patient_id && (
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="outline" onClick={() => go("billing", { bill: "lab_radio" })}>Lab billing</Button>
-              <Button size="sm" variant="outline" onClick={() => go("journey")}>Patient</Button>
+              <Button size="sm" variant="outline" onClick={() => go("patient", { view: "history" })}>Patient</Button>
               <Button size="sm" variant="ghost" onClick={() => setOrdered(false)}>Order another</Button>
             </div>
           )}
@@ -3993,8 +3995,7 @@ function SettingsTab() {
 
 const TABS = [
   { id: "home", label: "Dashboard", icon: Home },
-  { id: "journey", label: "Patient", icon: Waypoints },
-  { id: "front-office", label: "Registration", icon: UserPlus },
+  { id: "patient", label: "Patient", icon: Users },
   { id: "opd", label: "OPD", icon: Stethoscope },
   { id: "ipd", label: "IPD", icon: BedDouble },
   { id: "nursing", label: "Nursing", icon: HeartPulse },
@@ -4015,7 +4016,7 @@ const TABS = [
 // Dashboard + Patient are for every hospital role; money/clinical tabs hide
 // for roles without access. Backend still enforces every API call.
 const TAB_MODULE = {
-  "front-office": "front_office", opd: "opd", ipd: "ipd", nursing: "nursing",
+  opd: "opd", ipd: "ipd", nursing: "nursing",
   emergency: "emergency", ot: "ot", lab: "lab", radiology: "radiology",
   pharmacy: "pharmacy", inventory: "inventory", billing: "billing",
   insurance: "insurance", mis: "mis", audit: "audit", settings: "settings",
@@ -4024,7 +4025,12 @@ const TAB_MODULE = {
 export default function Hospital() {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTabParam = searchParams.get("tab") || "home";
-  const tabParam = rawTabParam === "dashboard" ? "home" : rawTabParam; // Overview merged into Dashboard
+  // Overview merged into Dashboard; Registration + Patient history merged
+  // into one Patient tab (old ?tab=journey / ?tab=front-office links keep working).
+  const tabParam = rawTabParam === "dashboard" ? "home"
+    : (rawTabParam === "journey" || rawTabParam === "front-office") ? "patient" : rawTabParam;
+  const patientView = searchParams.get("view")
+    || (rawTabParam === "front-office" ? "new" : searchParams.get("patient") ? "history" : "find");
   const tab = TABS.some((t) => t.id === tabParam) ? tabParam : "home";
   const [locked, setLocked] = useState(false);
   const [perms, setPerms] = useState(null); // null = not loaded yet
@@ -4087,7 +4093,7 @@ export default function Hospital() {
   }, [tab, searchParams, setSearchParams]);
   const clearPatient = useCallback(() => {
     setEnriched(null);
-    go("front-office", { clearPatient: true });
+    go("patient", { clearPatient: true, view: "new" });
   }, [go]);
 
   useEffect(() => {
@@ -4122,10 +4128,11 @@ export default function Hospital() {
     if (!mod || !perms?.read_modules) return true; // home/patient, or perms not loaded (backend enforces)
     return !!perms.read_modules[mod];
   };
+  const canRegister = !perms?.read_modules || !!perms.read_modules.front_office;
   const visibleTabs = TABS.filter((t) => canTab(t.id));
   const tabDenied = !canTab(tab);
   const active = TABS.find((t) => t.id === tab);
-  const FAST = ["home", "front-office", "journey", "opd", "billing", "emergency"];
+  const FAST = ["home", "patient", "opd", "billing", "emergency"];
   const fastTabs = visibleTabs.filter((t) => FAST.includes(t.id));
   const moreTabs = visibleTabs.filter((t) => !FAST.includes(t.id));
   return (
@@ -4144,7 +4151,7 @@ export default function Hospital() {
             className={`flex items-center gap-1.5 whitespace-nowrap px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
               tab === t.id ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700"
             }`}>
-            <t.icon className="w-4 h-4" /> {t.id === "front-office" ? "New patient" : t.id === "journey" ? "Find patient" : t.label}
+            <t.icon className="w-4 h-4" /> {t.label}
           </button>
         ))}
         <button type="button" onClick={() => setShowMore((v) => !v)} data-testid="hospital-tab-more"
@@ -4170,8 +4177,22 @@ export default function Hospital() {
         </CardContent></Card>
       )}
       {!tabDenied && tab === "home" && (<div className="space-y-6"><RoleHomeTab go={go} /><DashboardTab go={go} /></div>)}
-      {!tabDenied && tab === "journey" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} onPatient={setPatientContext} />}
-      {!tabDenied && tab === "front-office" && <FrontOfficeTab go={go} onPatient={setPatientContext} onDone={clearPatient} />}
+      {!tabDenied && tab === "patient" && (
+        <div className="space-y-4" data-testid="hospital-patient-tab">
+          <div className="flex flex-wrap gap-1.5" data-testid="patient-views">
+            {[["new", "New patient", UserPlus], ["find", "Find patient", Search], ["history", "History", Waypoints]].map(([v, label, Icon]) => (
+              <button key={v} type="button" onClick={() => go("patient", { view: v })} data-testid={`patient-view-${v}`}
+                className={`flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${patientView === v ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700"}`}>
+                <Icon className="w-4 h-4" /> {label}
+              </button>
+            ))}
+          </div>
+          {patientView === "new" && (canRegister
+            ? <FrontOfficeTab go={go} onPatient={setPatientContext} onDone={clearPatient} />
+            : <Card><CardContent className="p-8 text-center"><div className="font-semibold text-slate-900">No access to registration</div><p className="text-sm text-slate-500 mt-1">Your role cannot register patients. Use Find patient / History.</p></CardContent></Card>)}
+          {patientView !== "new" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} onPatient={setPatientContext} />}
+        </div>
+      )}
       {!tabDenied && tab === "opd" && <OpdTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
       {!tabDenied && tab === "ipd" && <IpdTab patientContext={patientContext} onPatient={setPatientContext} />}
       {!tabDenied && tab === "nursing" && <NursingTab />}
