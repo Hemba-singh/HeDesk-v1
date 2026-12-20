@@ -24,6 +24,7 @@ Clinic accounts and pricing are unchanged.
 | Insurance/TPA | Pre-auth → approved/query/denied → submitted → settled, approved/settled amounts, TPA + package fields |
 | MIS | Collections by mode/day, department revenue, doctor admissions, bed occupancy %, ALOS, lab TAT, payer mix, pending dues, OPD/token/emergency counts |
 | RBAC & audit | Roles: admin, doctor, receptionist, nurse, pharmacist, lab_tech, accountant — module-scoped write access, `/hospital/permissions`, full audit log of hospital actions (`/hospital/audit`) |
+| Patient Journey & role homes | Search one UHID/name/phone/ABHA -> one-screen journey: current status (admitted/emergency/OPD queue/outpatient), open items (pending lab/radiology/MAR, balance due), IPD bills, and a unified filterable timeline (token, vitals, OPD, lab, radiology, pharmacy, IPD, nursing, OT, billing). Money follows the billing role matrix. Hospital landing is now a role home: reception (token queue + call/done), nurse (MAR due + handovers), doctor (OPD queue + rounds + reports), billing (dues + collections today + claims), pharmacist and lab worklists. Endpoints: `GET /hospital/journey/search`, `GET /hospital/patients/{id}/journey`, `GET /hospital/home` |
 | WhatsApp | Token/report-ready/bill-due/discharge/appointment hooks via WaSender; queued + logged when not configured, never silently lost |
 
 Appointments, queue, schedules, patients, billing and reports from the clinic

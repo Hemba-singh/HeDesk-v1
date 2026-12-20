@@ -1586,3 +1586,361 @@ async def hospital_mis(days:int=Query(30,ge=1,le=365), user:dict=Depends(require
             {"clinic_id":cid,"date":_local_today(await _hospital_settings(cid))}),
         "emergency_waiting":await db.hospital_emergency.count_documents({"clinic_id":cid,"status":"waiting"}),
     }
+
+# ---- Patient Journey (one UHID, every department) + role home screens ----
+# Staff think patient-wise, not module-wise: search one UHID and see the whole
+# story (token -> OPD -> lab/radiology -> pharmacy -> IPD -> bill -> discharge)
+# as a single timeline, plus a home screen shaped to the signed-in role
+# (reception / nurse / doctor / billing, pharmacist & lab too). Read-only and
+# tenant-scoped; money details follow the billing module role matrix, so a
+# nurse/lab/pharmacist journey never leaks bill amounts.
+
+ROLE_HOME = {"receptionist": "reception", "nurse": "nurse", "doctor": "doctor",
+             "admin": "doctor", "super_admin": "doctor", "accountant": "billing",
+             "pharmacist": "pharmacy", "lab_tech": "lab"}
+
+async def _can_see_billing(user):
+    settings = await _hospital_settings(user["clinic_id"])
+    roles = (settings.get("roles") or {}).get("module_roles", {}).get(
+        "billing", MODULE_ROLES["billing"])
+    return user.get("role") in tuple(roles) + ("admin", "super_admin")
+
+@api_router.get("/hospital/journey/search")
+async def journey_search(q: str = Query("", min_length=1),
+                         user: dict = Depends(require_hospital)):
+    """Find a patient by UHID, name, phone or ABHA for the journey screen."""
+    term = re.escape(q.strip())
+    if not term:
+        return {"items": []}
+    rx = {"$regex": term, "$options": "i"}
+    items = await db.patients.find(
+        {"clinic_id": user["clinic_id"], "deleted_at": {"$exists": False},
+         "$or": [{"uhid": rx}, {"name": rx}, {"phone": rx}, {"abha_id": rx}]},
+        {"_id": 0, "patient_id": 1, "uhid": 1, "name": 1, "age": 1, "gender": 1,
+         "phone": 1, "abha_id": 1, "allergies": 1, "created_at": 1},
+    ).sort("created_at", -1).to_list(20)
+    return {"items": items}
+
+@api_router.get("/hospital/patients/{patient_id}/journey")
+async def patient_journey(patient_id: str, user: dict = Depends(require_hospital)):
+    """One-screen patient journey: current status, open items, bills and a
+    unified timeline across OPD, diagnostics, pharmacy, IPD and billing."""
+    cid = user["clinic_id"]; patient = await _patient(cid, patient_id)
+    can_bill = await _can_see_billing(user)
+
+    async def rows(coll, query=None, sort="created_at", limit=200):
+        q = {"clinic_id": cid, "patient_id": patient_id}
+        q.update(query or {})
+        return await db[coll].find(q, {"_id": 0}).sort(sort, -1).to_list(limit)
+
+    tokens = await rows("hospital_tokens")
+    vitals = await rows("hospital_vitals")
+    consultations = await rows("hospital_consultations")
+    lab = await rows("hospital_lab_orders")
+    radiology = await rows("hospital_radiology_orders")
+    prescriptions = await rows("prescriptions")
+    for rx in prescriptions:
+        rx.pop("share_token", None)
+    admissions = await rows("hospital_admissions", sort="admitted_at")
+    emergency = await rows("hospital_emergency")
+    invoices = await rows("invoices") if can_bill else []
+    for inv in invoices:
+        inv.pop("share_token", None)
+    adm_ids = [a["admission_id"] for a in admissions]
+
+    async def adm_rows(coll):
+        if not adm_ids:
+            return []
+        return await db[coll].find(
+            {"clinic_id": cid, "admission_id": {"$in": adm_ids}}, {"_id": 0}
+        ).sort("created_at", -1).to_list(200)
+
+    nursing = await adm_rows("hospital_nursing_notes")
+    mar = await adm_rows("hospital_mar")
+    rounds = await adm_rows("hospital_rounds")
+    ot = await adm_rows("hospital_ot_bookings")
+    discharges = await adm_rows("hospital_discharge_summaries")
+    transfers = await adm_rows("hospital_transfers")
+
+    beds = await db.hospital_beds.find(
+        {"clinic_id": cid}, {"_id": 0, "bed_id": 1, "label": 1}).to_list(1000)
+    bed_labels = {b["bed_id"]: b.get("label") for b in beds}
+    for a in admissions:
+        a["bed_label"] = bed_labels.get(a.get("bed_id"))
+
+    bills = []
+    if can_bill:
+        for a in admissions[:10]:
+            try:
+                bills.append(await _bill(cid, a["admission_id"]))
+            except Exception:
+                pass
+
+    active_admission = next((a for a in admissions if a.get("status") == "admitted"), None)
+    today = _local_today(await _hospital_settings(cid))
+    todays_token = next((t for t in tokens if t.get("date") == today
+                         and t.get("status") in ("waiting", "called", "in_consultation")), None)
+    active_er = next((e for e in emergency
+                      if e.get("status") in ("waiting", "stabilising")), None)
+    if active_admission:
+        status = {"state": "admitted", "label": "Admitted (IPD)",
+                  "detail": " · ".join(x for x in [
+                      f"Bed {active_admission['bed_label']}" if active_admission.get("bed_label") else "",
+                      active_admission.get("department") or "",
+                      active_admission.get("diagnosis") or ""] if x),
+                  "since": active_admission.get("admitted_at")}
+    elif active_er:
+        status = {"state": "emergency", "label": "In Emergency",
+                  "detail": f"{(active_er.get('triage') or '').title()} triage"
+                            + (f" · {active_er['complaint']}" if active_er.get("complaint") else ""),
+                  "since": active_er.get("created_at")}
+    elif todays_token:
+        status = {"state": "opd_queue", "label": "In OPD queue today",
+                  "detail": f"Token {todays_token.get('token_number')} · "
+                            f"{todays_token.get('department') or 'OPD'} · "
+                            f"{todays_token.get('status', '').replace('_', ' ')}",
+                  "since": todays_token.get("created_at")}
+    else:
+        status = {"state": "outpatient", "label": "Outpatient (not in hospital now)",
+                  "detail": "", "since": None}
+
+    def ev(kind, at, title_, detail="", state=None, tab=None, amount=None):
+        e = {"kind": kind, "at": at, "title": title_, "detail": detail,
+             "status": state, "tab": tab}
+        if amount is not None:
+            e["amount"] = amount
+        return e
+
+    timeline = []
+    for t in tokens:
+        timeline.append(ev("token", t.get("created_at"),
+                           f"Token {t.get('token_number')} · {t.get('department') or 'OPD'}",
+                           t.get("doctor_name") or "", t.get("status"), "front-office"))
+    for v in vitals:
+        bits = [f"BP {v['bp_systolic']:.0f}/{v['bp_diastolic']:.0f}"
+                if v.get("bp_systolic") and v.get("bp_diastolic") else "",
+                f"Pulse {v['pulse']:.0f}" if v.get("pulse") else "",
+                f"SpO2 {v['spo2']:.0f}%" if v.get("spo2") else "",
+                f"Temp {v['temperature_f']}°F" if v.get("temperature_f") else ""]
+        timeline.append(ev("vitals", v.get("created_at"), "Vitals recorded",
+                           " · ".join(b for b in bits if b), None, "opd"))
+    for c in consultations:
+        timeline.append(ev("opd", c.get("created_at"),
+                           f"OPD consultation · {c.get('department') or 'OPD'}",
+                           " · ".join(x for x in [c.get("diagnosis") or "",
+                                                   c.get("chief_complaints") or "",
+                                                   c.get("doctor_name") or ""] if x),
+                           None, "opd"))
+    for o in lab:
+        timeline.append(ev("lab", o.get("created_at"), f"Lab · {o.get('test_name') or 'Test'}",
+                           o.get("result") or "", o.get("status"), "lab"))
+    for o in radiology:
+        timeline.append(ev("radiology", o.get("created_at"),
+                           f"Radiology · {o.get('test_name') or 'Imaging'}",
+                           o.get("report") or o.get("result") or "", o.get("status"), "radiology"))
+    for rx in prescriptions:
+        meds = ", ".join(m.get("name", "") for m in (rx.get("medicines") or []) if m.get("name"))
+        timeline.append(ev("pharmacy", rx.get("created_at"), "Prescription (pharmacy)",
+                           meds or rx.get("diagnosis") or "", None, "pharmacy"))
+    for a in admissions:
+        timeline.append(ev("admission", a.get("admitted_at"),
+                           f"Admitted · {a.get('department') or 'IPD'}",
+                           " · ".join(x for x in [
+                               f"Bed {a['bed_label']}" if a.get("bed_label") else "",
+                               a.get("diagnosis") or "", a.get("consultant") or ""] if x),
+                           a.get("status"), "ipd"))
+        if a.get("discharged_at"):
+            timeline.append(ev("discharge", a["discharged_at"], "Discharged",
+                               a.get("status") or "", a.get("status"), "ipd"))
+    for tr in transfers:
+        timeline.append(ev("transfer", tr.get("created_at"), "Bed transfer",
+                           f"{bed_labels.get(tr.get('from_bed_id')) or '—'} → "
+                           f"{bed_labels.get(tr.get('to_bed_id')) or '—'}"
+                           + (f" · {tr['reason']}" if tr.get("reason") else ""), None, "ipd"))
+    for n in nursing:
+        timeline.append(ev("nursing", n.get("created_at"), "Nursing note",
+                           n.get("notes") or n.get("note") or "", None, "nursing"))
+    for m in mar:
+        timeline.append(ev("mar", m.get("given_at") or m.get("scheduled_at") or m.get("created_at"),
+                           f"Medicine · {m.get('medicine') or ''}",
+                           " ".join(x for x in [m.get("dose") or "", m.get("route") or ""] if x),
+                           m.get("status"), "nursing"))
+    for r in rounds:
+        timeline.append(ev("round", r.get("created_at"), "Doctor round",
+                           " · ".join(x for x in [r.get("notes") or "", r.get("plan") or "",
+                                                   r.get("doctor_name") or ""] if x),
+                           None, "nursing"))
+    for e in emergency:
+        timeline.append(ev("emergency", e.get("created_at"),
+                           f"Emergency · {(e.get('triage') or '').title()} triage",
+                           e.get("complaint") or "", e.get("status"), "emergency"))
+    for o in ot:
+        timeline.append(ev("ot", o.get("scheduled_at") or o.get("created_at"),
+                           f"OT · {o.get('procedure') or 'Surgery'}",
+                           " · ".join(x for x in [o.get("surgeon") or "",
+                                                   o.get("ot_room") or ""] if x),
+                           o.get("status"), "ot"))
+    for d in discharges:
+        timeline.append(ev("discharge_summary", d.get("discharged_at") or d.get("created_at"),
+                           "Discharge summary", d.get("summary") or "", None, "ipd"))
+    if can_bill:
+        for inv in invoices:
+            timeline.append(ev("invoice", inv.get("created_at"),
+                               f"Invoice {inv.get('invoice_number') or ''}".strip(),
+                               inv.get("source") or "", inv.get("status"), "billing",
+                               amount=inv.get("amount")))
+        for b in bills:
+            for dep in b.get("deposits") or []:
+                timeline.append(ev("deposit", dep.get("created_at"), "Deposit received",
+                                   dep.get("mode") or "", None, "billing",
+                                   amount=dep.get("amount")))
+            for p in b.get("payments") or []:
+                timeline.append(ev("payment", p.get("created_at"), "Payment received",
+                                   p.get("mode") or "", None, "billing",
+                                   amount=p.get("amount")))
+            for r in b.get("refunds") or []:
+                timeline.append(ev("refund", r.get("created_at"), "Refund",
+                                   r.get("mode") or r.get("reason") or "", None, "billing",
+                                   amount=-(r.get("amount") or 0)))
+    timeline = [e for e in timeline if e["at"]]
+    timeline.sort(key=lambda e: e["at"], reverse=True)
+
+    open_items = {
+        "lab_pending": [o for o in lab if o.get("status") in
+                        ("ordered", "sample_collected", "processing")],
+        "radiology_pending": [o for o in radiology if o.get("status") in
+                              ("ordered", "scheduled", "done")],
+        "mar_scheduled": [m for m in mar if m.get("status") == "scheduled"],
+        "active_admission": active_admission,
+        "todays_token": todays_token,
+        "balance_due": round(sum(max(0, b.get("balance") or 0) for b in bills), 2)
+                       if can_bill else None,
+    }
+    return {"patient": patient, "status": status, "can_see_billing": can_bill,
+            "open_items": open_items, "bills": bills, "invoices": invoices,
+            "timeline": timeline[:200],
+            "counts": {"tokens": len(tokens), "consultations": len(consultations),
+                       "lab": len(lab), "radiology": len(radiology),
+                       "prescriptions": len(prescriptions),
+                       "admissions": len(admissions), "invoices": len(invoices)}}
+
+@api_router.get("/hospital/home")
+async def hospital_home(user: dict = Depends(require_hospital)):
+    """Role home screen data: the queue each role starts their shift with."""
+    cid = user["clinic_id"]; role = user.get("role")
+    settings = await _hospital_settings(cid)
+    today = _local_today(settings)
+    try:
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo((settings.get("timings") or {}).get("timezone") or "Asia/Kolkata")
+        day_start = datetime.now(tz).replace(hour=0, minute=0, second=0,
+                                             microsecond=0).astimezone(timezone.utc).isoformat()
+    except Exception:
+        day_start = today + "T00:00:00+00:00"
+
+    async def items(coll, q, sort="created_at", direction=1, limit=50):
+        return await db[coll].find(q, {"_id": 0}).sort(sort, direction).to_list(limit)
+
+    tokens = await items("hospital_tokens", {"clinic_id": cid, "date": today},
+                         "token_number", 1, 200)
+    now = datetime.now(timezone.utc)
+    for t in tokens:
+        try:
+            t["wait_minutes"] = max(0, int((now - datetime.fromisoformat(
+                t["created_at"])).total_seconds() // 60))
+        except Exception:
+            t["wait_minutes"] = None
+    emergency = await items("hospital_emergency",
+                            {"clinic_id": cid, "status": {"$in": ["waiting", "stabilising"]}},
+                            "created_at", 1, 50)
+    admissions = await items("hospital_admissions",
+                             {"clinic_id": cid, "status": "admitted"}, "admitted_at", 1, 200)
+    beds = await items("hospital_beds", {"clinic_id": cid}, "label", 1, 1000)
+    bed_labels = {b["bed_id"]: b.get("label") for b in beds}
+    for a in admissions:
+        a["bed_label"] = bed_labels.get(a.get("bed_id"))
+    bed_summary = {}
+    for b in beds:
+        if b.get("is_active") is False:
+            continue
+        bed_summary[b.get("status") or "unknown"] = bed_summary.get(b.get("status") or "unknown", 0) + 1
+
+    lab_pending = await items("hospital_lab_orders",
+                              {"clinic_id": cid, "status": {"$in":
+                               ["ordered", "sample_collected", "processing"]}},
+                              "created_at", 1, 50)
+    lab_reported = await items("hospital_lab_orders",
+                               {"clinic_id": cid, "status": {"$in": ["completed", "critical"]},
+                                "created_at": {"$gte": day_start}}, "created_at", -1, 20)
+    rad_pending = await items("hospital_radiology_orders",
+                              {"clinic_id": cid, "status": {"$in":
+                               ["ordered", "scheduled", "done"]}}, "created_at", 1, 50)
+    mar_due = await items("hospital_mar", {"clinic_id": cid, "status": "scheduled"},
+                          "scheduled_at", 1, 50)
+    handovers = await items("hospital_handovers", {"clinic_id": cid}, "created_at", -1, 5)
+    ot_today = [o for o in await items("hospital_ot_bookings",
+                                       {"clinic_id": cid, "status": {"$in":
+                                        ["scheduled", "in_progress"]}}, "scheduled_at", 1, 50)
+                if (o.get("scheduled_at") or "")[:10] <= today]
+    rx_recent = await items("prescriptions",
+                            {"clinic_id": cid, "created_at": {"$gte": day_start}},
+                            "created_at", -1, 50)
+    for rx in rx_recent:
+        rx.pop("share_token", None)
+
+    can_bill = await _can_see_billing(user)
+    dues, collections_today, claims_open = [], None, []
+    if can_bill:
+        for a in admissions:
+            try:
+                bill = await _bill(cid, a["admission_id"])
+            except Exception:
+                continue
+            if (bill.get("balance") or 0) > 0:
+                dues.append({"admission_id": a["admission_id"],
+                             "patient_id": a.get("patient_id"),
+                             "patient_name": a.get("patient_name"), "uhid": a.get("uhid"),
+                             "bed_label": a.get("bed_label"), "total": bill["total"],
+                             "paid": bill["paid"], "balance": bill["balance"],
+                             "days": bill["days"]})
+        dues.sort(key=lambda d: d["balance"], reverse=True)
+        deposits = await items("hospital_deposits",
+                               {"clinic_id": cid, "created_at": {"$gte": day_start}},
+                               "created_at", -1, 500)
+        payments = await items("hospital_payments",
+                               {"clinic_id": cid, "created_at": {"$gte": day_start}},
+                               "created_at", -1, 500)
+        refunds = await items("hospital_refunds",
+                              {"clinic_id": cid, "created_at": {"$gte": day_start}},
+                              "created_at", -1, 500)
+        by_mode = {}
+        for r in deposits + payments:
+            by_mode[r.get("mode") or "cash"] = by_mode.get(r.get("mode") or "cash", 0) + (r.get("amount") or 0)
+        collections_today = {
+            "total": round(sum(by_mode.values()) - sum(r.get("amount") or 0 for r in refunds), 2),
+            "by_mode": by_mode, "receipts": len(deposits) + len(payments)}
+        claims_open = await items("hospital_insurance_claims",
+                                  {"clinic_id": cid, "status": {"$in":
+                                   ["preauth_requested", "query", "submitted"]}},
+                                  "created_at", 1, 50)
+
+    return {"role": role, "home": ROLE_HOME.get(role, "doctor"), "date": today,
+            "can_see_billing": can_bill,
+            "tokens": tokens, "emergency": emergency, "admissions": admissions,
+            "bed_summary": bed_summary, "beds_total": sum(bed_summary.values()),
+            "lab_pending": lab_pending, "lab_reported_today": lab_reported,
+            "radiology_pending": rad_pending, "mar_due": mar_due,
+            "handovers": handovers, "ot_today": ot_today,
+            "prescriptions_today": rx_recent,
+            "dues": dues[:20], "dues_total": round(sum(d["balance"] for d in dues), 2),
+            "collections_today": collections_today, "claims_open": claims_open,
+            "counts": {
+                "tokens_waiting": sum(t.get("status") == "waiting" for t in tokens),
+                "tokens_in_consultation": sum(t.get("status") == "in_consultation" for t in tokens),
+                "tokens_completed": sum(t.get("status") == "completed" for t in tokens),
+                "emergency_waiting": len(emergency),
+                "emergency_red": sum(e.get("triage") == "red" for e in emergency),
+                "admitted": len(admissions),
+                "beds_available": bed_summary.get("available", 0),
+                "lab_pending": len(lab_pending), "radiology_pending": len(rad_pending),
+                "mar_due": len(mar_due), "prescriptions_today": len(rx_recent)}}

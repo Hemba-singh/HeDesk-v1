@@ -10,7 +10,7 @@ import {
   ClipboardList, Droplets, FlaskConical, HeartPulse, IndianRupee, LayoutDashboard,
   Loader2, MessageCircle, Pill, Receipt, RefreshCw, Scan, Scissors, ScrollText,
   Search, Settings as SettingsIcon, ShieldCheck, Siren, Stethoscope, Syringe, UserPlus, Users,
-  Clock3,
+  Clock3, Home, Wallet, Waypoints,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -288,6 +288,561 @@ function AdmissionPicker({ label = "Admitted patient", value, onChange, status =
 
 const notifyWhatsApp = (patient_id, template, extra = {}) =>
   post("/hospital/whatsapp/notify", { patient_id, template, ...extra }, "WhatsApp notification sent");
+
+/* ------------------------------------------- patient journey + role homes */
+/* Staff think patient-wise: one UHID search -> whole story in one timeline.
+   Role homes: the queue each role starts their shift with. */
+
+const JOURNEY_KIND = {
+  token: { label: "Token", icon: ClipboardList, cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  vitals: { label: "Vitals", icon: Activity, cls: "bg-rose-50 text-rose-700 border-rose-200" },
+  opd: { label: "OPD", icon: Stethoscope, cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  lab: { label: "Lab", icon: FlaskConical, cls: "bg-violet-50 text-violet-700 border-violet-200" },
+  radiology: { label: "Radiology", icon: Scan, cls: "bg-indigo-50 text-indigo-700 border-indigo-200" },
+  pharmacy: { label: "Pharmacy", icon: Pill, cls: "bg-emerald-50 text-emerald-700 border-emerald-200" },
+  admission: { label: "IPD", icon: BedDouble, cls: "bg-cyan-50 text-cyan-700 border-cyan-200" },
+  transfer: { label: "IPD", icon: BedDouble, cls: "bg-cyan-50 text-cyan-700 border-cyan-200" },
+  discharge: { label: "IPD", icon: BedDouble, cls: "bg-cyan-50 text-cyan-700 border-cyan-200" },
+  discharge_summary: { label: "IPD", icon: ScrollText, cls: "bg-cyan-50 text-cyan-700 border-cyan-200" },
+  nursing: { label: "Nursing", icon: HeartPulse, cls: "bg-pink-50 text-pink-700 border-pink-200" },
+  mar: { label: "Medicine", icon: Syringe, cls: "bg-pink-50 text-pink-700 border-pink-200" },
+  round: { label: "Round", icon: Stethoscope, cls: "bg-pink-50 text-pink-700 border-pink-200" },
+  emergency: { label: "Emergency", icon: Siren, cls: "bg-red-50 text-red-700 border-red-200" },
+  ot: { label: "OT", icon: Scissors, cls: "bg-orange-50 text-orange-700 border-orange-200" },
+  invoice: { label: "Billing", icon: Receipt, cls: "bg-amber-50 text-amber-700 border-amber-200" },
+  deposit: { label: "Billing", icon: IndianRupee, cls: "bg-amber-50 text-amber-700 border-amber-200" },
+  payment: { label: "Billing", icon: IndianRupee, cls: "bg-amber-50 text-amber-700 border-amber-200" },
+  refund: { label: "Billing", icon: IndianRupee, cls: "bg-amber-50 text-amber-700 border-amber-200" },
+};
+const JOURNEY_FILTERS = [
+  ["all", "All", null],
+  ["opd", "OPD", ["token", "vitals", "opd"]],
+  ["diagnostics", "Lab & Radiology", ["lab", "radiology"]],
+  ["pharmacy", "Pharmacy", ["pharmacy", "mar"]],
+  ["ipd", "IPD & Nursing", ["admission", "transfer", "discharge", "discharge_summary", "nursing", "round", "emergency", "ot"]],
+  ["billing", "Billing", ["invoice", "deposit", "payment", "refund"]],
+];
+
+function JourneyTab({ go, initialPatientId }) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState([]);
+  const [patientId, setPatientId] = useState(initialPatientId || "");
+  const [filter, setFilter] = useState("all");
+  useEffect(() => { if (initialPatientId) setPatientId(initialPatientId); }, [initialPatientId]);
+  useEffect(() => {
+    if (q.trim().length < 2) { setResults([]); return; }
+    const h = setTimeout(() => {
+      api.get("/hospital/journey/search", { params: { q: q.trim() } })
+        .then(({ data }) => setResults(itemsOf(data)))
+        .catch(() => setResults([]));
+    }, 300);
+    return () => clearTimeout(h);
+  }, [q]);
+  const { data, loading, reload } = useLoad(
+    async () => (patientId ? getData(`/hospital/patients/${patientId}/journey`) : null),
+    [patientId]
+  );
+  const p = data?.patient;
+  const open = data?.open_items || {};
+  const kinds = JOURNEY_FILTERS.find(([id]) => id === filter)?.[2];
+  const timeline = (data?.timeline || []).filter((e) => !kinds || kinds.includes(e.kind));
+  return (
+    <div className="space-y-4" data-testid="hospital-journey-tab">
+      <Panel title="Find patient by UHID, name, phone or ABHA" icon={Waypoints}>
+        <div className="relative">
+          <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+          <Input className="pl-9" placeholder="e.g. UHID-000001, name, 98765…" value={q}
+            onChange={(e) => setQ(e.target.value)} data-testid="journey-search" />
+        </div>
+        {results.length > 0 && (
+          <div className="border rounded-md divide-y max-h-56 overflow-y-auto bg-white">
+            {results.map((pt) => (
+              <button type="button" key={pt.patient_id}
+                className="w-full text-left px-3 py-2 text-sm hover:bg-blue-50"
+                onClick={() => { setPatientId(pt.patient_id); setResults([]); setQ(""); }}>
+                <span className="font-medium">{pt.name}</span>
+                <span className="text-xs text-slate-500">
+                  {pt.uhid ? ` · ${pt.uhid}` : ""}{pt.age ? ` · ${pt.age}y` : ""}
+                  {pt.gender ? ` · ${title(pt.gender)}` : ""}{pt.phone ? ` · ${pt.phone}` : ""}
+                  {pt.abha_id ? ` · ABHA ${pt.abha_id}` : ""}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        {q.trim().length >= 2 && !results.length && (
+          <p className="text-xs text-slate-500">No patient found. Register them in Front Office &amp; UHID.</p>
+        )}
+      </Panel>
+
+      {!patientId && (
+        <Empty text="Search a patient above — their full journey (OPD, lab, pharmacy, IPD, bill) opens here in one screen." />
+      )}
+      {patientId && loading && !data && <Spinner />}
+      {p && (
+        <>
+          <Card><CardContent className="p-4 flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="text-xl font-bold text-slate-900">{p.name}
+                {p.uhid && <span className="ml-2 text-sm font-semibold text-blue-700">{p.uhid}</span>}
+              </div>
+              <div className="text-sm text-slate-500 mt-0.5">
+                {[p.age ? `${p.age} yrs` : "", p.gender ? title(p.gender) : "", p.phone || "",
+                  p.abha_id ? `ABHA ${p.abha_id}` : "",
+                  p.attendant_name ? `Attendant: ${p.attendant_name}` : ""].filter(Boolean).join(" · ")}
+              </div>
+              {p.allergies && (
+                <div className="text-sm text-red-700 mt-1 flex items-center gap-1">
+                  <AlertTriangle className="w-4 h-4" /> Allergy: {p.allergies}
+                </div>
+              )}
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <StatusBadge status={data.status?.state} />
+                <span className="text-sm font-medium">{data.status?.label}</span>
+                {data.status?.detail && <span className="text-sm text-slate-500">{data.status.detail}</span>}
+                {data.status?.since && <span className="text-xs text-slate-400">since {fmtDT(data.status.since)}</span>}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[["front-office", "New token"], ["opd", "OPD"], ["ipd", "Admit / beds"],
+                ["lab", "Lab"], ["billing", "Billing"]].map(([tab, label]) => (
+                <Button key={tab} variant="outline" size="sm" onClick={() => go(tab)}>{label}</Button>
+              ))}
+              <Button variant="outline" size="sm" onClick={reload}>
+                <RefreshCw className="w-4 h-4 mr-1" /> Refresh
+              </Button>
+            </div>
+          </CardContent></Card>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Kpi label="OPD visits" icon={Stethoscope} value={data.counts?.consultations ?? 0}
+              sub={`${data.counts?.tokens ?? 0} tokens total`} />
+            <Kpi label="Lab / Radiology" icon={FlaskConical}
+              value={`${data.counts?.lab ?? 0} / ${data.counts?.radiology ?? 0}`}
+              sub={`${(open.lab_pending?.length || 0) + (open.radiology_pending?.length || 0)} pending`} />
+            <Kpi label="Admissions" icon={BedDouble} value={data.counts?.admissions ?? 0}
+              sub={open.active_admission ? "Currently admitted" : "Not admitted now"} />
+            {data.can_see_billing
+              ? <Kpi label="Balance due" icon={IndianRupee} value={formatINR(open.balance_due || 0)}
+                  sub={`${data.counts?.invoices ?? 0} invoices`} />
+              : <Kpi label="Prescriptions" icon={Pill} value={data.counts?.prescriptions ?? 0}
+                  sub={`${open.mar_scheduled?.length || 0} medicines scheduled`} />}
+          </div>
+
+          {((open.lab_pending?.length || 0) + (open.radiology_pending?.length || 0) +
+            (open.mar_scheduled?.length || 0)) > 0 && (
+            <Panel title="Open items — still pending for this patient" icon={Clock3}>
+              {(open.lab_pending || []).map((o) => (
+                <Row key={o.order_id} title={`Lab · ${o.test_name}`} sub={fmtDT(o.created_at)}
+                  right={<><StatusBadge status={o.status} />
+                    <Button size="sm" variant="outline" onClick={() => go("lab")}>Open lab</Button></>} />
+              ))}
+              {(open.radiology_pending || []).map((o) => (
+                <Row key={o.order_id} title={`Radiology · ${o.test_name}`} sub={fmtDT(o.created_at)}
+                  right={<><StatusBadge status={o.status} />
+                    <Button size="sm" variant="outline" onClick={() => go("radiology")}>Open radiology</Button></>} />
+              ))}
+              {(open.mar_scheduled || []).map((m) => (
+                <Row key={m.mar_id} title={`Medicine due · ${m.medicine}`}
+                  sub={[m.dose, m.route, m.scheduled_at ? fmtDT(m.scheduled_at) : ""].filter(Boolean).join(" · ")}
+                  right={<Button size="sm" variant="outline" onClick={() => go("nursing")}>Open nursing</Button>} />
+              ))}
+            </Panel>
+          )}
+
+          {data.can_see_billing && (data.bills || []).length > 0 && (
+            <Panel title="Bills (IPD)" icon={Receipt}>
+              {data.bills.map((b) => (
+                <Row key={b.admission_id}
+                  title={`${b.bed_label ? `Bed ${b.bed_label} · ` : ""}${b.days} day(s)`}
+                  sub={`Total ${formatINR(b.total)} · Paid ${formatINR(b.paid)} · Balance ${formatINR(b.balance)}`}
+                  right={<>
+                    <StatusBadge status={b.balance <= 0 ? "completed" : "waiting"} />
+                    <Button size="sm" variant="outline" onClick={() => go("billing")}>Open billing</Button>
+                  </>} />
+              ))}
+            </Panel>
+          )}
+
+          <Panel title="Patient journey — one timeline, every department" icon={Waypoints}>
+            <div className="flex flex-wrap gap-1.5">
+              {JOURNEY_FILTERS.map(([id, label]) => (
+                <button key={id} type="button" onClick={() => setFilter(id)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium border ${
+                    filter === id ? "bg-blue-600 text-white border-blue-600"
+                      : "bg-white text-slate-600 border-slate-200 hover:bg-blue-50"}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            {!timeline.length && <Empty text="No events in this view yet." />}
+            <div className="relative pl-5">
+              <div className="absolute left-[7px] top-2 bottom-2 w-px bg-slate-200" />
+              <div className="space-y-3">
+                {timeline.map((e, i) => {
+                  const meta = JOURNEY_KIND[e.kind] || { label: title(e.kind), icon: ClipboardList, cls: "bg-slate-50 text-slate-600 border-slate-200" };
+                  const Icon = meta.icon;
+                  return (
+                    <div key={`${e.kind}-${e.at}-${i}`} className="relative">
+                      <span className={`absolute -left-5 top-2.5 w-[15px] h-[15px] rounded-full border flex items-center justify-center ${meta.cls}`}>
+                        <Icon className="w-2.5 h-2.5" />
+                      </span>
+                      <div className="border rounded-lg p-3 ml-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-medium text-sm text-slate-900">{e.title}</div>
+                          <div className="flex items-center gap-2">
+                            {e.amount != null && (
+                              <span className={`text-sm font-semibold ${e.amount < 0 ? "text-red-600" : "text-emerald-700"}`}>
+                                {formatINR(e.amount)}
+                              </span>
+                            )}
+                            <StatusBadge status={e.status} />
+                            <span className="text-xs text-slate-400">{fmtDT(e.at)}</span>
+                          </div>
+                        </div>
+                        {e.detail && <div className="text-xs text-slate-500 mt-0.5">{e.detail}</div>}
+                        <div className="mt-1 flex items-center gap-2">
+                          <Badge variant="outline" className={meta.cls}>{meta.label}</Badge>
+                          {e.tab && (
+                            <button type="button" className="text-xs text-blue-700 underline"
+                              onClick={() => go(e.tab)}>Open {meta.label}</button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </Panel>
+        </>
+      )}
+    </div>
+  );
+}
+
+const HOME_META = {
+  reception: { title: "Reception home", sub: "Register, token, queue — your front desk at a glance." },
+  nurse: { title: "Nurse home", sub: "Admitted patients, medicines due, vitals and handovers." },
+  doctor: { title: "Doctor home", sub: "OPD queue, admitted patients, reports and emergency." },
+  billing: { title: "Billing home", sub: "Dues, deposits, collections and insurance claims." },
+  pharmacy: { title: "Pharmacy home", sub: "Today's prescriptions waiting to dispense." },
+  lab: { title: "Lab home", sub: "Pending lab and radiology worklists." },
+};
+
+function RoleHomeTab({ go }) {
+  const { data, loading, reload } = useLoad(() => getData("/hospital/home"));
+  if (loading && !data) return <Spinner />;
+  if (!data) return <Empty text="Could not load your home screen." />;
+  const home = data.home || "doctor";
+  const meta = HOME_META[home] || HOME_META.doctor;
+  const c = data.counts || {};
+  const journey = (patientId) => patientId && go("journey", { patient: patientId });
+  const tokenRow = (t, actions) => (
+    <Row key={t.token_id}
+      title={`Token ${t.token_number} · ${t.patient_name || "Patient"}`}
+      sub={[t.uhid || "", t.department || "OPD", t.doctor_name || "",
+            t.wait_minutes != null ? `waiting ${t.wait_minutes} min` : ""].filter(Boolean).join(" · ")}
+      right={<>
+        <StatusBadge status={t.status} />
+        {t.patient_id && <Button size="sm" variant="outline" onClick={() => journey(t.patient_id)}>Journey</Button>}
+        {actions}
+      </>} />
+  );
+  const admissionRow = (a, extra) => (
+    <Row key={a.admission_id}
+      title={`${a.patient_name || "Patient"}${a.bed_label ? ` · Bed ${a.bed_label}` : ""}`}
+      sub={[a.uhid || "", a.department || "", a.diagnosis || "", a.consultant || "",
+            `admitted ${fmtD(a.admitted_at)}`].filter(Boolean).join(" · ")}
+      right={<>
+        {extra}
+        {a.patient_id && <Button size="sm" variant="outline" onClick={() => journey(a.patient_id)}>Journey</Button>}
+      </>} />
+  );
+  const emergencyPanel = (
+    <Panel title={`Emergency waiting (${c.emergency_waiting || 0})`} icon={Siren}
+      action={<Button size="sm" variant="outline" onClick={() => go("emergency")}>Open emergency</Button>}>
+      {!(data.emergency || []).length && <Empty text="No emergency cases waiting." />}
+      {(data.emergency || []).slice(0, 8).map((e) => (
+        <Row key={e.triage_id} title={`${e.patient_name || "Unknown"} · ${title(e.triage)} triage`}
+          sub={[e.complaint || "", e.mlc ? "MLC" : "", fmtDT(e.created_at)].filter(Boolean).join(" · ")}
+          right={<StatusBadge status={e.triage} />} />
+      ))}
+    </Panel>
+  );
+  const admissionsPanel = (titleText) => (
+    <Panel title={`${titleText} (${c.admitted || 0})`} icon={BedDouble}
+      action={<Button size="sm" variant="outline" onClick={() => go("ipd")}>Bed board</Button>}>
+      {!(data.admissions || []).length && <Empty text="No patients admitted right now." />}
+      {(data.admissions || []).slice(0, 10).map((a) => admissionRow(a))}
+    </Panel>
+  );
+
+  return (
+    <div className="space-y-4" data-testid="hospital-role-home">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-lg font-bold text-slate-900">{meta.title}</div>
+          <div className="text-sm text-slate-500">{meta.sub} · {fmtD(data.date)}</div>
+        </div>
+        <Button variant="outline" size="sm" onClick={reload}>
+          <RefreshCw className="w-4 h-4 mr-1" /> Refresh
+        </Button>
+      </div>
+
+      {home === "reception" && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Kpi label="Tokens waiting" icon={ClipboardList} value={c.tokens_waiting || 0}
+              sub={`${c.tokens_in_consultation || 0} in consultation · ${c.tokens_completed || 0} done`} />
+            <Kpi label="Emergency waiting" icon={Siren} value={c.emergency_waiting || 0}
+              sub={`${c.emergency_red || 0} red triage`} />
+            <Kpi label="Beds available" icon={BedDouble} value={c.beds_available || 0}
+              sub={`${c.admitted || 0} admitted / ${data.beds_total || 0} beds`} />
+            <Kpi label="Prescriptions today" icon={Pill} value={c.prescriptions_today || 0}
+              sub="Send patients to pharmacy" />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => go("front-office")}><UserPlus className="w-4 h-4 mr-1" /> Register + token</Button>
+            <Button variant="outline" onClick={() => go("journey")}><Waypoints className="w-4 h-4 mr-1" /> Patient journey</Button>
+            <Button variant="outline" onClick={() => go("emergency")}>Emergency triage</Button>
+            <Button variant="outline" onClick={() => go("billing")}>Billing</Button>
+          </div>
+          <Panel title="Today's token queue" icon={ClipboardList}>
+            {!(data.tokens || []).length && <Empty text="No tokens yet today. Register the first patient." />}
+            {(data.tokens || []).filter((t) => !["completed", "cancelled"].includes(t.status)).slice(0, 15).map((t) =>
+              tokenRow(t, <>
+                {t.status === "waiting" && (
+                  <Button size="sm" onClick={() => patch(`/hospital/tokens/${t.token_id}`,
+                    { status: "called" }, "Patient called", reload)}>Call</Button>)}
+                {["called", "in_consultation"].includes(t.status) && (
+                  <Button size="sm" variant="outline" onClick={() => patch(`/hospital/tokens/${t.token_id}`,
+                    { status: "completed" }, "Token completed", reload)}>Done</Button>)}
+              </>))}
+          </Panel>
+          <div className="grid lg:grid-cols-2 gap-4">{emergencyPanel}{admissionsPanel("Admitted now")}</div>
+        </>
+      )}
+
+      {home === "nurse" && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Kpi label="Admitted patients" icon={BedDouble} value={c.admitted || 0}
+              sub={`${c.beds_available || 0} beds available`} />
+            <Kpi label="Medicines due" icon={Syringe} value={c.mar_due || 0} sub="Scheduled, not given yet" />
+            <Kpi label="Emergency waiting" icon={Siren} value={c.emergency_waiting || 0}
+              sub={`${c.emergency_red || 0} red triage`} />
+            <Kpi label="OPD waiting" icon={ClipboardList} value={c.tokens_waiting || 0}
+              sub="Vitals before consultation" />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => go("nursing")}><HeartPulse className="w-4 h-4 mr-1" /> Nursing</Button>
+            <Button variant="outline" onClick={() => go("opd")}>Record vitals (OPD)</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+          </div>
+          <Panel title="Medicines due (MAR)" icon={Syringe}>
+            {!(data.mar_due || []).length && <Empty text="No medicines scheduled right now." />}
+            {(data.mar_due || []).slice(0, 12).map((m) => (
+              <Row key={m.mar_id} title={`${m.medicine} · ${m.patient_name || ""}`}
+                sub={[m.dose || "", m.route || "",
+                      m.scheduled_at ? fmtDT(m.scheduled_at) : ""].filter(Boolean).join(" · ")}
+                right={<>
+                  <Button size="sm" onClick={() => patch(`/hospital/nursing/mar/${m.mar_id}`,
+                    { status: "given" }, "Medicine given", reload)}>Given</Button>
+                  <Button size="sm" variant="outline" onClick={() => patch(`/hospital/nursing/mar/${m.mar_id}`,
+                    { status: "missed" }, "Marked missed", reload)}>Missed</Button>
+                </>} />
+            ))}
+          </Panel>
+          <div className="grid lg:grid-cols-2 gap-4">
+            {admissionsPanel("My ward patients")}
+            <Panel title="Latest shift handovers" icon={ScrollText}
+              action={<Button size="sm" variant="outline" onClick={() => go("nursing")}>Open nursing</Button>}>
+              {!(data.handovers || []).length && <Empty text="No handovers recorded yet." />}
+              {(data.handovers || []).map((h) => (
+                <Row key={h.handover_id} title={`${title(h.shift)} shift handover`}
+                  sub={`${h.notes || ""} · ${fmtDT(h.created_at)}`} />
+              ))}
+            </Panel>
+          </div>
+          {emergencyPanel}
+        </>
+      )}
+
+      {home === "doctor" && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Kpi label="OPD waiting" icon={ClipboardList} value={c.tokens_waiting || 0}
+              sub={`${c.tokens_in_consultation || 0} in consultation · ${c.tokens_completed || 0} done`} />
+            <Kpi label="Admitted (rounds)" icon={BedDouble} value={c.admitted || 0}
+              sub={`${c.beds_available || 0} beds available`} />
+            <Kpi label="Emergency waiting" icon={Siren} value={c.emergency_waiting || 0}
+              sub={`${c.emergency_red || 0} red triage`} />
+            <Kpi label="Reports ready today" icon={FlaskConical}
+              value={(data.lab_reported_today || []).length}
+              sub={`${c.lab_pending || 0} lab · ${c.radiology_pending || 0} radiology pending`} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => go("opd")}><Stethoscope className="w-4 h-4 mr-1" /> Start OPD</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+            <Button variant="outline" onClick={() => go("ot")}>OT list</Button>
+            <Button variant="outline" onClick={() => go("dashboard")}>Hospital dashboard</Button>
+          </div>
+          <div className="grid lg:grid-cols-2 gap-4">
+            <Panel title="OPD queue today" icon={ClipboardList}>
+              {!(data.tokens || []).filter((t) => !["completed", "cancelled"].includes(t.status)).length &&
+                <Empty text="OPD queue is clear." />}
+              {(data.tokens || []).filter((t) => !["completed", "cancelled"].includes(t.status)).slice(0, 12).map((t) =>
+                tokenRow(t, t.status === "waiting" || t.status === "called" ? (
+                  <Button size="sm" onClick={() => go("opd")}>Consult</Button>) : null))}
+            </Panel>
+            {admissionsPanel("Rounds — admitted patients")}
+          </div>
+          <div className="grid lg:grid-cols-2 gap-4">
+            <Panel title="Lab reports ready today" icon={FlaskConical}
+              action={<Button size="sm" variant="outline" onClick={() => go("lab")}>Open lab</Button>}>
+              {!(data.lab_reported_today || []).length && <Empty text="No reports completed today yet." />}
+              {(data.lab_reported_today || []).slice(0, 8).map((o) => (
+                <Row key={o.order_id} title={`${o.test_name} · ${o.patient_name || ""}`}
+                  sub={o.result || fmtDT(o.created_at)}
+                  right={<>
+                    <StatusBadge status={o.status} />
+                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Journey</Button>}
+                  </>} />
+              ))}
+            </Panel>
+            {emergencyPanel}
+          </div>
+          {(data.ot_today || []).length > 0 && (
+            <Panel title="OT scheduled" icon={Scissors}
+              action={<Button size="sm" variant="outline" onClick={() => go("ot")}>Open OT</Button>}>
+              {(data.ot_today || []).slice(0, 8).map((o) => (
+                <Row key={o.ot_id} title={`${o.procedure} · ${o.patient_name || ""}`}
+                  sub={[o.surgeon || "", o.ot_room || "", fmtDT(o.scheduled_at)].filter(Boolean).join(" · ")}
+                  right={<StatusBadge status={o.status} />} />
+              ))}
+            </Panel>
+          )}
+        </>
+      )}
+
+      {home === "billing" && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Kpi label="Collections today" icon={IndianRupee}
+              value={formatINR(data.collections_today?.total || 0)}
+              sub={`${data.collections_today?.receipts || 0} receipts`} />
+            <Kpi label="Total dues (admitted)" icon={Wallet} value={formatINR(data.dues_total || 0)}
+              sub={`${(data.dues || []).length} patients with balance`} />
+            <Kpi label="Admitted now" icon={BedDouble} value={c.admitted || 0}
+              sub={`${c.beds_available || 0} beds available`} />
+            <Kpi label="Insurance claims open" icon={ShieldCheck} value={(data.claims_open || []).length}
+              sub="Pre-auth / query / submitted" />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => go("billing")}><Receipt className="w-4 h-4 mr-1" /> Open billing</Button>
+            <Button variant="outline" onClick={() => go("insurance")}>Insurance / TPA</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+            <Button variant="outline" onClick={() => go("mis")}>MIS reports</Button>
+          </div>
+          <Panel title="Dues — admitted patients with balance" icon={Wallet}>
+            {!(data.dues || []).length && <Empty text="No dues. Every admitted bill is covered." />}
+            {(data.dues || []).map((d) => (
+              <Row key={d.admission_id}
+                title={`${d.patient_name || "Patient"}${d.bed_label ? ` · Bed ${d.bed_label}` : ""}`}
+                sub={[d.uhid || "", `${d.days} day(s)`,
+                      `Total ${formatINR(d.total)} · Paid ${formatINR(d.paid)}`].filter(Boolean).join(" · ")}
+                right={<>
+                  <span className="font-semibold text-red-600">{formatINR(d.balance)} due</span>
+                  {d.patient_id && <Button size="sm" variant="outline" onClick={() => journey(d.patient_id)}>Journey</Button>}
+                  <Button size="sm" onClick={() => go("billing")}>Collect</Button>
+                </>} />
+            ))}
+          </Panel>
+          <div className="grid lg:grid-cols-2 gap-4">
+            <Panel title="Collections today by mode" icon={IndianRupee}>
+              <AmountList value={data.collections_today?.by_mode} empty="No collections today yet." />
+            </Panel>
+            <Panel title="Insurance claims needing action" icon={ShieldCheck}
+              action={<Button size="sm" variant="outline" onClick={() => go("insurance")}>Open insurance</Button>}>
+              {!(data.claims_open || []).length && <Empty text="No open claims." />}
+              {(data.claims_open || []).slice(0, 8).map((cl) => (
+                <Row key={cl.claim_id} title={`${cl.patient_name || "Patient"} · ${cl.insurer || ""}`}
+                  sub={fmtDT(cl.created_at)} right={<StatusBadge status={cl.status} />} />
+              ))}
+            </Panel>
+          </div>
+        </>
+      )}
+
+      {home === "pharmacy" && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+            <Kpi label="Prescriptions today" icon={Pill} value={c.prescriptions_today || 0} />
+            <Kpi label="Admitted patients" icon={BedDouble} value={c.admitted || 0} />
+            <Kpi label="Medicines due (MAR)" icon={Syringe} value={c.mar_due || 0} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link to="/pharmacy"><Button><Pill className="w-4 h-4 mr-1" /> Open pharmacy</Button></Link>
+            <Button variant="outline" onClick={() => go("inventory")}>Inventory</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+          </div>
+          <Panel title="Today's prescriptions" icon={Pill}>
+            {!(data.prescriptions_today || []).length && <Empty text="No prescriptions today yet." />}
+            {(data.prescriptions_today || []).slice(0, 12).map((rx) => (
+              <Row key={rx.prescription_id} title={rx.patient_name || "Patient"}
+                sub={[(rx.medicines || []).map((m) => m.name).filter(Boolean).join(", "),
+                      rx.doctor_name || "", fmtDT(rx.created_at)].filter(Boolean).join(" · ")}
+                right={rx.patient_id
+                  ? <Button size="sm" variant="outline" onClick={() => journey(rx.patient_id)}>Journey</Button>
+                  : null} />
+            ))}
+          </Panel>
+        </>
+      )}
+
+      {home === "lab" && (
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+            <Kpi label="Lab pending" icon={FlaskConical} value={c.lab_pending || 0} />
+            <Kpi label="Radiology pending" icon={Scan} value={c.radiology_pending || 0} />
+            <Kpi label="Reports done today" icon={CheckCircle2}
+              value={(data.lab_reported_today || []).length} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => go("lab")}><FlaskConical className="w-4 h-4 mr-1" /> Lab worklist</Button>
+            <Button variant="outline" onClick={() => go("radiology")}>Radiology</Button>
+            <Button variant="outline" onClick={() => go("journey")}>Patient journey</Button>
+          </div>
+          <div className="grid lg:grid-cols-2 gap-4">
+            <Panel title="Lab pending" icon={FlaskConical}>
+              {!(data.lab_pending || []).length && <Empty text="Lab worklist is clear." />}
+              {(data.lab_pending || []).slice(0, 12).map((o) => (
+                <Row key={o.order_id} title={`${o.test_name} · ${o.patient_name || ""}`}
+                  sub={fmtDT(o.created_at)}
+                  right={<>
+                    <StatusBadge status={o.status} />
+                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Journey</Button>}
+                  </>} />
+              ))}
+            </Panel>
+            <Panel title="Radiology pending" icon={Scan}>
+              {!(data.radiology_pending || []).length && <Empty text="Radiology worklist is clear." />}
+              {(data.radiology_pending || []).slice(0, 12).map((o) => (
+                <Row key={o.order_id} title={`${o.test_name} · ${o.patient_name || ""}`}
+                  sub={[o.modality || "", fmtDT(o.created_at)].filter(Boolean).join(" · ")}
+                  right={<>
+                    <StatusBadge status={o.status} />
+                    {o.patient_id && <Button size="sm" variant="outline" onClick={() => journey(o.patient_id)}>Journey</Button>}
+                  </>} />
+              ))}
+            </Panel>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 /* ---------------------------------------------------------------- dashboard */
 
@@ -2516,6 +3071,8 @@ function SettingsTab() {
 /* --------------------------------------------------------------------- main */
 
 const TABS = [
+  { id: "home", label: "My Home", icon: Home },
+  { id: "journey", label: "Patient Journey", icon: Waypoints },
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "front-office", label: "Front Office & UHID", icon: UserPlus },
   { id: "opd", label: "OPD", icon: Stethoscope },
@@ -2536,12 +3093,12 @@ const TABS = [
 
 export default function Hospital() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const tabParam = searchParams.get("tab") || "dashboard";
-  const tab = TABS.some((t) => t.id === tabParam) ? tabParam : "dashboard";
+  const tabParam = searchParams.get("tab") || "home";
+  const tab = TABS.some((t) => t.id === tabParam) ? tabParam : "home";
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(true);
 
-  const go = useCallback((id) => setSearchParams({ tab: id }), [setSearchParams]);
+  const go = useCallback((id, extra = {}) => setSearchParams({ tab: id, ...extra }), [setSearchParams]);
 
   useEffect(() => {
     let alive = true;
@@ -2590,6 +3147,8 @@ export default function Hospital() {
           </button>
         ))}
       </div>
+      {tab === "home" && <RoleHomeTab go={go} />}
+      {tab === "journey" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} />}
       {tab === "dashboard" && <DashboardTab go={go} />}
       {tab === "front-office" && <FrontOfficeTab />}
       {tab === "opd" && <OpdTab />}

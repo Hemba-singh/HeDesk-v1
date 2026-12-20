@@ -35,6 +35,8 @@ import {
   HelpCircle,
   PlayCircle,
   Mail,
+  Home,
+  Waypoints,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import SearchPalette from "./SearchPalette";
@@ -66,6 +68,8 @@ const PROFILE_NAV = [
 // Clinic accounts keep ALL_NAV exactly as before.
 const HOSPITAL_ROLES = ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"];
 const HOSPITAL_NAV = [
+  { to: "/hospital?tab=home", label: "My Home", icon: Home, testid: "nav-hospital-home", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=journey", label: "Patient Journey", icon: Waypoints, testid: "nav-hospital-journey", roles: HOSPITAL_ROLES },
   { to: "/hospital?tab=dashboard", label: "Hospital Dashboard", icon: LayoutDashboard, testid: "nav-hospital-dashboard", roles: HOSPITAL_ROLES },
   { to: "/hospital?tab=front-office", label: "Front Office & UHID", icon: UserPlus, testid: "nav-hospital-front-office", roles: ["admin", "doctor", "receptionist", "nurse"] },
   { to: "/hospital?tab=opd", label: "OPD", icon: Stethoscope, testid: "nav-hospital-opd", roles: ["admin", "doctor", "receptionist", "nurse"] },
@@ -131,13 +135,13 @@ export default function AppLayout({ children }) {
 
   // NavLink's built-in active check ignores the query string, so every
   // /hospital?tab=... link would highlight at once. Compare the tab param
-  // explicitly (no tab param on /hospital means the dashboard tab).
+  // explicitly (no tab param on /hospital means the role home tab).
   const isNavActive = (item) => {
     const [path, query] = item.to.split("?");
     if (query) {
       if (location.pathname !== path) return false;
       const want = new URLSearchParams(query).get("tab");
-      const current = new URLSearchParams(location.search).get("tab") || "dashboard";
+      const current = new URLSearchParams(location.search).get("tab") || "home";
       return want === current;
     }
     return location.pathname === path || location.pathname.startsWith(`${path}/`);
