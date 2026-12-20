@@ -19,12 +19,6 @@ import {
   ListOrdered,
   Search,
   ChevronUp,
-  ChevronRight,
-  Landmark,
-  ClipboardList,
-  Wallet,
-  IndianRupee,
-  History,
   Pill,
   Building2,
   UserPlus,
@@ -73,69 +67,31 @@ const PROFILE_NAV = [
 // appointments/queue/patients/schedules/team/settings screens.
 // Clinic accounts keep ALL_NAV exactly as before.
 const HOSPITAL_ROLES = ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"];
-// GHIMS-style grouped modules (Patient / OPD / IPD / Billing / OT / Report /
-// HR / Hospital Account / Service Master / Hospital Setting), rendered as
-// expandable submenus in BoardUI style (white sidebar, slate/blue tokens).
-const HOSPITAL_GROUPS = [
-  { id: "home", label: "Home", icon: Home, items: [
-    { to: "/hospital?tab=home", label: "My Home", icon: Home, testid: "nav-hospital-home", roles: HOSPITAL_ROLES },
-    { to: "/hospital?tab=dashboard", label: "Hospital Dashboard", icon: LayoutDashboard, testid: "nav-hospital-dashboard", roles: HOSPITAL_ROLES },
-  ]},
-  { id: "patient", label: "Patient", icon: Users, items: [
-    { to: "/hospital?tab=front-office", label: "New Patient / Registration", icon: UserPlus, testid: "nav-hospital-front-office", roles: ["admin", "doctor", "receptionist", "nurse"] },
-    { to: "/hospital?tab=journey", label: "Patient Journey", icon: Waypoints, testid: "nav-hospital-journey", roles: HOSPITAL_ROLES },
-    { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
-    { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist", "nurse"] },
-    { to: "/queue", label: "Queue / Token", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  ]},
-  { id: "opd", label: "OPD", icon: Stethoscope, items: [
-    { to: "/hospital?tab=opd", label: "OPD Consultation", icon: Stethoscope, testid: "nav-hospital-opd", roles: ["admin", "doctor", "receptionist", "nurse"] },
-    { to: "/schedules", label: "Doctor Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor", "nurse", "lab_tech"] },
-  ]},
-  { id: "ipd", label: "IPD", icon: BedDouble, items: [
-    { to: "/hospital?tab=ipd", label: "IPD & Beds", icon: BedDouble, testid: "nav-hospital-ipd", roles: ["admin", "doctor", "receptionist", "nurse", "accountant"] },
-    { to: "/hospital?tab=nursing", label: "Nursing", icon: HeartPulse, testid: "nav-hospital-nursing", roles: ["admin", "doctor", "nurse"] },
-    { to: "/hospital?tab=emergency", label: "Emergency", icon: Siren, testid: "nav-hospital-emergency", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  ]},
-  { id: "billing", label: "Billing", icon: Receipt, items: [
-    { to: "/hospital?tab=billing&bill=opd", label: "OPD Ticket & Services Billing", icon: Stethoscope, testid: "nav-billing-opd", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=billing&bill=lab_radio", label: "Lab & Radio Billing", icon: FlaskConical, testid: "nav-billing-lab-radio", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=billing&bill=dues", label: "Bill Due Collection", icon: Wallet, testid: "nav-billing-dues", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=billing&bill=discount", label: "Discount Request", icon: IndianRupee, testid: "nav-billing-discount", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=billing&bill=shares", label: "Runner / Referral Share", icon: UsersRound, testid: "nav-billing-shares", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=billing&bill=advance", label: "Advance Deposit", icon: Wallet, testid: "nav-billing-advance", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=billing&bill=emergency", label: "EMG Final Billing", icon: Siren, testid: "nav-billing-emg", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=billing&bill=ip", label: "IP Final Billing", icon: BedDouble, testid: "nav-billing-ip", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=billing&bill=history", label: "Billing History", icon: History, testid: "nav-billing-history", roles: ["admin", "doctor", "receptionist", "accountant"] },
-    { to: "/hospital?tab=insurance", label: "Insurance / TPA Claims", icon: ShieldCheck, testid: "nav-hospital-insurance", roles: ["admin", "doctor", "receptionist", "accountant"] },
-  ]},
-  { id: "ot", label: "OT", icon: Scissors, items: [
-    { to: "/hospital?tab=ot", label: "Operation Theatre", icon: Scissors, testid: "nav-hospital-ot", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  ]},
-  { id: "diagnostics", label: "Lab, Pharmacy & Stores", icon: FlaskConical, items: [
-    { to: "/hospital?tab=lab", label: "Laboratory", icon: FlaskConical, testid: "nav-hospital-lab", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
-    { to: "/hospital?tab=radiology", label: "Radiology", icon: Scan, testid: "nav-hospital-radiology", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
-    { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
-    { to: "/hospital?tab=inventory", label: "Inventory / Central Stores", icon: Boxes, testid: "nav-hospital-inventory", roles: ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"] },
-  ]},
-  { id: "report", label: "Report", icon: BarChart3, items: [
-    { to: "/hospital?tab=mis", label: "MIS Reports", icon: BarChart3, testid: "nav-hospital-mis", roles: ["admin", "doctor", "accountant"] },
-    { to: "/hospital?tab=audit", label: "Audit Log", icon: ScrollText, testid: "nav-hospital-audit", roles: ["admin", "doctor", "accountant"] },
-  ]},
-  { id: "hr", label: "HR", icon: UsersRound, items: [
-    { to: "/team", label: "Team & Roles", icon: UsersRound, testid: "nav-hospital-team", roles: ["admin", "doctor"] },
-  ]},
-  { id: "account", label: "Hospital Account", icon: Landmark, items: [
-    { to: "/billing/upgrade", label: "Subscription & Plan", icon: CreditCard, testid: "nav-hospital-subscription", roles: ["admin", "doctor", "accountant"] },
-  ]},
-  { id: "masters", label: "Service Master", icon: ClipboardList, items: [
-    { to: "/hospital?tab=billing&bill=masters", label: "Tariffs & Packages", icon: ClipboardList, testid: "nav-billing-masters", roles: ["admin", "doctor", "receptionist", "accountant"] },
-  ]},
-  { id: "setting", label: "Hospital Setting", icon: SettingsIcon, items: [
-    { to: "/hospital?tab=settings", label: "Hospital Settings", icon: SettingsIcon, testid: "nav-hospital-settings", roles: ["admin", "doctor"] },
-  ]},
+const HOSPITAL_NAV = [
+  { to: "/hospital?tab=home", label: "My Home", icon: Home, testid: "nav-hospital-home", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=journey", label: "Patient Journey", icon: Waypoints, testid: "nav-hospital-journey", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=dashboard", label: "Hospital Dashboard", icon: LayoutDashboard, testid: "nav-hospital-dashboard", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=front-office", label: "New Patient / Front Office", icon: UserPlus, testid: "nav-hospital-front-office", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=opd", label: "OPD", icon: Stethoscope, testid: "nav-hospital-opd", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=ipd", label: "IPD & Beds", icon: BedDouble, testid: "nav-hospital-ipd", roles: ["admin", "doctor", "receptionist", "nurse", "accountant"] },
+  { to: "/hospital?tab=nursing", label: "Nursing", icon: HeartPulse, testid: "nav-hospital-nursing", roles: ["admin", "doctor", "nurse"] },
+  { to: "/hospital?tab=emergency", label: "Emergency", icon: Siren, testid: "nav-hospital-emergency", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=ot", label: "OT", icon: Scissors, testid: "nav-hospital-ot", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=lab", label: "Laboratory", icon: FlaskConical, testid: "nav-hospital-lab", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
+  { to: "/hospital?tab=radiology", label: "Radiology", icon: Scan, testid: "nav-hospital-radiology", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
+  { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
+  { to: "/hospital?tab=inventory", label: "Inventory", icon: Boxes, testid: "nav-hospital-inventory", roles: ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"] },
+  { to: "/hospital?tab=billing", label: "Billing", icon: Receipt, testid: "nav-hospital-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/hospital?tab=insurance", label: "Insurance", icon: ShieldCheck, testid: "nav-hospital-insurance", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/hospital?tab=mis", label: "MIS Reports", icon: BarChart3, testid: "nav-hospital-mis", roles: ["admin", "doctor", "accountant"] },
+  { to: "/hospital?tab=audit", label: "Audit", icon: ScrollText, testid: "nav-hospital-audit", roles: ["admin", "doctor", "accountant"] },
+  { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/queue", label: "Queue", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
+  { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor", "nurse", "lab_tech"] },
+  { to: "/team", label: "Team", icon: UsersRound, testid: "nav-hospital-team", roles: ["admin", "doctor"] },
+  { to: "/hospital?tab=settings", label: "Hospital Settings", icon: SettingsIcon, testid: "nav-hospital-settings", roles: ["admin", "doctor"] },
 ];
-const HOSPITAL_NAV = HOSPITAL_GROUPS.flatMap((g) => g.items);
 
 export default function AppLayout({ children }) {
   const { user, logout, setUser } = useAuth();
@@ -184,12 +140,9 @@ export default function AppLayout({ children }) {
     const [path, query] = item.to.split("?");
     if (query) {
       if (location.pathname !== path) return false;
-      const want = new URLSearchParams(query);
-      const current = new URLSearchParams(location.search);
-      if (want.get("tab") !== (current.get("tab") || "home")) return false;
-      const wantBill = want.get("bill");
-      if (wantBill) return wantBill === (current.get("bill") || "opd");
-      return true;
+      const want = new URLSearchParams(query).get("tab");
+      const current = new URLSearchParams(location.search).get("tab") || "home";
+      return want === current;
     }
     return location.pathname === path || location.pathname.startsWith(`${path}/`);
   };
@@ -203,19 +156,6 @@ export default function AppLayout({ children }) {
     (!user?.role || n.roles.includes(user.role)) &&
     !(n.to === "/pharmacy" && user?.features?.pharmacy === false)
   );
-
-  const visibleGroups = isHospital
-    ? HOSPITAL_GROUPS.map((g) => ({ ...g, items: g.items.filter((n) =>
-        (!user?.role || n.roles.includes(user.role)) &&
-        !(n.to === "/pharmacy" && user?.features?.pharmacy === false)) }))
-        .filter((g) => g.items.length > 0)
-    : [];
-  const activeGroupId = visibleGroups.find((g) => g.items.some((n) => isNavActive(n)))?.id;
-  const [openGroups, setOpenGroups] = useState({});
-  useEffect(() => {
-    if (activeGroupId) setOpenGroups((o) => ({ ...o, [activeGroupId]: true }));
-  }, [activeGroupId]);
-  const toggleGroup = (id) => setOpenGroups((o) => ({ ...o, [id]: !o[id] }));
 
   useEffect(() => {
     document.title = isHospital
@@ -274,35 +214,7 @@ export default function AppLayout({ children }) {
           <span className="flex-1 text-left">Search…</span>
           <kbd className="hidden lg:inline-flex items-center gap-0.5 text-[10px] font-mono text-slate-400 border border-slate-200 rounded px-1 py-0.5 bg-white">⌘K</kbd>
         </button>
-        {isHospital ? visibleGroups.map((group) => {
-          const open = !!openGroups[group.id];
-          const groupActive = group.items.some((n) => isNavActive(n));
-          return (
-            <div key={group.id} data-testid={`nav-group-${group.id}`}>
-              <button type="button" onClick={() => toggleGroup(group.id)}
-                aria-expanded={open} data-testid={`nav-group-toggle-${group.id}`}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] leading-5 transition-colors duration-150 ${
-                  groupActive ? "text-blue-700 font-semibold" : "font-medium text-slate-700 hover:bg-slate-100/80 hover:text-slate-900"}`}>
-                <group.icon className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} />
-                <span className="flex-1 text-left truncate">{group.label}</span>
-                <ChevronRight className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${open ? "rotate-90" : ""}`} />
-              </button>
-              {open && (
-                <div className="ml-[21px] pl-3 border-l border-slate-200/80 space-y-0.5 py-0.5">
-                  {group.items.map((item) => (
-                    <NavLink key={item.testid} to={item.to} data-testid={item.testid}
-                      aria-current={isNavActive(item) ? "page" : undefined}
-                      onClick={() => setMobileOpen(false)}
-                      className={`${navClass(item)} !px-2.5 !py-1.5 text-[13px]`}>
-                      <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
-                      <span className="truncate">{item.label}</span>
-                    </NavLink>
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        }) : navItems.map((item) => (
+        {navItems.map((item) => (
           <NavLink
             key={item.testid}
             to={item.to}
