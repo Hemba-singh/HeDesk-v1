@@ -30,6 +30,7 @@ from fastapi.responses import HTMLResponse
 from typing import Optional, Literal
 from pydantic import BaseModel, Field
 import html as html_lib
+import os
 import uuid
 import asyncio
 import jwt
