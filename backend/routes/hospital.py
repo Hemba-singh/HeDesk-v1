@@ -28,6 +28,14 @@ def _local_today(settings=None):
 def _id(p): return f"{p}_{uuid.uuid4().hex[:12]}"
 
 HOSPITAL_ROLES = ("admin","doctor","receptionist","nurse","pharmacist","lab_tech","accountant","super_admin")
+# Simple names staff use -> stored role. "reception" and "lab" are accepted
+# everywhere a role is read, so either spelling works.
+ROLE_ALIASES = {"reception": "receptionist", "lab": "lab_tech"}
+ROLE_LABELS = {"admin": "Admin", "doctor": "Doctor", "receptionist": "Reception",
+               "nurse": "Nurse", "pharmacist": "Pharmacist", "lab_tech": "Lab",
+               "accountant": "Accountant", "super_admin": "Super admin"}
+def normalize_role(role):
+    return ROLE_ALIASES.get(str(role or "").strip().lower(), role)
 # Module -> roles allowed to write. Admin/doctor can do everything clinical;
 # front desk, nursing, lab, pharmacy and accounts are scoped to their module.
 MODULE_ROLES = {
@@ -48,6 +56,38 @@ MODULE_ROLES = {
     "settings": ("admin","doctor"),
 }
 
+# Module -> roles allowed to READ (view lists/records). Wider than write
+# where front desk / nursing need to see status, but money (billing,
+# insurance, reports, audit) and clinical notes stay scoped. A role granted
+# write access in Settings > Roles can always read that module too.
+MODULE_READ_ROLES = {
+    "front_office": ("admin","doctor","receptionist","nurse","accountant"),
+    "opd": ("admin","doctor","nurse","receptionist"),
+    "ipd": ("admin","doctor","receptionist","nurse","accountant"),
+    "nursing": ("admin","doctor","nurse"),
+    "emergency": ("admin","doctor","receptionist","nurse"),
+    "ot": ("admin","doctor","nurse","receptionist"),
+    "lab": ("admin","doctor","lab_tech","nurse","receptionist"),
+    "radiology": ("admin","doctor","lab_tech","nurse","receptionist"),
+    "pharmacy": ("admin","doctor","pharmacist","nurse","receptionist"),
+    "inventory": ("admin","doctor","pharmacist","receptionist","accountant","lab_tech","nurse"),
+    "billing": ("admin","doctor","receptionist","accountant"),
+    "insurance": ("admin","doctor","receptionist","accountant"),
+    "mis": ("admin","doctor","accountant"),
+    "audit": ("admin","doctor","accountant"),
+    "settings": ("admin","doctor"),
+}
+
+def require_module_read(module: str):
+    async def _guard(user: dict = Depends(require_hospital)):
+        settings = await _hospital_settings(user["clinic_id"])
+        write_roles = (settings.get("roles") or {}).get("module_roles", {}).get(module, MODULE_ROLES[module])
+        roles = tuple(MODULE_READ_ROLES[module]) + tuple(write_roles) + ("admin", "super_admin")
+        if normalize_role(user.get("role")) not in roles:
+            raise HTTPException(403, f"Your role cannot access {module.replace('_',' ')}")
+        return user
+    return _guard
+
 def require_module(module: str):
     async def _guard(user: dict = Depends(require_hospital)):
         # Hospital-configured role matrix (Settings > Roles) overrides the
@@ -55,12 +95,13 @@ def require_module(module: str):
         # hospital out of its own system.
         settings = await _hospital_settings(user["clinic_id"])
         roles = (settings.get("roles") or {}).get("module_roles", {}).get(module, MODULE_ROLES[module])
-        if user.get("role") not in tuple(roles) + ("admin", "super_admin"):
+        if normalize_role(user.get("role")) not in tuple(roles) + ("admin", "super_admin"):
             raise HTTPException(403, f"Your role cannot access {module.replace('_',' ')}")
         return user
     return _guard
 
 async def require_hospital(user: dict = Depends(get_current_user)):
+    user["role"] = normalize_role(user.get("role"))
     if user.get("role") not in HOSPITAL_ROLES:
         raise HTTPException(403, "Insufficient permissions")
     if user.get("clinic_id") == "super":
@@ -185,6 +226,7 @@ def _validate_settings(settings):
             raise HTTPException(400, f"Roles for {module} must be a list")
         if module not in MODULE_ROLES:
             raise HTTPException(400, f"Unknown module in role settings: {module}")
+        roles[:] = [normalize_role(r) for r in roles]
         bad = [r for r in roles if r not in valid_roles]
         if bad:
             raise HTTPException(400, f"Unknown role(s) for {module}: {', '.join(bad)}")
@@ -268,7 +310,7 @@ async def create_ward(body: WardIn, user: dict = Depends(require_module("setting
     await db.hospital_wards.insert_one(dict(doc)); await log_audit(user,"hospital.ward","ward",doc["ward_id"],{"name":doc["name"]}); return doc
 
 @api_router.get("/hospital/wards")
-async def list_wards(user: dict = Depends(require_hospital)):
+async def list_wards(user: dict = Depends(require_module_read("ipd"))):
     items=await db.hospital_wards.find({"clinic_id":user["clinic_id"]},{"_id":0}).to_list(200)
     return {"items":items}
 
@@ -280,7 +322,7 @@ async def create_bed(body: BedIn, user: dict = Depends(require_module("settings"
     await db.hospital_beds.insert_one(dict(doc)); await log_audit(user,"hospital.bed","bed",doc["bed_id"],{"label":doc["label"]}); return doc
 
 @api_router.get("/hospital/bed-board")
-async def bed_board(user: dict = Depends(require_hospital)):
+async def bed_board(user: dict = Depends(require_module_read("ipd"))):
     cid=user["clinic_id"]
     wards=await db.hospital_wards.find({"clinic_id":cid},{"_id":0}).to_list(200)
     beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0}).to_list(1000)
@@ -351,7 +393,7 @@ async def admit(body:AdmissionIn, user:dict=Depends(require_module("ipd"))):
     return doc
 
 @api_router.get("/hospital/admissions")
-async def list_admissions(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_admissions(status:Optional[str]=Query(None), user:dict=Depends(require_module_read("ipd"))):
     q={"clinic_id":user["clinic_id"]}
     if status: q["status"]=status
     items=await db.hospital_admissions.find(q,{"_id":0}).sort("admitted_at",-1).to_list(500)
@@ -469,7 +511,7 @@ async def nursing_note(body:NoteIn, user:dict=Depends(require_module("nursing"))
     await db.hospital_nursing_notes.insert_one(dict(doc)); await log_audit(user,"hospital.nursing_note","admission",body.admission_id,{}); return doc
 
 @api_router.get("/hospital/nursing/notes")
-async def list_notes(admission_id:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_notes(admission_id:Optional[str]=Query(None), user:dict=Depends(require_module_read("nursing"))):
     q={"clinic_id":user["clinic_id"]}
     if admission_id: q["admission_id"]=admission_id
     items=await db.hospital_nursing_notes.find(q,{"_id":0}).sort("created_at",-1).to_list(200)
@@ -482,7 +524,7 @@ async def triage(body:TriageIn, user:dict=Depends(require_module("emergency"))):
     await db.hospital_emergency.insert_one(dict(doc)); await log_audit(user,"hospital.triage","emergency",doc["triage_id"],{"triage":body.triage,"mlc":body.mlc}); return doc
 
 @api_router.get("/hospital/emergency")
-async def list_er(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_er(status:Optional[str]=Query(None), user:dict=Depends(require_module_read("emergency"))):
     q={"clinic_id":user["clinic_id"],
        "status":status if status else {"$in":["waiting","stabilising"]}}
     items=await db.hospital_emergency.find(q,{"_id":0}).sort("created_at",1).to_list(200)
@@ -496,7 +538,7 @@ async def ot_book(body:OTIn, user:dict=Depends(require_module("ot"))):
     await db.hospital_ot_bookings.insert_one(dict(doc)); await log_audit(user,"hospital.ot_book","ot_booking",doc["ot_id"],{"procedure":body.procedure}); return doc
 
 @api_router.get("/hospital/ot/bookings")
-async def ot_list(user:dict=Depends(require_hospital)):
+async def ot_list(user:dict=Depends(require_module_read("ot"))):
     items=await db.hospital_ot_bookings.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("scheduled_at",1).to_list(200)
     return {"items":items}
 
@@ -538,12 +580,12 @@ async def lab_order(body:OrderIn, user:dict=Depends(require_module("lab"))):
 async def rad_order(body:OrderIn, user:dict=Depends(require_module("radiology"))):
     return await _order("hospital_radiology_orders","rad",body,user)
 @api_router.get("/hospital/lab/orders")
-async def lab_list(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def lab_list(status:Optional[str]=Query(None), user:dict=Depends(require_module_read("lab"))):
     q={"clinic_id":user["clinic_id"]}
     if status: q["status"]=status
     return {"items":await db.hospital_lab_orders.find(q,{"_id":0}).sort("created_at",-1).to_list(200)}
 @api_router.get("/hospital/radiology/orders")
-async def rad_list(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def rad_list(status:Optional[str]=Query(None), user:dict=Depends(require_module_read("radiology"))):
     q={"clinic_id":user["clinic_id"]}
     if status: q["status"]=status
     return {"items":await db.hospital_radiology_orders.find(q,{"_id":0}).sort("created_at",-1).to_list(200)}
@@ -555,7 +597,7 @@ async def claim(body:ClaimIn, user:dict=Depends(require_module("insurance"))):
          "patient_id":adm_doc.get("patient_id"),"patient_name":adm_doc.get("patient_name"),"created_at":_now()}
     await db.hospital_insurance_claims.insert_one(dict(doc)); await log_audit(user,"hospital.claim","claim",doc["claim_id"],{"insurer":body.insurer}); return doc
 @api_router.get("/hospital/insurance/claims")
-async def claims(user:dict=Depends(require_hospital)):
+async def claims(user:dict=Depends(require_module_read("insurance"))):
     return {"items":await db.hospital_insurance_claims.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("created_at",-1).to_list(200)}
 
 # ================= HMS MVP modules =================
@@ -615,10 +657,15 @@ async def hospital_permissions(user:dict=Depends(require_hospital)):
     settings=await _hospital_settings(user["clinic_id"])
     module_roles={m:list(settings["roles"]["module_roles"].get(m, roles))
                   for m,roles in MODULE_ROLES.items()}
-    return {"role":user.get("role"),
-            "modules":{m:(user.get("role") in tuple(roles)+("admin","super_admin"))
+    role = normalize_role(user.get("role"))
+    return {"role":role, "role_label":ROLE_LABELS.get(role, role),
+            "roles":[{"id":r,"label":ROLE_LABELS[r]} for r in HOSPITAL_ROLES if r != "super_admin"],
+            "modules":{m:(role in tuple(roles)+("admin","super_admin"))
                        for m,roles in module_roles.items()},
-            "module_roles":module_roles}
+            "read_modules":{m:(role in tuple(MODULE_READ_ROLES[m])+tuple(module_roles[m])+("admin","super_admin"))
+                            for m in MODULE_ROLES},
+            "module_roles":module_roles,
+            "module_read_roles":{m:list(r) for m,r in MODULE_READ_ROLES.items()}}
 
 @api_router.get("/hospital/audit")
 async def hospital_audit(limit:int=Query(100,ge=1,le=500), user:dict=Depends(require_module("audit"))):
@@ -985,7 +1032,7 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
     return {"patient":patient,"token":token,"is_new_patient":is_new_patient,"duplicate_reused":duplicate_reused}
 
 @api_router.get("/hospital/tokens")
-async def list_tokens(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_tokens(status:Optional[str]=Query(None), user:dict=Depends(require_module_read("front_office"))):
     q={"clinic_id":user["clinic_id"],
        "date":_local_today(await _hospital_settings(user["clinic_id"]))}
     if status: q["status"]=status
@@ -1021,7 +1068,7 @@ async def backfill_uhid(user:dict=Depends(require_module("settings"))):
     return {"ok":True,"assigned":len(missing)}
 
 @api_router.get("/hospital/patients/{patient_id}/emr")
-async def patient_emr(patient_id:str, user:dict=Depends(require_hospital)):
+async def patient_emr(patient_id:str, user:dict=Depends(require_module_read("opd"))):
     """Longitudinal EMR timeline for one UHID across every department."""
     cid=user["clinic_id"]; patient=await _patient(cid,patient_id)
     async def rows(coll,sort="created_at"):
@@ -1059,7 +1106,7 @@ async def record_vitals(body:VitalsIn, user:dict=Depends(require_module("opd")))
     return doc
 
 @api_router.get("/hospital/opd/vitals")
-async def list_vitals(patient_id:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_vitals(patient_id:Optional[str]=Query(None), user:dict=Depends(require_module_read("opd"))):
     q={"clinic_id":user["clinic_id"]}
     if patient_id: q["patient_id"]=patient_id
     return {"items":await db.hospital_vitals.find(q,{"_id":0}).sort("created_at",-1).to_list(100)}
@@ -1117,7 +1164,7 @@ async def create_consultation(body:ConsultationIn, user:dict=Depends(require_mod
     return {**doc,"lab_order_ids":lab_ids,"radiology_order_ids":rad_ids,"prescription_id":prescription_id}
 
 @api_router.get("/hospital/opd/consultations")
-async def list_consultations(patient_id:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_consultations(patient_id:Optional[str]=Query(None), user:dict=Depends(require_module_read("opd"))):
     q={"clinic_id":user["clinic_id"]}
     if patient_id: q["patient_id"]=patient_id
     return {"items":await db.hospital_consultations.find(q,{"_id":0}).sort("created_at",-1).to_list(200)}
@@ -1155,7 +1202,7 @@ async def _nursing_list(coll,admission_id,user):
 async def create_mar(body:MarIn, user:dict=Depends(require_module("nursing"))):
     return await _nursing_create("hospital_mar","mar",body,user,"hospital.mar")
 @api_router.get("/hospital/nursing/mar")
-async def list_mar(admission_id:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_mar(admission_id:Optional[str]=Query(None), user:dict=Depends(require_module_read("nursing"))):
     return await _nursing_list("hospital_mar",admission_id,user)
 @api_router.patch("/hospital/nursing/mar/{mar_id}")
 async def update_mar(mar_id:str, body:MarUpdate, user:dict=Depends(require_module("nursing"))):
@@ -1169,7 +1216,7 @@ async def update_mar(mar_id:str, body:MarUpdate, user:dict=Depends(require_modul
 async def create_handover(body:HandoverIn, user:dict=Depends(require_module("nursing"))):
     return await _nursing_create("hospital_handovers","handover",body,user,"hospital.handover",False)
 @api_router.get("/hospital/nursing/handovers")
-async def list_handovers(user:dict=Depends(require_hospital)):
+async def list_handovers(user:dict=Depends(require_module_read("nursing"))):
     return await _nursing_list("hospital_handovers",None,user)
 @api_router.post("/hospital/nursing/fluid")
 async def create_fluid(body:FluidIn, user:dict=Depends(require_module("nursing"))):
@@ -1178,13 +1225,13 @@ async def create_fluid(body:FluidIn, user:dict=Depends(require_module("nursing")
     await db.hospital_fluid.update_one({"fluid_id":doc["fluid_id"]},{"$set":{"balance_ml":doc["balance_ml"]}})
     return doc
 @api_router.get("/hospital/nursing/fluid")
-async def list_fluid(admission_id:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_fluid(admission_id:Optional[str]=Query(None), user:dict=Depends(require_module_read("nursing"))):
     return await _nursing_list("hospital_fluid",admission_id,user)
 @api_router.post("/hospital/nursing/rounds")
 async def create_round(body:RoundIn, user:dict=Depends(require_module("nursing"))):
     return await _nursing_create("hospital_rounds","round",body,user,"hospital.round")
 @api_router.get("/hospital/nursing/rounds")
-async def list_rounds(admission_id:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+async def list_rounds(admission_id:Optional[str]=Query(None), user:dict=Depends(require_module_read("nursing"))):
     return await _nursing_list("hospital_rounds",admission_id,user)
 
 # ---- Emergency workflow: triage -> stabilise -> admit/discharge/refer ----
@@ -1325,7 +1372,7 @@ class GrnIn(BaseModel):
 async def create_inventory_item(body:InventoryItemIn, user:dict=Depends(require_module("inventory"))):
     return await _master_create("hospital_inventory_items","item",body,user,"hospital.inventory_item")
 @api_router.get("/hospital/inventory/items")
-async def list_inventory_items(user:dict=Depends(require_hospital)):
+async def list_inventory_items(user:dict=Depends(require_module_read("inventory"))):
     items=await db.hospital_inventory_items.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("name",1).to_list(500)
     stock=await db.hospital_stock.find({"clinic_id":user["clinic_id"]},{"_id":0}).to_list(2000)
     for i in items:
@@ -1342,7 +1389,7 @@ async def add_stock(body:StockIn, user:dict=Depends(require_module("inventory"))
     await log_audit(user,"hospital.stock_in","inventory_item",body.item_id,{"quantity":body.quantity,"store":body.store})
     return doc
 @api_router.get("/hospital/inventory/stock")
-async def list_stock(user:dict=Depends(require_hospital)):
+async def list_stock(user:dict=Depends(require_module_read("inventory"))):
     return {"items":await db.hospital_stock.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("expiry_date",1).to_list(2000)}
 
 @api_router.post("/hospital/inventory/issue")
@@ -1379,7 +1426,7 @@ async def create_indent(body:IndentIn, user:dict=Depends(require_module("invento
     await log_audit(user,"hospital.indent","indent",doc["indent_id"],{"department":body.department})
     return doc
 @api_router.get("/hospital/inventory/indents")
-async def list_indents(user:dict=Depends(require_hospital)):
+async def list_indents(user:dict=Depends(require_module_read("inventory"))):
     return {"items":await db.hospital_indents.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("created_at",-1).to_list(200)}
 
 @api_router.post("/hospital/inventory/purchase-orders")
@@ -1390,7 +1437,7 @@ async def create_po(body:PurchaseOrderIn, user:dict=Depends(require_module("inve
     await log_audit(user,"hospital.purchase_order","purchase_order",doc["po_id"],{"supplier":body.supplier})
     return doc
 @api_router.get("/hospital/inventory/purchase-orders")
-async def list_pos(user:dict=Depends(require_hospital)):
+async def list_pos(user:dict=Depends(require_module_read("inventory"))):
     return {"items":await db.hospital_purchase_orders.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("created_at",-1).to_list(200)}
 
 @api_router.post("/hospital/inventory/purchase-orders/{po_id}/grn")
@@ -1409,7 +1456,7 @@ async def receive_grn(po_id:str, body:GrnIn, user:dict=Depends(require_module("i
     return {"ok":True,"po_id":po_id,"received":received}
 
 @api_router.get("/hospital/inventory/alerts")
-async def inventory_alerts(user:dict=Depends(require_hospital)):
+async def inventory_alerts(user:dict=Depends(require_module_read("inventory"))):
     cid=user["clinic_id"]
     items=(await list_inventory_items(user))["items"]
     expiry_days=int((await _hospital_settings(cid))["pharmacy"].get("expiry_alert_days") or 90)

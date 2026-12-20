@@ -354,7 +354,7 @@ function PatientActionScreen({ patient, go, onDone, heading = "What next?" }) {
   );
 }
 
-function PatientContextBar({ patient, go, onClear }) {
+function PatientContextBar({ patient, go, onClear, canTab }) {
   if (!patient?.patient_id) return null;
   const meta = [
     patient.uhid && `UHID ${patient.uhid}`,
@@ -373,7 +373,7 @@ function PatientContextBar({ patient, go, onClear }) {
           {meta && <div className="text-xs text-slate-600">{meta}</div>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {[["opd","OPD"],["lab","Lab"],["radiology","Radiology"],["ipd","Admit"],["billing","Billing"],["journey","Record"]].map(([t,label]) => (
+          {[["opd","OPD"],["lab","Lab"],["radiology","Radiology"],["ipd","Admit"],["billing","Billing"],["journey","Record"]].filter(([t]) => !canTab || canTab(t)).map(([t,label]) => (
             <Button key={t} size="sm" variant={t==="opd" ? "default" : "outline"}
               data-testid={`patient-go-${t}`} onClick={() => go(t, t==="billing" ? { bill: "opd" } : {})}>{label}</Button>
           ))}
@@ -4011,12 +4011,23 @@ const TABS = [
   { id: "settings", label: "Settings", icon: SettingsIcon },
 ];
 
+// Tab -> RBAC module (backend /hospital/permissions read_modules).
+// Dashboard + Patient are for every hospital role; money/clinical tabs hide
+// for roles without access. Backend still enforces every API call.
+const TAB_MODULE = {
+  "front-office": "front_office", opd: "opd", ipd: "ipd", nursing: "nursing",
+  emergency: "emergency", ot: "ot", lab: "lab", radiology: "radiology",
+  pharmacy: "pharmacy", inventory: "inventory", billing: "billing",
+  insurance: "insurance", mis: "mis", audit: "audit", settings: "settings",
+};
+
 export default function Hospital() {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTabParam = searchParams.get("tab") || "home";
   const tabParam = rawTabParam === "dashboard" ? "home" : rawTabParam; // Overview merged into Dashboard
   const tab = TABS.some((t) => t.id === tabParam) ? tabParam : "home";
   const [locked, setLocked] = useState(false);
+  const [perms, setPerms] = useState(null); // null = not loaded yet
   const [checking, setChecking] = useState(true);
   const [enriched, setEnriched] = useState(null);
   const [showMore, setShowMore] = useState(false);
@@ -4081,6 +4092,7 @@ export default function Hospital() {
 
   useEffect(() => {
     let alive = true;
+    api.get("/hospital/permissions").then(({ data }) => { if (alive) setPerms(data); }).catch(() => {});
     api.get("/hospital/status")
       .then(() => { if (alive) setLocked(false); })
       .catch((e) => {
@@ -4105,10 +4117,17 @@ export default function Hospital() {
     </div>
   );
 
+  const canTab = (id) => {
+    const mod = TAB_MODULE[id];
+    if (!mod || !perms?.read_modules) return true; // home/patient, or perms not loaded (backend enforces)
+    return !!perms.read_modules[mod];
+  };
+  const visibleTabs = TABS.filter((t) => canTab(t.id));
+  const tabDenied = !canTab(tab);
   const active = TABS.find((t) => t.id === tab);
   const FAST = ["home", "front-office", "journey", "opd", "billing", "emergency"];
-  const fastTabs = TABS.filter((t) => FAST.includes(t.id));
-  const moreTabs = TABS.filter((t) => !FAST.includes(t.id));
+  const fastTabs = visibleTabs.filter((t) => FAST.includes(t.id));
+  const moreTabs = visibleTabs.filter((t) => !FAST.includes(t.id));
   return (
     <div className="p-4 sm:p-6 lg:p-10 max-w-7xl mx-auto fade-in" data-testid="hospital-page">
       <div className="mb-5">
@@ -4141,24 +4160,32 @@ export default function Hospital() {
           </button>
         ))}
       </div>
-      <PatientContextBar patient={patientContext} go={go} onClear={clearPatient} />
-      {tab === "home" && (<div className="space-y-6"><RoleHomeTab go={go} /><DashboardTab go={go} /></div>)}
-      {tab === "journey" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} onPatient={setPatientContext} />}
-      {tab === "front-office" && <FrontOfficeTab go={go} onPatient={setPatientContext} onDone={clearPatient} />}
-      {tab === "opd" && <OpdTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
-      {tab === "ipd" && <IpdTab patientContext={patientContext} onPatient={setPatientContext} />}
-      {tab === "nursing" && <NursingTab />}
-      {tab === "emergency" && <EmergencyTab patientContext={patientContext} />}
-      {tab === "ot" && <OtTab />}
-      {tab === "lab" && <LabTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
-      {tab === "radiology" && <RadiologyTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
-      {tab === "pharmacy" && <PharmacyTab />}
-      {tab === "inventory" && <InventoryTab />}
-      {tab === "billing" && <BillingTab go={go} patientContext={patientContext} onPatient={setPatientContext} initialSection={searchParams.get("bill") || "opd"} />}
-      {tab === "insurance" && <InsuranceTab />}
-      {tab === "mis" && <MisTab />}
-      {tab === "audit" && <AuditTab />}
-      {tab === "settings" && <SettingsTab />}
+      <PatientContextBar patient={patientContext} go={go} onClear={clearPatient} canTab={canTab} />
+      {tabDenied && (
+        <Card data-testid="hospital-tab-denied"><CardContent className="p-8 text-center">
+          <ShieldCheck className="w-8 h-8 mx-auto mb-3 text-slate-400" />
+          <div className="font-semibold text-slate-900">No access to {active?.label}</div>
+          <p className="text-sm text-slate-500 mt-1">Your role{perms?.role_label ? ` (${perms.role_label})` : ""} cannot open this section. Ask your admin if you need it.</p>
+          <Button className="mt-4" onClick={() => go("home")}>Go to Dashboard</Button>
+        </CardContent></Card>
+      )}
+      {!tabDenied && tab === "home" && (<div className="space-y-6"><RoleHomeTab go={go} /><DashboardTab go={go} /></div>)}
+      {!tabDenied && tab === "journey" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} onPatient={setPatientContext} />}
+      {!tabDenied && tab === "front-office" && <FrontOfficeTab go={go} onPatient={setPatientContext} onDone={clearPatient} />}
+      {!tabDenied && tab === "opd" && <OpdTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
+      {!tabDenied && tab === "ipd" && <IpdTab patientContext={patientContext} onPatient={setPatientContext} />}
+      {!tabDenied && tab === "nursing" && <NursingTab />}
+      {!tabDenied && tab === "emergency" && <EmergencyTab patientContext={patientContext} />}
+      {!tabDenied && tab === "ot" && <OtTab />}
+      {!tabDenied && tab === "lab" && <LabTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
+      {!tabDenied && tab === "radiology" && <RadiologyTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
+      {!tabDenied && tab === "pharmacy" && <PharmacyTab />}
+      {!tabDenied && tab === "inventory" && <InventoryTab />}
+      {!tabDenied && tab === "billing" && <BillingTab go={go} patientContext={patientContext} onPatient={setPatientContext} initialSection={searchParams.get("bill") || "opd"} />}
+      {!tabDenied && tab === "insurance" && <InsuranceTab />}
+      {!tabDenied && tab === "mis" && <MisTab />}
+      {!tabDenied && tab === "audit" && <AuditTab />}
+      {!tabDenied && tab === "settings" && <SettingsTab />}
     </div>
   );
 }
