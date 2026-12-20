@@ -1,0 +1,104 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { api, formatINR, formatApiErrorDetail } from "../../lib/api";
+import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
+import { Badge } from "../../components/ui/badge";
+import { Building2, BedDouble, Loader2 } from "lucide-react";
+import { toast } from "sonner";
+
+export default function Hospital() {
+  const [board, setBoard] = useState({ wards: [], beds: [], summary: {} });
+  const [admissions, setAdmissions] = useState([]);
+  const [locked, setLocked] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [wardName, setWardName] = useState("");
+  const [bedLabel, setBedLabel] = useState("");
+  const [bedRate, setBedRate] = useState("");
+  const [admit, setAdmit] = useState({ patient_id: "", bed_id: "", diagnosis: "", deposit: "" });
+
+  const load = useCallback(async () => {
+    try {
+      const [b, a] = await Promise.all([api.get("/hospital/bed-board"), api.get("/hospital/admissions", { params: { status: "admitted" } })]);
+      setBoard(b.data); setAdmissions(a.data.items || []); setLocked(false);
+    } catch (e) {
+      if (e?.response?.status === 402) setLocked(true);
+      else toast.error(formatApiErrorDetail(e?.response?.data?.detail) || "Could not load hospital");
+    } finally { setLoading(false); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const post = async (url, body, msg) => {
+    try { await api.post(url, body); toast.success(msg); load(); }
+    catch (e) { toast.error(formatApiErrorDetail(e?.response?.data?.detail) || "Failed"); }
+  };
+
+  if (loading) return <div className="flex justify-center py-16"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div>;
+  if (locked) return (
+    <div className="p-6 lg:p-10 max-w-3xl mx-auto" data-testid="hospital-locked">
+      <h1 className="text-3xl font-bold mb-3">Hospital management</h1>
+      <p className="text-slate-600 mb-6">Beds, admissions, IPD billing, discharge, nursing, OT, lab and insurance — at clinic price.</p>
+      <Card><CardContent className="p-8">
+        <div className="text-4xl font-bold">₹1,399<span className="text-base text-slate-500">/month</span></div>
+        <div className="text-emerald-700 text-sm mt-2">Annual ₹13,990 — pay for 10 months, get 12.</div>
+        <Button className="mt-6" onClick={() => (window.location.href = "/billing/upgrade")}>Upgrade to Hospital</Button>
+      </CardContent></Card>
+    </div>
+  );
+
+  const available = board.beds.filter((b) => b.status === "available");
+  return (
+    <div className="p-4 sm:p-6 lg:p-10 max-w-7xl mx-auto fade-in" data-testid="hospital-page">
+      <div className="mb-6">
+        <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2 flex items-center gap-2"><Building2 className="w-3.5 h-3.5" /> Hospital</div>
+        <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>Beds & admissions</h1>
+        <p className="text-sm text-slate-500 mt-1">{board.summary.available || 0} available · {board.summary.occupied || 0} occupied · {admissions.length} admitted</p>
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-4 mb-6">
+        <Card><CardHeader><CardTitle className="text-base">Add ward</CardTitle></CardHeader><CardContent className="flex gap-2">
+          <Input placeholder="Ward name" value={wardName} onChange={(e) => setWardName(e.target.value)} />
+          <Button onClick={() => post("/hospital/wards", { name: wardName }, "Ward added")}>Add</Button>
+        </CardContent></Card>
+        <Card><CardHeader><CardTitle className="text-base">Add bed</CardTitle></CardHeader><CardContent className="flex gap-2">
+          <Input placeholder="Bed label" value={bedLabel} onChange={(e) => setBedLabel(e.target.value)} />
+          <Input placeholder="₹/day" type="number" value={bedRate} onChange={(e) => setBedRate(e.target.value)} />
+          <Button disabled={!board.wards.length} onClick={() => post("/hospital/beds", { ward_id: board.wards[0].ward_id, label: bedLabel, daily_rate: Number(bedRate || 0) }, "Bed added")}>Add</Button>
+        </CardContent></Card>
+        <Card><CardHeader><CardTitle className="text-base">Admit patient</CardTitle></CardHeader><CardContent className="space-y-2">
+          <Input placeholder="Patient ID" value={admit.patient_id} onChange={(e) => setAdmit({ ...admit, patient_id: e.target.value })} />
+          <select className="w-full border rounded-md h-10 px-2" value={admit.bed_id} onChange={(e) => setAdmit({ ...admit, bed_id: e.target.value })}>
+            <option value="">Select available bed</option>
+            {available.map((b) => <option key={b.bed_id} value={b.bed_id}>{b.label} · {formatINR(b.daily_rate)}/day</option>)}
+          </select>
+          <Input placeholder="Diagnosis" value={admit.diagnosis} onChange={(e) => setAdmit({ ...admit, diagnosis: e.target.value })} />
+          <Button className="w-full" onClick={() => post("/hospital/admissions", { ...admit, deposit: Number(admit.deposit || 0) }, "Patient admitted")}>Admit</Button>
+        </CardContent></Card>
+      </div>
+
+      <h2 className="font-semibold mb-3 flex items-center gap-2"><BedDouble className="w-4 h-4" /> Bed board</h2>
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 mb-8">
+        {board.beds.map((b) => (
+          <Card key={b.bed_id} className={b.status === "available" ? "border-emerald-200" : b.status === "occupied" ? "border-blue-300" : "border-amber-200"}>
+            <CardContent className="p-4"><div className="font-semibold">{b.label}</div>
+              <div className="text-xs text-slate-500">{b.bed_type} · {formatINR(b.daily_rate)}/day</div>
+              <Badge variant="outline" className="mt-2">{b.status}</Badge></CardContent>
+          </Card>
+        ))}
+        {!board.beds.length && <p className="text-sm text-slate-500">No beds yet — add a ward, then beds.</p>}
+      </div>
+
+      <h2 className="font-semibold mb-3">Currently admitted</h2>
+      <div className="space-y-2">
+        {admissions.map((a) => (
+          <Card key={a.admission_id}><CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div><div className="font-semibold">{a.patient_name}</div>
+              <div className="text-xs text-slate-500">{a.diagnosis || "—"} · {a.department || ""} · admitted {new Date(a.admitted_at).toLocaleString()}</div></div>
+            <Button variant="outline" onClick={() => post(`/hospital/admissions/${a.admission_id}/discharge`, { discharge_type: "discharge", summary: "" }, "Discharged")}>Discharge</Button>
+          </CardContent></Card>
+        ))}
+        {!admissions.length && <p className="text-sm text-slate-500">No active admissions.</p>}
+      </div>
+    </div>
+  );
+}

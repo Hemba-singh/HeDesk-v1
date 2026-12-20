@@ -24,6 +24,13 @@ const PLAN_FEATURES = {
     "1 doctor account",
     "Email support",
   ],
+  hospital: [
+    "Everything in Pro",
+    "IPD beds & ward board",
+    "Admissions, transfer & discharge",
+    "IPD billing & deposits",
+    "Nursing, OT, lab & insurance",
+  ],
   pro: [
     "Everything in Basic",
     "Unlimited doctor accounts",
@@ -379,3 +386,4 @@ export default function BillingUpgrade() {
     </div>
   );
 }
+

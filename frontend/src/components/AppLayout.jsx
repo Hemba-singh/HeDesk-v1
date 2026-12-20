@@ -19,6 +19,7 @@ import {
   Search,
   ChevronUp,
   Pill,
+  Building2,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import SearchPalette from "./SearchPalette";
@@ -33,6 +34,7 @@ const ALL_NAV = [
   { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor"] },
   { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor", "receptionist"] },
   { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/hospital", label: "Hospital", icon: Building2, testid: "nav-hospital", roles: ["admin", "doctor", "receptionist"] },
 ];
 
 // Account-level links, shown inside the expandable profile menu at the bottom of the sidebar
@@ -228,3 +230,4 @@ export default function AppLayout({ children }) {
     </div>
   );
 }
+

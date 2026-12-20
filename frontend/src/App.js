@@ -28,6 +28,7 @@ import Schedules from "./pages/Schedules";
 import Reports from "./pages/Reports";
 import Queue from "./pages/Queue";
 import Pharmacy from "./pages/Pharmacy";
+import Hospital from "./pages/hospital/Hospital";
 import PublicInvoice from "./pages/PublicInvoice";
 import MicrositeLayout from "./pages/microsite/MicrositeLayout";
 import MicrositeHome from "./pages/microsite/MicrositeHome";
@@ -265,6 +266,16 @@ function AppRouter() {
         }
       />
       <Route
+        path="/hospital"
+        element={
+          <ProtectedRoute>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+              <AppLayout><Hospital /></AppLayout>
+            </RoleGuard>
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/settings"
         element={
           <ProtectedRoute>
@@ -314,3 +325,4 @@ function App() {
 }
 
 export default App;
+
