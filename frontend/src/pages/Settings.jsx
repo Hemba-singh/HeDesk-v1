@@ -14,7 +14,7 @@ import {
 } from "../components/ui/select";
 import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 
 const THEME_PRESETS = [
   { key: "classic", label: "Classic", desc: "Solid header band with clinic name. Safe, professional." },

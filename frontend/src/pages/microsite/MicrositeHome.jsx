@@ -4,7 +4,7 @@ import { useMicrositeContext } from "./MicrositeLayout";
 import { Card, CardContent } from "../../components/ui/card";
 import { Calendar, ShieldCheck, Clock, Heart, ArrowRight, MapPin, Phone, Star } from "lucide-react";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 
 export default function MicrositeHome() {
   const { clinic, slug, basePath, primary } = useMicrositeContext();

@@ -61,7 +61,7 @@ import {
   DropdownMenuTrigger,
 } from "../components/ui/dropdown-menu";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 import PrescriptionView from "../components/PrescriptionView";
 
 export default function PatientDetail() {

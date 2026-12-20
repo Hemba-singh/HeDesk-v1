@@ -20,7 +20,7 @@ import { toast } from "sonner";
 import UpiQrDialog from "../components/UpiQrDialog";
 import { buildWhatsAppLink, TEMPLATES, wa } from "../lib/whatsapp";
 
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 
 const METHODS = [
   { key: "cash", label: "Cash", icon: Banknote, color: "text-emerald-600 bg-emerald-50 border-emerald-200" },
