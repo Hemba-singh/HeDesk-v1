@@ -13,6 +13,7 @@ import {
   Settings,
   ShieldCheck,
   Users,
+  Gift,
 } from "lucide-react";
 import { padminApi, setPadminToken, formatApiErrorDetail, formatINR } from "../lib/api";
 import { toast } from "sonner";
@@ -59,14 +60,28 @@ export default function PlatformAdmin() {
   const [manualReference, setManualReference] = useState("");
   const [note, setNote] = useState("");
   const [sessions, setSessions] = useState([]);
+  const [referrals, setReferrals] = useState(null);
+  const [typeFilter, setTypeFilter] = useState("");
+  const [stateFilter, setStateFilter] = useState("");
+  const [planFilter, setPlanFilter] = useState("");
+  const [manualPlan, setManualPlan] = useState("");
+  const [manualDays, setManualDays] = useState(30);
 
   const loadDashboard = async () => {
     const { data } = await padminApi.get("/padmin/dashboard");
     setDashboard(data);
   };
-  const loadClinics = async (q = "") => {
-    const { data } = await padminApi.get("/padmin/clinics", { params: { q, limit: 100 } });
+  const loadClinics = async (q = search) => {
+    const params = { q, limit: 200 };
+    if (typeFilter) params.account_type = typeFilter;
+    if (stateFilter) params.state = stateFilter;
+    if (planFilter) params.plan = planFilter;
+    const { data } = await padminApi.get("/padmin/clinics", { params });
     setClinics(data.items || []);
+  };
+  const loadReferrals = async () => {
+    const { data } = await padminApi.get("/padmin/referrals");
+    setReferrals(data);
   };
   const loadRefunds = async () => {
     const { data } = await padminApi.get("/padmin/refunds", { params: { limit: 200 } });
@@ -101,7 +116,8 @@ export default function PlatformAdmin() {
     setLoadError("");
     // The table loaders intentionally run whenever the active tab changes.
     const loadTab = tab === "dashboard" ? loadDashboard()
-      : tab === "clinics" ? loadClinics(search)
+      : tab === "clinics" ? loadClinics()
+      : tab === "referrals" ? loadReferrals()
       : tab === "refunds" ? loadRefunds()
       : tab === "activity" ? loadActivity()
       : tab === "settings" ? loadSessions()
@@ -121,11 +137,11 @@ export default function PlatformAdmin() {
 
   useEffect(() => {
     if (!admin || tab !== "clinics") return;
-    const timer = setTimeout(() => loadClinics(search), 250);
+    const timer = setTimeout(() => loadClinics(), 250);
     // Search is debounced separately from the initial tab load.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, typeFilter, stateFilter, planFilter]);
 
   const idleRemaining = useMemo(() => admin?.session?.idle_timeout_seconds || 1800, [admin]);
 
@@ -186,7 +202,7 @@ export default function PlatformAdmin() {
 
   const clinicAction = async (path, body = {}) => {
     if (!clinic) return;
-    if (["suspend", "restore", "plan", "trial"].includes(path) && reason.trim().length < 3) {
+    if (["suspend", "restore", "plan", "extend-trial"].includes(path) && reason.trim().length < 3) {
       toast.error("A reason is required");
       return;
     }
@@ -240,8 +256,8 @@ export default function PlatformAdmin() {
         amount,
         method: "bank_transfer",
         reference: manualReference,
-        plan_id: clinic.clinic.plan === "cancelled" ? "basic" : null,
-        extend_days: 30,
+        plan_id: manualPlan || null,
+        extend_days: Number(manualDays) || 0,
       });
       await openClinic(clinic.clinic.clinic_id);
       setManualAmount("");
@@ -265,6 +281,18 @@ export default function PlatformAdmin() {
       toast.success("Refund submitted");
     } catch (e) {
       toast.error(e.response?.data?.detail || "Refund failed");
+    }
+  };
+
+  const setPayout = async (clinicId, status) => {
+    const reasonText = window.prompt(`Reason for marking payout ${status}?`);
+    if (!reasonText || reasonText.trim().length < 3) return;
+    try {
+      await padminApi.put(`/padmin/referrals/${clinicId}/payout`, { status, reason: reasonText });
+      await loadReferrals();
+      toast.success("Referral payout updated");
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Could not update payout");
     }
   };
 
@@ -304,7 +332,8 @@ export default function PlatformAdmin() {
 
   const nav = [
     ["dashboard", LayoutDashboard, "Overview"],
-    ["clinics", Building2, "Clinics"],
+    ["clinics", Building2, "Clinics & Hospitals"],
+    ["referrals", Gift, "Referrals"],
     ["refunds", CircleDollarSign, "Refunds"],
     ["activity", ReceiptText, "Activity"],
     ["settings", Settings, "Sessions"],
@@ -350,10 +379,14 @@ export default function PlatformAdmin() {
             <>
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                 {[
-                  ["Clinics", dashboard.clinics.total],
-                  ["Active", dashboard.clinics.active],
-                  ["Trial expiring", dashboard.trials_expiring_count],
-                  ["Revenue", formatINR(dashboard.revenue.this_month)],
+                  ["Clinics", dashboard.by_account_type?.clinic ?? dashboard.clinics.total],
+                  ["Hospitals", dashboard.by_account_type?.hospital ?? 0],
+                  ["Paid active", dashboard.paid_active ?? dashboard.clinics.active],
+                  ["Trial", dashboard.clinics.trial],
+                  ["MRR", formatINR(dashboard.mrr || 0)],
+                  ["ARR", formatINR(dashboard.arr || 0)],
+                  ["Revenue this month", formatINR(dashboard.revenue.this_month)],
+                  ["Trial expiring 7d", dashboard.trials_expiring_count],
                 ].map(([label, value]) => (
                   <button key={label} onClick={() => setTab("clinics")} className="rounded-lg border border-slate-800 bg-[#11141b] p-5 text-left hover:border-slate-700">
                     <div className="text-xs uppercase tracking-wider text-slate-500">{label}</div><div className="mt-2 text-2xl font-bold">{value}</div>
@@ -364,6 +397,22 @@ export default function PlatformAdmin() {
                 <Metric label="Refunded this month" value={formatINR(dashboard.refunds_this_month.amount)} count={dashboard.refunds_this_month.count} onClick={() => setTab("refunds")} />
                 <Metric label="Failed payments · 30d" value={dashboard.failed_payments_30d} count="matching payments" onClick={() => setTab("refunds")} />
               </div>
+              {dashboard.funnel && (
+                <Section title="Funnel: signup → activated → paid">
+                  <div className="grid grid-cols-3 gap-px bg-slate-800">
+                    {[["Signups", dashboard.funnel.signups, ""],
+                      ["Activated (patient/appointment)", dashboard.funnel.activated, `${dashboard.funnel.activation_pct}%`],
+                      ["Paid ever", dashboard.funnel.paid, `${dashboard.funnel.paid_pct}%`]].map(([label, value, pct]) => (
+                      <div key={label} className="bg-[#11141b] p-4"><div className="text-xs text-slate-500">{label}</div><div className="mt-1 text-2xl font-bold">{value} <span className="text-sm text-emerald-300">{pct}</span></div></div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-2 p-4 text-xs text-slate-400">
+                    {Object.entries(dashboard.by_plan || {}).map(([plan, n]) => <span key={plan} className="rounded border border-slate-700 px-2 py-1 capitalize">{plan}: {n}</span>)}
+                    <span className="rounded border border-slate-700 px-2 py-1">Referred signups: {dashboard.referrals?.referred_signups ?? 0}</span>
+                    <span className="rounded border border-slate-700 px-2 py-1">Signups 30d: {dashboard.signups_30d}</span>
+                  </div>
+                </Section>
+              )}
               <Section title="Trials expiring in 7 days">
                 {dashboard.trials_expiring.map((c) => (
                   <Row key={c.clinic_id} title={c.name} subtitle={`${c.days_left} days left`} onClick={() => openClinic(c.clinic_id)}>
@@ -376,14 +425,22 @@ export default function PlatformAdmin() {
 
           {tab === "clinics" && (
             <>
-              <div className="mb-5 flex gap-2">
+              <div className="mb-5 flex flex-wrap gap-2">
                 <div className="relative flex-1 max-w-xl"><Search className="absolute left-3 top-2.5 text-slate-500" size={16} /><input data-testid="padmin-clinic-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search clinic, owner, staff or phone…" className="w-full rounded-md border border-slate-800 bg-[#11141b] py-2 pl-9 pr-3 text-sm outline-none focus:border-blue-500" /></div>
+                {[["Type", typeFilter, setTypeFilter, [["", "All types"], ["clinic", "Clinic"], ["hospital", "Hospital"]]],
+                  ["State", stateFilter, setStateFilter, [["", "All states"], ["trial", "Trial"], ["expiring", "Expiring"], ["active", "Paid active"], ["expired", "Expired"], ["suspended", "Disabled"], ["cancelled", "Cancelled"]]],
+                  ["Plan", planFilter, setPlanFilter, [["", "All plans"], ["trial", "Trial"], ["basic", "Basic"], ["pro", "Pro"], ["hospital", "Hospital"], ["cancelled", "Cancelled"]]]].map(([label, value, setter, opts]) => (
+                  <select key={label} aria-label={label} value={value} onChange={(e) => setter(e.target.value)} className="rounded-md border border-slate-800 bg-[#11141b] px-3 py-2 text-sm">
+                    {opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </select>
+                ))}
                 <a href="/api/padmin/export/clinics.csv" className="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-400 hover:bg-slate-800">Export CSV</a>
               </div>
               <div className="overflow-x-auto rounded-lg border border-slate-800">
-                <table className="w-full min-w-[760px] text-sm"><thead className="bg-[#11141b] text-left text-xs uppercase text-slate-500"><tr><th className="p-3">Clinic</th><th className="p-3">Plan</th><th className="p-3">State</th><th className="p-3">Staff</th><th className="p-3">Patients</th><th className="p-3">Payment health</th><th></th></tr></thead>
-                  <tbody>{clinics.map((c) => <tr key={c.clinic_id} className="border-t border-slate-800 hover:bg-slate-800/30"><td className="p-3"><b>{c.name}</b><div className="text-xs text-slate-500">{c.owner_email || c.slug}</div></td><td className="p-3 capitalize">{c.plan}</td><td className="p-3"><Status value={c.state} /></td><td className="p-3">{c.staff_count}</td><td className="p-3">{c.patient_count}</td><td className="p-3">{c.failed_payments ? <span className="text-red-300">{c.failed_payments} failed</span> : "Good"}</td><td className="p-3"><button onClick={() => openClinic(c.clinic_id)} className="text-blue-400">Open</button></td></tr>)}</tbody>
+                <table className="w-full min-w-[1080px] text-sm"><thead className="bg-[#11141b] text-left text-xs uppercase text-slate-500"><tr><th className="p-3">Clinic / Hospital</th><th className="p-3">Type</th><th className="p-3">Contact</th><th className="p-3">Plan</th><th className="p-3">State</th><th className="p-3">Signup</th><th className="p-3">Expiry</th><th className="p-3">Paid total</th><th></th></tr></thead>
+                  <tbody>{clinics.map((c) => <tr key={c.clinic_id} className="border-t border-slate-800 hover:bg-slate-800/30"><td className="p-3"><b>{c.name}</b><div className="text-xs text-slate-500">{c.slug}{c.referral_code ? ` · ref ${c.referral_code}` : ""}</div></td><td className="p-3 capitalize">{c.account_type || "clinic"}</td><td className="p-3 text-xs">{c.contact_email || "—"}<div className="text-slate-500">{c.contact_phone || ""}</div></td><td className="p-3 capitalize">{c.plan}</td><td className="p-3"><Status value={c.suspended ? "suspended" : c.state} /></td><td className="p-3 text-xs">{fmtDate(c.created_at)}</td><td className="p-3 text-xs">{fmtDate(c.expires_at)}{c.days_left != null ? <div className={c.days_left < 0 ? "text-red-300" : "text-slate-500"}>{c.days_left < 0 ? `${-c.days_left}d ago` : `${c.days_left}d left`}</div> : null}</td><td className="p-3">{formatINR(c.paid_total || 0)}{c.failed_payments ? <div className="text-xs text-red-300">{c.failed_payments} failed</div> : null}</td><td className="p-3"><button onClick={() => openClinic(c.clinic_id)} className="text-blue-400">Open</button></td></tr>)}</tbody>
                 </table>
+                {!clinics.length && <div className="p-6 text-sm text-slate-500">No clinics or hospitals match these filters.</div>}
               </div>
             </>
           )}
@@ -392,7 +449,7 @@ export default function PlatformAdmin() {
             <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
               <div className="space-y-5">
                 <Section title="Clinic profile">
-                  <div className="grid grid-cols-2 gap-4 p-4 text-sm"><Info label="Owner" value={clinic.clinic.owner_email} /><Info label="Phone" value={clinic.clinic.phone} /><Info label="Plan" value={clinic.clinic.plan} /><Info label="Expires" value={fmtDate(clinic.clinic.expires_at)} /></div>
+                  <div className="grid grid-cols-2 gap-4 p-4 text-sm"><Info label="Type" value={clinic.clinic.account_type} /><Info label="Owner" value={clinic.clinic.owner_name} /><Info label="Email" value={clinic.clinic.contact_email} /><Info label="Phone / WhatsApp" value={clinic.clinic.contact_phone} /><Info label="Plan" value={clinic.clinic.plan} /><Info label="State" value={clinic.clinic.suspended ? "disabled" : clinic.clinic.state} /><Info label="Signup" value={fmtDate(clinic.clinic.created_at)} /><Info label="Expires" value={`${fmtDate(clinic.clinic.expires_at)}${clinic.clinic.days_left != null ? ` (${clinic.clinic.days_left}d)` : ""}`} /><Info label="Referral code" value={clinic.clinic.referral_code} /><Info label="Referral payout due" value={clinic.clinic.referral_code ? formatINR(clinic.clinic.referral_payout_due || 0) : "—"} /></div>
                 </Section>
                 <Section title="Usage">
                   <div className="grid grid-cols-2 gap-px bg-slate-800 sm:grid-cols-4">{Object.entries(clinic.usage).map(([k,v]) => <div key={k} className="bg-[#11141b] p-4"><div className="text-xs capitalize text-slate-500">{k}</div><div className="mt-1 text-xl font-bold">{v}</div></div>)}</div>
@@ -416,16 +473,25 @@ export default function PlatformAdmin() {
                   <div className="space-y-3 p-4">
                     <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (required for destructive actions)" className="w-full rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm" />
                     <div className="grid grid-cols-2 gap-2">
-                      <button onClick={() => clinicAction("plan", { plan: "basic", days: 30 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Set Basic</button>
-                      <button onClick={() => clinicAction("plan", { plan: "pro", days: 30 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Set Pro</button>
+                      <button onClick={() => clinicAction("plan", { plan: "basic", days: 30 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Basic ₹699/mo</button>
+                      <button onClick={() => clinicAction("plan", { plan: "pro", days: 30 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Pro ₹899/mo</button>
+                      <button onClick={() => clinicAction("plan", { plan: "hospital", days: 30 })} className="rounded border border-blue-800 py-2 text-sm text-blue-300 hover:bg-blue-400/10">Hospital ₹1,399/mo</button>
+                      <button onClick={() => clinicAction("plan", { plan: clinic.clinic.account_type === "hospital" ? "hospital" : "pro", days: 365 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Annual (365d)</button>
+                      <button onClick={() => clinicAction("extend-trial", { days: 7 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Extend trial 7d</button>
                       <button onClick={() => clinicAction("extend-trial", { days: 14 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Extend trial 14d</button>
                       {clinic.clinic.suspended
-                        ? <button onClick={() => clinicAction("restore")} className="rounded border border-emerald-700 py-2 text-sm text-emerald-300">Restore</button>
-                        : <button onClick={() => clinicAction("suspend")} className="rounded border border-red-800 py-2 text-sm text-red-300">Suspend</button>}
+                        ? <button onClick={() => clinicAction("restore")} className="rounded border border-emerald-700 py-2 text-sm text-emerald-300">Enable account</button>
+                        : <button onClick={() => clinicAction("suspend")} className="rounded border border-red-800 py-2 text-sm text-red-300">Disable account</button>}
                     </div>
                     <div className="grid grid-cols-[1fr_1fr] gap-2 border-t border-slate-800 pt-3">
                       <input value={manualAmount} onChange={(e) => setManualAmount(e.target.value)} type="number" min="1" placeholder="Amount ₹" className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm" />
                       <input value={manualReference} onChange={(e) => setManualReference(e.target.value)} placeholder="Reference" className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm" />
+                      <select value={manualPlan} onChange={(e) => setManualPlan(e.target.value)} className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm">
+                        <option value="">No plan change</option><option value="basic">Basic ₹699</option><option value="pro">Pro ₹899</option><option value="basic_annual">Basic Annual ₹6,990</option><option value="pro_annual">Pro Annual ₹8,990</option><option value="hospital">Hospital ₹1,399</option><option value="hospital_annual">Hospital Annual ₹13,990</option>
+                      </select>
+                      <select value={manualDays} onChange={(e) => setManualDays(e.target.value)} className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm">
+                        <option value={0}>No extension</option><option value={30}>+30 days</option><option value={365}>+365 days</option>
+                      </select>
                       <button onClick={manualPayment} className="col-span-2 rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Mark paid manually</button>
                     </div>
                   </div>
@@ -444,6 +510,26 @@ export default function PlatformAdmin() {
                 </Section>
               </div>
             </div>
+          )}
+
+          {tab === "referrals" && referrals && (
+            <>
+              <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-3">
+                <Metric label="Referred signups" value={referrals.items.length} count="with ?ref= code" onClick={() => {}} />
+                <Metric label="Payout due (pending)" value={formatINR(referrals.total_payout_due)} count="₹1,000 annual / ₹300 after 3 monthly" onClick={() => {}} />
+                <Metric label="Referral codes" value={referrals.by_code.length} count={referrals.by_code.map((r) => `${r.referral_code}: ${r.signups}`).join(" · ") || "none yet"} onClick={() => {}} />
+              </div>
+              <Section title="Referred clinics & hospitals">
+                {referrals.items.map((r) => (
+                  <Row key={r.clinic_id} title={`${r.name} · ${r.referral_code}`} subtitle={`${r.account_type} · ${r.plan} · ${r.state} · ${r.owner_email || ""} ${r.contact_phone || ""} · signup ${fmtDate(r.signup_at)} · paid payments ${r.paid_payments} · due ${formatINR(r.payout_due)}`}>
+                    <Status value={r.payout_status} />
+                    <button onClick={() => openClinic(r.clinic_id)} className="text-sm text-blue-400">Open</button>
+                    {r.payout_status === "pending" && r.payout_due > 0 && <button onClick={() => setPayout(r.clinic_id, "paid")} className="rounded border border-emerald-700 px-2 py-1 text-xs text-emerald-300">Mark payout paid</button>}
+                  </Row>
+                ))}
+                {!referrals.items.length && <div className="p-6 text-sm text-slate-500">No referred signups yet. Share signup links like hedesk.help/signup?ref=CODE — the code is stored automatically.</div>}
+              </Section>
+            </>
           )}
 
           {tab === "refunds" && (

@@ -16,6 +16,7 @@ export default function Signup() {
     name: "",
     clinic_name: "",
     account_type: "clinic",
+    referral_code: new URLSearchParams(window.location.search).get("ref") || "",
     email: "",
     phone: "",
     password: "",
@@ -46,6 +47,7 @@ export default function Signup() {
   const handleGoogleSignup = () => {
     localStorage.setItem("hedesk_account_type", form.account_type);
     if (form.phone) localStorage.setItem("hedesk_phone", form.phone);
+    if (form.referral_code) localStorage.setItem("hedesk_referral_code", form.referral_code);
     // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
     const redirectUrl = window.location.origin + "/dashboard";
     window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirectUrl)}`;

@@ -25,9 +25,11 @@ export default function AuthCallback() {
       try {
         const account_type = localStorage.getItem("hedesk_account_type") === "hospital" ? "hospital" : "clinic";
         const phone = localStorage.getItem("hedesk_phone") || "";
-        const { data } = await api.post("/auth/google/session", { session_id, account_type, phone });
+        const referral_code = localStorage.getItem("hedesk_referral_code") || "";
+        const { data } = await api.post("/auth/google/session", { session_id, account_type, phone, referral_code });
         localStorage.removeItem("hedesk_account_type");
         localStorage.removeItem("hedesk_phone");
+        localStorage.removeItem("hedesk_referral_code");
         setUser(data);
         // Clear hash and go to dashboard
         window.history.replaceState(null, "", window.location.pathname);
