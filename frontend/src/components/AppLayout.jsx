@@ -21,10 +21,14 @@ import {
   ChevronUp,
   Pill,
   Building2,
+  HelpCircle,
+  PlayCircle,
+  Mail,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import SearchPalette from "./SearchPalette";
 import FloatingActionButton from "./FloatingActionButton";
+import ProductTour from "./ProductTour";
 
 const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
@@ -46,11 +50,38 @@ const PROFILE_NAV = [
 ];
 
 export default function AppLayout({ children }) {
-  const { user, logout } = useAuth();
+  const { user, logout, setUser } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+
+  // First-login tour: only brand-new users (tour_seen === false),
+  // never during a support impersonation session.
+  useEffect(() => {
+    if (user && user.tour_seen === false && !user.impersonation) {
+      const t = setTimeout(() => setTourOpen(true), 800);
+      return () => clearTimeout(t);
+    }
+  }, [user?.user_id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Replay from Dashboard checklist / anywhere via custom event.
+  useEffect(() => {
+    const start = () => setTourOpen(true);
+    window.addEventListener("hedesk:start-tour", start);
+    return () => window.removeEventListener("hedesk:start-tour", start);
+  }, []);
+
+  const closeTour = async () => {
+    setTourOpen(false);
+    document.querySelectorAll("[data-tour-highlight]").forEach((el) => { el.style.outline = ""; });
+    if (user && user.tour_seen === false && !user.impersonation) {
+      setUser({ ...user, tour_seen: true });
+      try { await api.post("/auth/tour-seen"); } catch (e) { /* replay still works */ }
+    }
+  };
 
   const navItems = ALL_NAV.filter((n) =>
     (!user?.role || n.roles.includes(user.role)) &&
@@ -102,6 +133,7 @@ export default function AppLayout({ children }) {
           onClick={() => setSearchOpen(true)}
           className="w-full flex items-center gap-3 px-3 py-2 mb-2 rounded-lg text-sm text-slate-500 bg-slate-50 hover:bg-slate-100 transition-colors border border-slate-200"
           data-testid="global-search-trigger"
+          title="Search patients, appointments and more (Ctrl+K)"
         >
           <Search className="w-4 h-4" />
           <span className="flex-1 text-left">Search…</span>
@@ -126,6 +158,27 @@ export default function AppLayout({ children }) {
           </NavLink>
         ))}
       </nav>
+
+      <div className="shrink-0 px-3 pt-2 bg-white">
+        {helpOpen && (
+          <div className="mb-2 space-y-1" data-testid="help-menu">
+            <button type="button" data-testid="help-replay-tour" title="Replay the 5-step product tour"
+              onClick={() => { setHelpOpen(false); setMobileOpen(false); setTourOpen(true); }}
+              className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-blue-50 hover:text-blue-700 transition-colors">
+              <PlayCircle className="w-5 h-5" strokeWidth={1.75} /> Replay product tour
+            </button>
+            <a href="mailto:hello@hedesk.help?subject=HeDesk%20help" data-testid="help-email" title="Email HeDesk support"
+              className="flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-blue-50 hover:text-blue-700 transition-colors">
+              <Mail className="w-5 h-5" strokeWidth={1.75} /> Email support
+            </a>
+          </div>
+        )}
+        <button type="button" onClick={() => setHelpOpen((v) => !v)} aria-expanded={helpOpen}
+          title="Help: replay tour or contact support" data-testid="help-toggle"
+          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors">
+          <HelpCircle className="w-5 h-5" strokeWidth={1.75} /> Help &amp; tour
+        </button>
+      </div>
 
       <div className="shrink-0 p-3 border-t border-slate-200 bg-white">
         {profileOpen && (
@@ -171,6 +224,7 @@ export default function AppLayout({ children }) {
             profileOpen ? "bg-slate-100" : "hover:bg-slate-50"
           }`}
           data-testid="profile-toggle"
+          title="Account, team, subscription and settings"
         >
           <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center text-white font-semibold shrink-0">
             {user?.name?.charAt(0)?.toUpperCase() || "U"}
@@ -206,7 +260,7 @@ export default function AppLayout({ children }) {
             HeDesk
           </span>
         </div>
-        <Button variant="ghost" size="icon" onClick={() => setMobileOpen(!mobileOpen)} data-testid="mobile-menu-toggle">
+        <Button variant="ghost" size="icon" onClick={() => setMobileOpen(!mobileOpen)} data-testid="mobile-menu-toggle" title="Open menu" aria-label="Open menu">
           {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
         </Button>
       </div>
@@ -249,6 +303,7 @@ export default function AppLayout({ children }) {
       </main>
 
       <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
+      <ProductTour open={tourOpen} accountType={user?.account_type} onClose={closeTour} />
       <FloatingActionButton />
     </div>
   );

@@ -194,6 +194,7 @@ export default function Settings() {
   const copyMicrositeUrl = () => {
     const url = `${window.location.origin}/c/${slug}`;
     navigator.clipboard?.writeText(url);
+    api.post("/clinic/booking-link-shared").catch(() => {});
     toast.success("Microsite link copied");
   };
 
@@ -309,7 +310,7 @@ export default function Settings() {
                 <div className="text-[10px] uppercase tracking-wider text-blue-700 font-semibold mb-1">Subdomain (recommended)</div>
                 <div className="text-sm font-mono text-slate-900 break-all">{slug}.hedesk.help</div>
                 <div className="mt-2 flex items-center gap-2">
-                  <Button size="sm" variant="outline" onClick={() => { navigator.clipboard?.writeText(`https://${slug}.hedesk.help`); toast.success("Subdomain copied"); }} data-testid="copy-subdomain-btn">
+                  <Button size="sm" variant="outline" onClick={() => { navigator.clipboard?.writeText(`https://${slug}.hedesk.help`); api.post("/clinic/booking-link-shared").catch(() => {}); toast.success("Subdomain copied"); }} data-testid="copy-subdomain-btn">
                     <Copy className="w-3 h-3 mr-1" /> Copy
                   </Button>
                   <a

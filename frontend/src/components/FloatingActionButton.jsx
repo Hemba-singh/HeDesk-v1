@@ -134,6 +134,7 @@ export default function FloatingActionButton() {
         onClick={() => setOpen((v) => !v)}
         data-testid="fab-toggle"
         aria-label={open ? "Close quick actions" : "Open quick actions"}
+        title={open ? "Close quick actions" : "Quick actions: walk-in, appointment, patient"}
         className={`w-14 h-14 rounded-full shadow-xl flex items-center justify-center text-white transition-all ${
           open ? "bg-slate-700 rotate-45" : "bg-blue-600 hover:bg-blue-700 hover:scale-105"
         }`}

@@ -75,12 +75,41 @@ export default function Hospital() {
         <p className="text-sm text-slate-500 mt-1">{board.summary.available || 0} available · {board.summary.occupied || 0} occupied · {admissions.length} admitted</p>
       </div>
 
+      {(() => {
+        const steps = [
+          { label: "Add your first ward", done: board.wards.length > 0 },
+          { label: "Add beds with daily rate", done: board.beds.length > 0 },
+          { label: "Admit your first patient", done: admissions.length > 0 },
+          { label: "Take a deposit / open IPD bill", done: !!bill },
+          { label: "Discharge with summary", done: false },
+        ];
+        const doneCount = steps.filter((x) => x.done).length;
+        if (doneCount >= 3) return null;
+        return (
+          <Card className="mb-6 border-blue-200" data-testid="hospital-onboarding-checklist">
+            <CardHeader className="pb-2"><CardTitle className="text-base">Hospital setup · {doneCount}/{steps.length} done</CardTitle></CardHeader>
+            <CardContent className="space-y-1.5">
+              {steps.map((x) => (
+                <div key={x.label} className="flex items-center gap-2 text-sm">
+                  <span className={x.done ? "text-emerald-600" : "text-slate-400"}>{x.done ? "✓" : "○"}</span>
+                  <span className={x.done ? "line-through text-slate-400" : "text-slate-700"}>{x.label}</span>
+                </div>
+              ))}
+              <Button variant="outline" size="sm" className="mt-2" data-testid="hospital-replay-tour"
+                onClick={() => window.dispatchEvent(new CustomEvent("hedesk:start-tour"))}>
+                Take the 1-minute tour
+              </Button>
+            </CardContent>
+          </Card>
+        );
+      })()}
+
       <div className="grid md:grid-cols-3 gap-4 mb-6">
-        <Card><CardHeader><CardTitle className="text-base">Add ward</CardTitle></CardHeader><CardContent className="flex gap-2">
+        <Card data-tour="tour-ward"><CardHeader><CardTitle className="text-base">Add ward</CardTitle></CardHeader><CardContent className="flex gap-2">
           <Input placeholder="Ward name" value={wardName} onChange={(e) => setWardName(e.target.value)} />
           <Button onClick={() => post("/hospital/wards", { name: wardName }, "Ward added")}>Add</Button>
         </CardContent></Card>
-        <Card><CardHeader><CardTitle className="text-base">Add bed</CardTitle></CardHeader><CardContent className="space-y-2">
+        <Card data-tour="tour-bed"><CardHeader><CardTitle className="text-base">Add bed</CardTitle></CardHeader><CardContent className="space-y-2">
           <select className="w-full border rounded-md h-10 px-2" value={wardId} onChange={(e) => setWardId(e.target.value)}>
             <option value="">Select ward</option>
             {board.wards.map((w) => <option key={w.ward_id} value={w.ward_id}>{w.name}</option>)}
@@ -89,7 +118,7 @@ export default function Hospital() {
           <Input placeholder="₹/day" type="number" value={bedRate} onChange={(e) => setBedRate(e.target.value)} />
           <Button disabled={!wardId || !bedLabel} onClick={() => post("/hospital/beds", { ward_id: wardId, label: bedLabel, daily_rate: Number(bedRate || 0) }, "Bed added")}>Add</Button>
           </div></CardContent></Card>
-        <Card><CardHeader><CardTitle className="text-base">Admit patient</CardTitle></CardHeader><CardContent className="space-y-2">
+        <Card data-tour="tour-admit"><CardHeader><CardTitle className="text-base">Admit patient</CardTitle></CardHeader><CardContent className="space-y-2">
           <Input placeholder="Search patient by name or phone" value={patientQ} onChange={(e) => setPatientQ(e.target.value)} />
           {patients.length > 0 && (
             <select className="w-full border rounded-md h-10 px-2" value={admit.patient_id} onChange={(e) => setAdmit({ ...admit, patient_id: e.target.value })}>
@@ -120,7 +149,7 @@ export default function Hospital() {
         {!board.beds.length && <p className="text-sm text-slate-500">No beds yet — add a ward, then beds.</p>}
       </div>
 
-      <h2 className="font-semibold mb-3">Currently admitted</h2>
+      <h2 className="font-semibold mb-3" data-tour="tour-admissions">Currently admitted</h2>
       <div className="space-y-2">
         {admissions.map((a) => (
           <Card key={a.admission_id}><CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">

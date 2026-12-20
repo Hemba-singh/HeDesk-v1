@@ -174,15 +174,16 @@ export default function Dashboard() {
         </Card>
       )}
       {(() => {
+        const ob = data.onboarding || {};
         const steps = [
-          { label: "Add your first patient", done: (data.total_patients || 0) > 0, to: "/patients" },
-          { label: "Book your first appointment", done: (data.today_appointments_count || 0) > 0 || (data.upcoming_appointments?.length || 0) > 0, to: "/appointments" },
-          { label: "Generate your first bill", done: (data.revenue_total || 0) > 0, to: "/billing" },
-          { label: "Set clinic timings & services", done: false, to: "/settings" },
-          { label: "Share your online booking link", done: false, to: "/settings" },
+          { label: "Add your first patient", done: !!ob.patient, to: "/patients" },
+          { label: "Book your first appointment", done: !!ob.appointment, to: "/appointments" },
+          { label: "Generate your first bill", done: !!ob.bill, to: "/billing" },
+          { label: "Set clinic timings & services", done: !!ob.timings, to: "/schedules" },
+          { label: "Share your online booking link", done: !!ob.booking_link, to: "/settings" },
         ];
         const doneCount = steps.filter((s) => s.done).length;
-        if (doneCount >= 3) return null;
+        if (doneCount >= steps.length) return null;
         return (
           <Card className="mb-8 border-blue-200" data-testid="onboarding-checklist">
             <CardHeader className="pb-2"><CardTitle className="text-base">Get set up in 15 minutes · {doneCount}/{steps.length} done</CardTitle></CardHeader>
@@ -194,6 +195,10 @@ export default function Dashboard() {
                 </Link>
               ))}
               <p className="text-xs text-slate-500 pt-1">Stuck? Reply on WhatsApp — we help with setup and patient import free during trial.</p>
+              <Button variant="outline" size="sm" className="mt-1" data-testid="checklist-replay-tour"
+                onClick={() => window.dispatchEvent(new CustomEvent("hedesk:start-tour"))}>
+                <PlayCircle className="w-4 h-4 mr-2" /> Take the 1-minute tour
+              </Button>
             </CardContent>
           </Card>
         );

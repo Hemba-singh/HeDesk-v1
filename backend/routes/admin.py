@@ -151,6 +151,17 @@ async def dashboard_summary(user: dict = Depends(get_current_user)):
     rev_result = await db.invoices.aggregate(rev_pipeline).to_list(1)
     paid_total = rev_result[0]["total"] if rev_result else 0
 
+    # Onboarding checklist: real detection for every step (incl. past
+    # appointments and ₹0 bills, which the old revenue/today checks missed).
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
+    onboarding = {
+        "patient": total_patients > 0,
+        "appointment": await db.appointments.count_documents(clinic_filter(user)) > 0,
+        "bill": await db.invoices.count_documents(clinic_filter(user)) > 0,
+        "timings": await db.doctor_schedules.count_documents(clinic_filter(user)) > 0,
+        "booking_link": bool(clinic.get("booking_link_shared_at")),
+    }
+
     return {
         "today_appointments": today_appts,
         "today_appointments_count": len(today_appts),
@@ -158,5 +169,6 @@ async def dashboard_summary(user: dict = Depends(get_current_user)):
         "recent_patients": recent_patients,
         "upcoming_appointments": upcoming,
         "revenue_total": paid_total,
+        "onboarding": onboarding,
     }
 

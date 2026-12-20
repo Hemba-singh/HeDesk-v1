@@ -81,6 +81,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "account_type": payload.account_type,
         "phone": phone,
         "email_verified": False,
+        "tour_seen": False,
         "clinic_id": clinic_id,
         "provider": "email",
         "created_at": now_iso,
@@ -99,6 +100,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "account_type": payload.account_type,
         "phone": phone,
         "email_verified": False,
+        "tour_seen": False,
         "clinic_id": clinic_id,
     }
 
@@ -127,6 +129,9 @@ async def login(payload: LoginRequest, response: Response, request: Request):
         "email": user["email"],
         "name": user["name"],
         "role": user["role"],
+        "account_type": user.get("account_type") or "clinic",
+        "email_verified": user.get("email_verified", True),
+        "tour_seen": user.get("tour_seen", True),
         "clinic_id": user["clinic_id"],
     }
 
@@ -183,7 +188,18 @@ async def end_impersonation(response: Response, request: Request):
 @api_router.get("/auth/me")
 async def me(user: dict = Depends(get_current_user)):
     features = await get_clinic_features(user.get("clinic_id"))
-    return {**user, "features": features}
+    # Existing users (no flag) are treated as seen; only new signups get
+    # the first-login tour automatically. Replay is always available.
+    return {**user, "tour_seen": user.get("tour_seen", True), "features": features}
+
+@api_router.post("/auth/tour-seen")
+async def mark_tour_seen(user: dict = Depends(get_current_user)):
+    await db.users.update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {"tour_seen": True,
+                  "tour_seen_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    return {"ok": True, "tour_seen": True}
 
 @api_router.post("/auth/google/session")
 async def google_session(request: Request, response: Response):
@@ -245,6 +261,7 @@ async def google_session(request: Request, response: Response):
             "account_type": account_type,
             "phone": phone,
             "email_verified": True,
+            "tour_seen": False,
             "clinic_id": clinic_id,
             "provider": "google",
             "created_at": now_iso,

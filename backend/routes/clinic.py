@@ -44,6 +44,7 @@ async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(requir
         "role": payload.role,
         "clinic_id": user["clinic_id"],
         "provider": "email",
+        "tour_seen": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
     member = await db.users.find_one({"user_id": new_user_id}, {"_id": 0, "password_hash": 0})
@@ -292,3 +293,16 @@ async def global_search(
         },
     }
 
+
+
+@api_router.post("/clinic/booking-link-shared")
+async def mark_booking_link_shared(user: dict = Depends(get_current_user)):
+    """Onboarding checklist step 5: owner copied/shared the booking link."""
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await db.clinics.update_one(
+        {"clinic_id": user["clinic_id"]},
+        {"$set": {"booking_link_shared_at": now_iso}},
+    )
+    return {"ok": True, "booking_link_shared_at": now_iso}
