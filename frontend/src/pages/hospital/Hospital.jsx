@@ -9,7 +9,8 @@ import {
   Activity, AlertTriangle, BarChart3, BedDouble, Boxes, Building2, CheckCircle2,
   ClipboardList, Droplets, FlaskConical, HeartPulse, IndianRupee, LayoutDashboard,
   Loader2, MessageCircle, Pill, Receipt, RefreshCw, Scan, Scissors, ScrollText,
-  Search, ShieldCheck, Siren, Stethoscope, Syringe, UserPlus, Users,
+  Search, Settings as SettingsIcon, ShieldCheck, Siren, Stethoscope, Syringe, UserPlus, Users,
+  Clock3,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -52,6 +53,7 @@ async function mutate(method, url, body, msg, reload) {
   }
 }
 const post = (url, body, msg, reload) => mutate("post", url, body, msg, reload);
+const put = (url, body, msg, reload) => mutate("put", url, body, msg, reload);
 const patch = (url, body, msg, reload) => mutate("patch", url, body, msg, reload);
 
 function useLoad(loader, deps = []) {
@@ -423,7 +425,7 @@ function FrontOfficeTab() {
               options={["walk_in", "appointment", "emergency"]} />
             {(data?.departments || []).length ? (
               <Sel label="Department" value={form.department} onChange={set("department")}
-                options={(data.departments).map((d) => ({ value: d.name, label: d.code ? `${d.name} (${d.code})` : d.name }))} />
+                options={(data.departments).filter((d) => d.is_active !== false).map((d) => ({ value: d.name, label: d.code ? `${d.name} (${d.code})` : d.name }))} />
             ) : (
               <F label="Department" value={form.department} onChange={set("department")} />
             )}
@@ -630,7 +632,7 @@ function OpdTab() {
         <Panel title="Consultation" icon={ClipboardList}>
           {(data?.departments || []).length ? (
             <Sel label="Department" value={consult.department} onChange={setConsult("department")}
-              options={data.departments.map((d) => ({ value: d.name, label: d.name }))} />
+              options={data.departments.filter((d) => d.is_active !== false).map((d) => ({ value: d.name, label: d.name }))} />
           ) : <F label="Department" value={consult.department} onChange={setConsult("department")} />}
           <Area label="Chief complaints" rows={2} value={consult.chief_complaints} onChange={setConsult("chief_complaints")} />
           <div className="grid grid-cols-3 gap-2">
@@ -747,7 +749,7 @@ function BillPanel({ admissionId, patientId, onChanged }) {
         {(tariffs || []).length > 0 && (
           <Sel label="From tariff (optional)" value={item.tariff_id} onChange={pickTariff}
             placeholder="Select tariff item"
-            options={tariffs.map((t) => ({
+            options={tariffs.filter((t) => t.is_active !== false).map((t) => ({
               value: idOf(t, "tariff_id"),
               label: `${t.name} · ${formatINR(t.price)}${t.category ? ` · ${t.category}` : ""}`,
             }))} />
@@ -2120,6 +2122,374 @@ function AuditTab() {
   );
 }
 
+/* ------------------------------------------------------- hospital settings */
+
+function MasterManager({ title: t, icon, endpoint, idKey, fields, items, reload, emptyText }) {
+  const blank = Object.fromEntries(fields.map((f) => [f.k, f.default ?? ""]));
+  const [form, setFormState] = useState(blank);
+  const [editing, setEditing] = useState(null);
+  const set = (k) => (v) => setFormState((f) => ({ ...f, [k]: v }));
+  const payload = () => {
+    const out = {};
+    fields.forEach((f) => {
+      const v = form[f.k];
+      if (f.type === "number") out[f.k] = v === "" || v == null ? (f.optional ? undefined : 0) : Number(v);
+      else if (f.type === "list") out[f.k] = parseList(v);
+      else out[f.k] = v ?? "";
+    });
+    return out;
+  };
+  const save = async () => {
+    const r = editing
+      ? await patch(`${endpoint}/${editing}`, payload(), `${t} updated`, reload)
+      : await post(endpoint, payload(), `${t} added`, reload);
+    if (r) { setFormState(blank); setEditing(null); }
+  };
+  const startEdit = (item) => {
+    setEditing(item[idKey]);
+    setFormState(Object.fromEntries(fields.map((f) => [
+      f.k, f.type === "list" ? (item[f.k] || []).join(", ") : item[f.k] ?? "",
+    ])));
+  };
+  return (
+    <Panel title={t} icon={icon}>
+      <div className="grid sm:grid-cols-2 gap-2">
+        {fields.map((f) => f.options ? (
+          <Sel key={f.k} label={f.label} value={form[f.k]} onChange={set(f.k)}
+            placeholder={`Select ${f.label.toLowerCase()}`}
+            options={typeof f.options === "function" ? f.options() : f.options} />
+        ) : (
+          <F key={f.k} label={f.label} type={f.type === "number" ? "number" : "text"}
+            value={form[f.k]} onChange={set(f.k)} placeholder={f.placeholder} />
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <Button size="sm" disabled={!String(form[fields[0].k] || "").trim()} onClick={save}>
+          {editing ? "Save changes" : `Add ${t.replace(/s$/, "").toLowerCase()}`}
+        </Button>
+        {editing && (
+          <Button size="sm" variant="outline"
+            onClick={() => { setEditing(null); setFormState(blank); }}>Cancel edit</Button>
+        )}
+      </div>
+      {!(items || []).length ? <Empty text={emptyText || `No ${t.toLowerCase()} yet.`} /> : (
+        <div className="space-y-2 max-h-72 overflow-y-auto">
+          {items.map((item) => (
+            <Row key={item[idKey]}
+              title={`${item.name || item.label || "—"}${item.is_active === false ? " (inactive)" : ""}`}
+              sub={fields.slice(1).map((f) => item[f.k]).filter((v) => v !== "" && v != null)
+                .map((v) => (Array.isArray(v) ? v.join(", ") : String(v))).join(" · ")}
+              right={<>
+                <Button size="sm" variant="outline" onClick={() => startEdit(item)}>Edit</Button>
+                <Button size="sm" variant="ghost"
+                  onClick={() => patch(`${endpoint}/${item[idKey]}`,
+                    { is_active: item.is_active === false },
+                    item.is_active === false ? "Reactivated" : "Deactivated", reload)}>
+                  {item.is_active === false ? "Reactivate" : "Deactivate"}
+                </Button>
+              </>} />
+          ))}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function SettingsTab() {
+  const { data, loading, reload } = useLoad(async () => {
+    const [settings, departments, doctors, board, tariffs, packages, labTests, radServices] =
+      await settled([
+        getData("/hospital/settings"),
+        getItems("/hospital/departments"),
+        getItems("/hospital/doctors"),
+        getData("/hospital/bed-board"),
+        getItems("/hospital/tariffs"),
+        getItems("/hospital/packages"),
+        getItems("/hospital/lab/tests"),
+        getItems("/hospital/radiology/services"),
+      ]);
+    return {
+      settings: settings?.settings || {}, setup: settings?.setup, counts: settings?.counts || {},
+      roles: settings?.roles || [], modules: settings?.modules || [],
+      departments: departments || [], doctors: doctors || [],
+      board: board || { wards: [], beds: [] },
+      tariffs: tariffs || [], packages: packages || [],
+      labTests: labTests || [], radServices: radServices || [],
+    };
+  });
+  const [form, setForm] = useState(null);
+  useEffect(() => { if (data && !form) setForm(data.settings); }, [data, form]);
+  if (loading && !data) return <Spinner />;
+  if (!form) return <Empty text="Hospital settings could not load." />;
+
+  const sec = (name) => form[name] || {};
+  const setSec = (name, k) => (v) =>
+    setForm((f) => ({ ...f, [name]: { ...(f[name] || {}), [k]: v } }));
+  const save = async (name, extra) => {
+    const r = await put("/hospital/settings",
+      { [name]: { ...sec(name), ...(extra || {}) } }, "Hospital settings saved", reload);
+    if (r?.settings) setForm(r.settings);
+    return r;
+  };
+  const setup = data.setup || { items: [], done: 0, total: 0 };
+  const wardOptions = () => data.board.wards
+    .filter((w) => w.is_active !== false)
+    .map((w) => ({ value: w.ward_id, label: w.name }));
+  const deptOptions = () => data.departments
+    .filter((d) => d.is_active !== false).map((d) => d.name);
+
+  return (
+    <div className="space-y-4" data-testid="hospital-settings-tab">
+      <Panel title={`Hospital setup · ${setup.done}/${setup.total} done`} icon={SettingsIcon}
+        action={<Button size="sm" variant="outline" onClick={async () => {
+          const r = await post("/hospital/settings/setup-defaults", {},
+            "Standard departments, lab tests and radiology services added", reload);
+          if (r) setForm(null);
+        }}>Add standard departments & catalogs</Button>}>
+        <div className="grid sm:grid-cols-2 gap-1.5">
+          {setup.items.map((i) => (
+            <div key={i.key} className="flex items-center gap-2 text-sm">
+              <span className={i.done ? "text-emerald-600" : "text-slate-400"}>{i.done ? "✓" : "○"}</span>
+              <span className={i.done ? "line-through text-slate-400" : "text-slate-700"}>{i.label}</span>
+            </div>
+          ))}
+        </div>
+        <p className="text-xs text-slate-500">
+          Configure everything once here — profile, UHID, departments, doctors, wards/beds,
+          tariffs, lab/radiology catalogs, tax/invoice, timings, WhatsApp and roles.
+          Records are deactivated, never deleted, so old bills stay correct.
+        </p>
+      </Panel>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Hospital profile" icon={Building2}>
+          <div className="grid sm:grid-cols-2 gap-2">
+            {[["name", "Hospital name"], ["legal_name", "Legal name"], ["phone", "Phone"],
+              ["emergency_phone", "Emergency phone"], ["email", "Email"], ["website", "Website"],
+              ["city", "City"], ["state", "State"], ["pincode", "PIN code"],
+              ["license_number", "License number"], ["registration_number", "Registration number"],
+              ["nabh_number", "NABH number"], ["tagline", "Tagline"]].map(([k, label]) => (
+              <F key={k} label={label} value={sec("profile")[k]} onChange={setSec("profile", k)} />
+            ))}
+            <F label="Bed strength" type="number" value={sec("profile").bed_strength ?? ""}
+              onChange={(v) => setSec("profile", "bed_strength")(v === "" ? null : Number(v))} />
+          </div>
+          <Area label="Address" value={sec("profile").address} onChange={setSec("profile", "address")} rows={2} />
+          <Button size="sm" onClick={() => save("profile")}>Save profile</Button>
+        </Panel>
+
+        <Panel title="Registration & UHID" icon={UserPlus}>
+          <div className="grid sm:grid-cols-2 gap-2">
+            <F label="UHID prefix (e.g. UHID, CITYH)" value={sec("registration").uhid_prefix}
+              onChange={setSec("registration", "uhid_prefix")} />
+            <F label="UHID number length" type="number" value={sec("registration").uhid_padding}
+              onChange={(v) => setSec("registration", "uhid_padding")(Number(v))} />
+            <Sel label="Default department" value={sec("registration").default_department}
+              onChange={setSec("registration", "default_department")}
+              options={deptOptions().length ? deptOptions() : ["OPD", "Emergency"]} />
+          </div>
+          <p className="text-xs text-slate-500">
+            New patients get {sec("registration").uhid_prefix || "UHID"}-
+            {"0".repeat(Math.max(0, (sec("registration").uhid_padding || 6) - 1))}1 onwards.
+            Existing UHIDs never change.
+          </p>
+          <Check label="Phone required at registration" checked={sec("registration").require_phone}
+            onChange={setSec("registration", "require_phone")} />
+          <Check label="ABHA ID required at registration" checked={sec("registration").require_abha}
+            onChange={setSec("registration", "require_abha")} />
+          <Button size="sm" onClick={() => save("registration")}>Save registration</Button>
+        </Panel>
+
+        <Panel title="Timings" icon={Clock3}>
+          <div className="grid sm:grid-cols-2 gap-2">
+            <F label="OPD days (comma separated)"
+              value={(sec("timings").opd_days || []).join(", ")}
+              onChange={(v) => setSec("timings", "opd_days")(parseList(v))} />
+            <F label="Timezone" value={sec("timings").timezone} onChange={setSec("timings", "timezone")} />
+            <F label="OPD start (HH:MM)" value={sec("timings").opd_start} onChange={setSec("timings", "opd_start")} />
+            <F label="OPD end (HH:MM)" value={sec("timings").opd_end} onChange={setSec("timings", "opd_end")} />
+            <F label="Visiting hours" value={sec("timings").visiting_hours} onChange={setSec("timings", "visiting_hours")} />
+            <F label="Lab hours" value={sec("timings").lab_hours} onChange={setSec("timings", "lab_hours")} />
+            <F label="Pharmacy hours" value={sec("timings").pharmacy_hours} onChange={setSec("timings", "pharmacy_hours")} />
+          </div>
+          <Check label="Emergency open 24×7" checked={sec("timings").emergency_24x7}
+            onChange={setSec("timings", "emergency_24x7")} />
+          <Button size="sm" onClick={() => save("timings")}>Save timings</Button>
+        </Panel>
+
+        <Panel title="Billing, tax & invoice" icon={Receipt}>
+          <div className="grid sm:grid-cols-2 gap-2">
+            <F label="GSTIN" value={sec("tax").gstin} onChange={setSec("tax", "gstin")} />
+            <F label="PAN" value={sec("tax").pan} onChange={setSec("tax", "pan")} />
+            <F label="State code" value={sec("tax").state_code} onChange={setSec("tax", "state_code")} />
+            <F label="Place of supply" value={sec("tax").place_of_supply} onChange={setSec("tax", "place_of_supply")} />
+            <F label="Invoice prefix" value={sec("billing").invoice_prefix} onChange={setSec("billing", "invoice_prefix")} />
+            <F label="Invoice number length" type="number" value={sec("billing").invoice_padding}
+              onChange={(v) => setSec("billing", "invoice_padding")(Number(v))} />
+            <F label="Default GST %" type="number" value={sec("billing").default_gst_pct}
+              onChange={(v) => setSec("billing", "default_gst_pct")(Number(v))} />
+            <F label="Discount approval above %" type="number" value={sec("billing").discount_approval_pct}
+              onChange={(v) => setSec("billing", "discount_approval_pct")(Number(v))} />
+            <F label="UPI ID (VPA)" value={sec("billing").upi_vpa} onChange={setSec("billing", "upi_vpa")} />
+            <F label="UPI payee name" value={sec("billing").upi_payee_name} onChange={setSec("billing", "upi_payee_name")} />
+          </div>
+          <Area label="Invoice footer" value={sec("billing").invoice_footer}
+            onChange={setSec("billing", "invoice_footer")} rows={2} />
+          <Area label="Invoice terms" value={sec("billing").invoice_terms}
+            onChange={setSec("billing", "invoice_terms")} rows={2} />
+          <div className="flex gap-2">
+            <Button size="sm" onClick={async () => { await save("tax"); await save("billing"); }}>
+              Save billing & tax
+            </Button>
+          </div>
+        </Panel>
+
+        <Panel title="WhatsApp messages" icon={MessageCircle}>
+          <Check label="WhatsApp notifications enabled" checked={sec("whatsapp").enabled}
+            onChange={setSec("whatsapp", "enabled")} />
+          <Check label="Patient opt-in required" checked={sec("whatsapp").opt_in_required}
+            onChange={setSec("whatsapp", "opt_in_required")} />
+          <F label="Sender name" value={sec("whatsapp").sender_name} onChange={setSec("whatsapp", "sender_name")} />
+          {Object.entries(sec("whatsapp").templates || {}).map(([k, v]) => (
+            <Area key={k} label={`${title(k)} template`} value={v} rows={2}
+              onChange={(val) => setForm((f) => ({
+                ...f, whatsapp: { ...f.whatsapp, templates: { ...f.whatsapp.templates, [k]: val } },
+              }))} />
+          ))}
+          <p className="text-xs text-slate-500">
+            Placeholders: {"{name}"}, {"{uhid}"}, {"{hospital}"}, {"{token}"}, {"{department}"}.
+          </p>
+          <Button size="sm" onClick={() => save("whatsapp")}>Save WhatsApp</Button>
+        </Panel>
+
+        <Panel title="Pharmacy settings" icon={Pill}>
+          <p className="text-sm text-slate-600">
+            {data.counts.medicines || 0} medicines in catalog. Stock, batches, suppliers and
+            dispensing are managed in the Pharmacy module.
+          </p>
+          <div className="grid sm:grid-cols-2 gap-2">
+            <F label="Default medicine GST %" type="number" value={sec("pharmacy").default_gst_pct}
+              onChange={(v) => setSec("pharmacy", "default_gst_pct")(Number(v))} />
+            <F label="Expiry alert (days)" type="number" value={sec("pharmacy").expiry_alert_days}
+              onChange={(v) => setSec("pharmacy", "expiry_alert_days")(Number(v))} />
+          </div>
+          <Check label="Allow generic substitute" checked={sec("pharmacy").allow_substitute}
+            onChange={setSec("pharmacy", "allow_substitute")} />
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => save("pharmacy")}>Save pharmacy settings</Button>
+            <Link to="/pharmacy"><Button size="sm" variant="outline">Open Pharmacy</Button></Link>
+          </div>
+        </Panel>
+      </div>
+
+      <Panel title="Roles & module access" icon={ShieldCheck}>
+        <p className="text-xs text-slate-500">
+          Tick which roles can write in each module. Admin always keeps access.
+          Team members and their roles are managed in Team.
+        </p>
+        <div className="overflow-x-auto">
+          <table className="text-sm w-full">
+            <thead>
+              <tr className="text-left text-slate-500">
+                <th className="py-1 pr-3">Module</th>
+                {(data.roles || []).filter((r) => r !== "super_admin").map((r) => (
+                  <th key={r} className="py-1 px-2 font-medium">{title(r)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {(data.modules || []).map((m) => {
+                const allowed = sec("roles").module_roles?.[m] || [];
+                return (
+                  <tr key={m} className="border-t">
+                    <td className="py-1.5 pr-3 font-medium">{title(m)}</td>
+                    {(data.roles || []).filter((r) => r !== "super_admin").map((r) => (
+                      <td key={r} className="py-1.5 px-2">
+                        <input type="checkbox" className="h-4 w-4"
+                          checked={r === "admin" || allowed.includes(r)}
+                          disabled={r === "admin"}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...allowed, r] : allowed.filter((x) => x !== r);
+                            setForm((f) => ({
+                              ...f,
+                              roles: { module_roles: { ...f.roles.module_roles, [m]: next } },
+                            }));
+                          }} />
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <Button size="sm" onClick={() => save("roles")}>Save roles</Button>
+      </Panel>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        <MasterManager title="Departments" icon={Building2} endpoint="/hospital/departments"
+          idKey="department_id" items={data.departments} reload={reload}
+          fields={[{ k: "name", label: "Department name" }, { k: "code", label: "Code" },
+                   { k: "description", label: "Description" }]} />
+        <MasterManager title="Doctors" icon={Stethoscope} endpoint="/hospital/doctors"
+          idKey="doctor_id" items={data.doctors} reload={reload}
+          emptyText="No doctors yet — add consultants (login accounts are created in Team)."
+          fields={[{ k: "name", label: "Doctor name" },
+                   { k: "department", label: "Department", options: deptOptions },
+                   { k: "qualification", label: "Qualification" },
+                   { k: "registration_number", label: "Medical registration no." },
+                   { k: "consultation_fee", label: "Consultation fee ₹", type: "number" },
+                   { k: "timings", label: "Timings", placeholder: "Mon-Sat 10am-2pm" },
+                   { k: "phone", label: "Phone" }, { k: "email", label: "Email" }]} />
+        <MasterManager title="Wards" icon={BedDouble} endpoint="/hospital/wards"
+          idKey="ward_id" items={data.board.wards} reload={reload}
+          fields={[{ k: "name", label: "Ward name" }, { k: "code", label: "Code" },
+                   { k: "floor", label: "Floor" },
+                   { k: "department", label: "Department", options: deptOptions }]} />
+        <MasterManager title="Beds" icon={BedDouble} endpoint="/hospital/beds"
+          idKey="bed_id" items={data.board.beds} reload={reload}
+          fields={[{ k: "label", label: "Bed label" },
+                   { k: "ward_id", label: "Ward", options: wardOptions },
+                   { k: "bed_type", label: "Bed type",
+                     options: ["general", "semi_private", "private", "icu", "hdu", "nicu", "emergency", "isolation"] },
+                   { k: "daily_rate", label: "Daily rate ₹", type: "number" }]} />
+        <MasterManager title="Tariffs" icon={Receipt} endpoint="/hospital/tariffs"
+          idKey="tariff_id" items={data.tariffs} reload={reload}
+          emptyText="No tariffs yet — add room, OT, procedure and service charges."
+          fields={[{ k: "name", label: "Service / item name" }, { k: "code", label: "Code" },
+                   { k: "category", label: "Category", placeholder: "Room / OT / Nursing…" },
+                   { k: "department", label: "Department", options: deptOptions },
+                   { k: "price", label: "Price ₹", type: "number" },
+                   { k: "gst_pct", label: "GST %", type: "number" }]} />
+        <MasterManager title="Packages" icon={ClipboardList} endpoint="/hospital/packages"
+          idKey="package_id" items={data.packages} reload={reload}
+          fields={[{ k: "name", label: "Package name" }, { k: "code", label: "Code" },
+                   { k: "department", label: "Department", options: deptOptions },
+                   { k: "price", label: "Package price ₹", type: "number" },
+                   { k: "gst_pct", label: "GST %", type: "number" },
+                   { k: "items", label: "Included items (comma separated)", type: "list" }]} />
+        <MasterManager title="Lab tests" icon={FlaskConical} endpoint="/hospital/lab/tests"
+          idKey="lab_test_id" items={data.labTests} reload={reload}
+          fields={[{ k: "name", label: "Test name" }, { k: "code", label: "Code" },
+                   { k: "sample_type", label: "Sample type" },
+                   { k: "normal_range", label: "Normal range" },
+                   { k: "price", label: "Price ₹", type: "number" },
+                   { k: "gst_pct", label: "GST %", type: "number" },
+                   { k: "turnaround_hours", label: "Turnaround (hours)", type: "number", optional: true }]} />
+        <MasterManager title="Radiology services" icon={Scan} endpoint="/hospital/radiology/services"
+          idKey="radiology_service_id" items={data.radServices} reload={reload}
+          fields={[{ k: "name", label: "Service name" }, { k: "code", label: "Code" },
+                   { k: "modality", label: "Modality",
+                     options: ["X-ray", "Ultrasound", "CT", "MRI", "Mammography", "ECG", "Other"] },
+                   { k: "preparation", label: "Patient preparation" },
+                   { k: "price", label: "Price ₹", type: "number" },
+                   { k: "gst_pct", label: "GST %", type: "number" }]} />
+      </div>
+    </div>
+  );
+}
+
 /* --------------------------------------------------------------------- main */
 
 const TABS = [
@@ -2138,6 +2508,7 @@ const TABS = [
   { id: "insurance", label: "Insurance", icon: ShieldCheck },
   { id: "mis", label: "MIS Reports", icon: BarChart3 },
   { id: "audit", label: "Audit", icon: ScrollText },
+  { id: "settings", label: "Hospital Settings", icon: SettingsIcon },
 ];
 
 export default function Hospital() {
@@ -2211,6 +2582,7 @@ export default function Hospital() {
       {tab === "insurance" && <InsuranceTab />}
       {tab === "mis" && <MisTab />}
       {tab === "audit" && <AuditTab />}
+      {tab === "settings" && <SettingsTab />}
     </div>
   );
 }

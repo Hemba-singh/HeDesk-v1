@@ -49,3 +49,19 @@ platform remain available to hospital accounts under the hospital sidebar.
   (check UHID) → token → OPD vitals/consultation → admit → bill/deposit/
   split payment → finalize → discharge; check MIS + audit tabs.
 - WhatsApp hooks need `WASENDER_API_KEY`; without it notifications queue.
+
+## Hospital Settings & setup (added 2026-12-20)
+`/hospital?tab=settings` (sidebar: Hospital Settings) configures the hospital
+once: profile (name/legal/address/phones/license/NABH/bed strength), UHID
+prefix + number length, OPD/emergency/lab/pharmacy timings, billing + tax
+(GSTIN/PAN/state, invoice prefix/numbering, default GST, discount-approval
+threshold, UPI, invoice footer/terms), WhatsApp toggle + message templates
+({name} {uhid} {hospital} {token} {department}), pharmacy defaults, and the
+role × module access matrix (admin always keeps access). Masters with
+add/edit/deactivate: departments, doctors/consultants, wards, beds, tariffs,
+packages, lab test catalog, radiology services. Setup checklist tracks
+completion; "Add standard departments & catalogs" seeds defaults idempotently
+(prices left 0 for the hospital to fill). Settings are wired into UHID
+generation, invoice numbering, discount approval, default GST, WhatsApp
+sending, RBAC guards and catalog-priced lab/radiology orders. API:
+GET/PUT /hospital/settings, POST /hospital/settings/setup-defaults.

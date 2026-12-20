@@ -84,7 +84,7 @@ const HOSPITAL_NAV = [
   { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
   { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor", "nurse", "lab_tech"] },
   { to: "/team", label: "Team", icon: UsersRound, testid: "nav-hospital-team", roles: ["admin", "doctor"] },
-  { to: "/settings", label: "Settings", icon: SettingsIcon, testid: "nav-hospital-settings", roles: ["admin", "doctor"] },
+  { to: "/hospital?tab=settings", label: "Hospital Settings", icon: SettingsIcon, testid: "nav-hospital-settings", roles: ["admin", "doctor"] },
 ];
 
 export default function AppLayout({ children }) {

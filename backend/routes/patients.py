@@ -21,7 +21,13 @@ async def next_uhid(clinic_id: str) -> str:
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
-    return f"UHID-{int((counter or {}).get('seq') or 1):06d}"
+    # Prefix/length configurable in Hospital Settings (existing UHIDs never change).
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id},
+                                       {"_id": 0, "hospital_settings.registration": 1}) or {}
+    reg = ((clinic.get("hospital_settings") or {}).get("registration") or {})
+    prefix = reg.get("uhid_prefix") or "UHID"
+    padding = int(reg.get("uhid_padding") or 6)
+    return f"{prefix}-{int((counter or {}).get('seq') or 1):0{padding}d}"
 
 @api_router.post("/patients")
 async def create_patient(payload: PatientCreate, allow_duplicate: bool = False,
