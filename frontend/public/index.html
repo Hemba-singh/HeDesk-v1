@@ -135,9 +135,16 @@
             posthog.init("phc_xAvL2Iq4tFmANRE7kzbKwaSqp1HJjN7x48s3vr0CMjs", {
                 api_host: "https://us.i.posthog.com",
                 person_profiles: "identified_only", // or 'always' to create profiles for anonymous users as well,
+                // Patient data must never be recorded: session replay is
+                // OFF, autocapture is OFF (it can capture form text), and
+                // any future recording must mask all text and inputs.
+                disable_session_recording: true,
+                autocapture: false,
                 session_recording: {
-                    recordCrossOriginIframes: true,
+                    recordCrossOriginIframes: false,
                     capturePerformance: false,
+                    maskAllInputs: true,
+                    maskTextSelector: "*",
                 },
             });
         </script>

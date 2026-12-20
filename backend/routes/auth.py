@@ -7,10 +7,40 @@ import os, uuid, io, csv, re, hmac, hashlib, secrets, asyncio, jwt, bcrypt, requ
 from typing import Optional, List
 from pydantic import BaseModel
 
+# ----------------------- Auth rate limiting -----------------------
+# DB-backed so limits survive restarts. Records failed logins and
+# signup/forgot-password attempts; rows expire via TTL index on expires_at.
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+async def _auth_attempt_count(scope: str, email: str, ip: str, window_minutes: int) -> int:
+    since = (datetime.now(timezone.utc) - timedelta(minutes=window_minutes)).isoformat()
+    return await db.auth_attempts.count_documents({
+        "scope": scope, "created_at": {"$gte": since},
+        "$or": [{"email": email}, {"ip": ip}],
+    })
+
+async def _record_auth_attempt(scope: str, email: str, ip: str, ttl_hours: int = 24):
+    now = datetime.now(timezone.utc)
+    await db.auth_attempts.insert_one({
+        "scope": scope, "email": email, "ip": ip,
+        "created_at": now.isoformat(),
+        "expires_at": now + timedelta(hours=ttl_hours),
+    })
+
 # ----------------------- Auth Routes -----------------------
 @api_router.post("/auth/signup")
-async def signup(payload: SignupRequest, response: Response):
+async def signup(payload: SignupRequest, response: Response, request: Request):
     email = payload.email.lower().strip()
+    if len(payload.password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+    ip = _client_ip(request)
+    if await _auth_attempt_count("signup", email, ip, 60) >= 10:
+        raise HTTPException(status_code=429, detail="Too many signup attempts. Please try again later.")
+    await _record_auth_attempt("signup", email, ip)
     existing = await db.users.find_one({"email": email})
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -58,13 +88,17 @@ async def signup(payload: SignupRequest, response: Response):
     }
 
 @api_router.post("/auth/login")
-async def login(payload: LoginRequest, response: Response):
+async def login(payload: LoginRequest, response: Response, request: Request):
     email = payload.email.lower().strip()
+    ip = _client_ip(request)
+    # Brute-force guard: 10 failed logins / 15 min per email or IP.
+    if await _auth_attempt_count("login_failed", email, ip, 15) >= 10:
+        raise HTTPException(status_code=429, detail="Too many failed login attempts. Please try again in 15 minutes.")
     user = await db.users.find_one({"email": email})
-    if not user or not user.get("password_hash"):
+    if not user or not user.get("password_hash") or not verify_password(payload.password, user["password_hash"]):
+        await _record_auth_attempt("login_failed", email, ip)
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    if not verify_password(payload.password, user["password_hash"]):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+    await db.auth_attempts.delete_many({"scope": "login_failed", "email": email})
 
     token = create_access_token(user["user_id"], email)
     set_auth_cookie(response, token)
@@ -183,23 +217,29 @@ async def send_email(to_email: str, subject: str, html: str):
 @api_router.post("/auth/forgot-password")
 async def forgot_password(payload: ForgotPasswordRequest, request: Request):
     email = payload.email.lower().strip()
+    ip = _client_ip(request)
+    if await _auth_attempt_count("forgot_password", email, ip, 60) >= 5:
+        return {"ok": True, "message": "If an account exists, a reset link has been sent."}
+    await _record_auth_attempt("forgot_password", email, ip)
     user = await db.users.find_one({"email": email})
     # Always return success to avoid email enumeration
     if user and user.get("password_hash"):
         token = secrets.token_urlsafe(32)
         expires_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        # Store only the hash: a DB leak must not yield usable reset links.
         await db.password_reset_tokens.insert_one({
-            "token": token,
+            "token_hash": hashlib.sha256(token.encode()).hexdigest(),
             "user_id": user["user_id"],
             "email": email,
             "expires_at": expires_at.isoformat(),
             "used": False,
             "created_at": datetime.now(timezone.utc).isoformat(),
         })
-        # Build reset link from request origin (sent by frontend)
-        origin = request.headers.get("origin") or request.headers.get("referer", "").split("/auth")[0] or ""
+        # Fixed origin only: never build reset links from request headers
+        # (host-header injection would send victims to an attacker's site).
+        # Never log the link/token.
+        origin = os.environ.get("APP_BASE_URL", "https://hedesk.help").rstrip("/")
         reset_link = f"{origin}/reset-password?token={token}"
-        logger.info(f"[Password reset] Link for {email}: {reset_link}")
 
         html = f"""
         <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
@@ -221,9 +261,13 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request):
 
 @api_router.post("/auth/reset-password")
 async def reset_password(payload: ResetPasswordRequest):
-    if len(payload.new_password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
-    record = await db.password_reset_tokens.find_one({"token": payload.token, "used": False}, {"_id": 0})
+    if len(payload.new_password) < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+    token_hash = hashlib.sha256(payload.token.encode()).hexdigest()
+    # token_hash is current; plain "token" fallback covers links issued
+    # before this change (they expire within 1 hour anyway).
+    record = await db.password_reset_tokens.find_one(
+        {"used": False, "$or": [{"token_hash": token_hash}, {"token": payload.token}]}, {"_id": 0})
     if not record:
         raise HTTPException(status_code=400, detail="Invalid or expired reset link")
     expires_at = record["expires_at"]
@@ -240,7 +284,7 @@ async def reset_password(payload: ResetPasswordRequest):
         {"$set": {"password_hash": new_hash}},
     )
     await db.password_reset_tokens.update_one(
-        {"token": payload.token},
+        {"used": False, "$or": [{"token_hash": token_hash}, {"token": payload.token}]},
         {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}},
     )
     return {"ok": True, "message": "Password updated successfully."}

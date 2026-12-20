@@ -87,13 +87,26 @@ app.include_router(api_router)
 # Control panel API — its own router; every route 404s off an admin host
 app.include_router(padmin_router)
 
-# CORS (preserved from pre-refactor server)
+# CORS: credentialed requests only from HeDesk's own origins.
+# Override for preview/staging via CORS_ALLOWED_ORIGINS (comma-separated
+# exact origins) or CORS_ALLOW_ORIGIN_REGEX. Never use ".*" with
+# allow_credentials=True: any site could then call the API with a
+# logged-in user's cookies.
+_cors_origins = [o.strip() for o in os.environ.get(
+    "CORS_ALLOWED_ORIGINS",
+    "https://hedesk.help,https://www.hedesk.help,https://adm.hedesk.help",
+).split(",") if o.strip()]
+_cors_regex = os.environ.get(
+    "CORS_ALLOW_ORIGIN_REGEX",
+    r"https://([a-z0-9-]+\.)?hedesk\.help|http://(localhost|127\.0\.0\.1)(:\d+)?",
+)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=".*",
+    allow_origins=_cors_origins,
+    allow_origin_regex=_cors_regex,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Api-Key", "X-Session-ID", "X-Padmin-Token"],
 )
 
 # ----------------------- Read-only grace middleware -----------------------
@@ -197,6 +210,10 @@ async def on_startup():
         await db.subscription_refunds.create_index("gateway_refund_id", sparse=True)
         await db.clinic_notes.create_index([("clinic_id", 1), ("created_at", -1)])
         await db.platform_settings.create_index("key", unique=True)
+        await db.webhook_events.create_index("event_key", unique=True)
+        await db.auth_attempts.create_index([("scope", 1), ("email", 1), ("created_at", -1)])
+        await db.auth_attempts.create_index("expires_at", expireAfterSeconds=0)
+        await db.payment_transactions.create_index("session_id")
         # Hospital IPD
         await db.hospital_beds.create_index([("clinic_id", 1), ("status", 1)])
         await db.hospital_beds.create_index("bed_id", unique=True)
@@ -244,17 +261,19 @@ async def on_startup():
     asyncio.create_task(_trial_reminder_loop())
 
 
-_TRIAL_REMINDER_DAYS = (10, 13, 14)
+# Keyed by DAYS LEFT in the trial (not trial day number): remind with
+# 4 days left, 1 day left, and on the day it ends.
+_TRIAL_REMINDER_DAYS = (4, 1, 0)
 
 _TRIAL_REMINDER_TEXTS = {
-    10: "Hi {name}, your HeDesk free trial ends in 4 days. Everything you've built — patients, appointments, invoices — stays saved. Upgrade anytime from Billing to keep going: https://hedesk.in/upgrade",
-    13: "Hi {name}, your HeDesk free trial ends tomorrow. Upgrade to Basic (₹699/mo) or Pro (₹899/mo) to keep adding appointments and invoices — your data is safe either way.",
-    14: "Hi {name}, your HeDesk free trial has ended. Your clinic is now in read-only mode — nothing is lost. Upgrade to continue: https://hedesk.in/upgrade",
+    4: "Hi {name}, your HeDesk free trial ends in 4 days. Everything you've built — patients, appointments, invoices — stays saved. Upgrade anytime from Billing to keep going: https://hedesk.help/billing/upgrade",
+    1: "Hi {name}, your HeDesk free trial ends tomorrow. Upgrade to Basic (₹699/mo) or Pro (₹899/mo) to keep adding appointments and invoices — your data is safe either way: https://hedesk.help/billing/upgrade",
+    0: "Hi {name}, your HeDesk free trial has ended. Your clinic is now in read-only mode — nothing is lost. Upgrade to continue: https://hedesk.help/billing/upgrade",
 }
 
 
 async def _trial_reminder_loop():
-    """Daily check: WhatsApp the clinic owner on trial day 10, 13 and 14."""
+    """Daily check: WhatsApp the clinic owner with 4, 1 and 0 trial days left."""
     while True:
         try:
             await _send_trial_reminders()
@@ -295,7 +314,13 @@ async def _send_trial_reminders():
             if trial_dt.tzinfo is None:
                 trial_dt = trial_dt.replace(tzinfo=timezone.utc)
 
-        days_left = (trial_dt - now).days
+        seconds_left = (trial_dt - now).total_seconds()
+        if seconds_left > 0:
+            days_left = -(-int(seconds_left) // 86400)  # ceil to whole days
+        elif seconds_left > -86400:
+            days_left = 0  # ended within the last day
+        else:
+            continue  # long-expired trial: no reminder
         if days_left not in _TRIAL_REMINDER_DAYS:
             continue
 
@@ -312,7 +337,7 @@ async def _send_trial_reminders():
         try:
             await send_text(clinic_id, None, phone, _TRIAL_REMINDER_TEXTS[days_left].format(name=name), "trial_reminder")
             await db.clinics.update_one({"clinic_id": clinic_id}, {"$addToSet": {"trial_reminders_sent": days_left}})
-            logger.info(f"Trial day-{days_left} reminder sent to clinic {clinic_id}")
+            logger.info(f"Trial reminder ({days_left} days left) sent to clinic {clinic_id}")
         except Exception as e:
             logger.warning(f"Trial reminder send failed for {clinic_id}: {e}")
 

@@ -49,54 +49,58 @@ async def _seed_today_demo_appointments(clinic_id: str, doctor_id: str, doctor_n
         })
 
 async def seed_demo():
+    """Seed demo data ONLY when explicitly enabled.
+
+    P0 security: this used to create/reset super-admin and demo accounts
+    with well-known passwords on every call. Now it is a no-op unless
+    SEED_DEMO_DATA=1, passwords come from env (SEED_SUPER_ADMIN_PASSWORD /
+    SEED_DEMO_PASSWORD), and existing accounts' passwords are NEVER reset.
+    In production: leave SEED_DEMO_DATA unset, delete/rotate any demo or
+    super-admin account created by the old seed, and set a strong unique
+    password for the real platform admin.
+    """
+    if os.environ.get("SEED_DEMO_DATA") != "1":
+        logger.info("seed_demo skipped: SEED_DEMO_DATA not set")
+        return
+    super_admin_password = os.environ.get("SEED_SUPER_ADMIN_PASSWORD", "")
+    demo_password = os.environ.get("SEED_DEMO_PASSWORD", "")
+    if len(super_admin_password) < 12 or len(demo_password) < 12:
+        logger.warning("seed_demo skipped: set SEED_SUPER_ADMIN_PASSWORD and SEED_DEMO_PASSWORD (>=12 chars)")
+        return
     now_iso = datetime.now(timezone.utc).isoformat()
 
     # Clean up any old-brand super admin that may exist from previous seeds
     await db.users.delete_one({"user_id": "user_super_admin", "email": {"$ne": "superadmin@hedesk.com"}})
 
-    # Super admin (always ensure exists / password matches)
+    # Super admin: create only if missing; never reset an existing password.
     super_admin = await db.users.find_one({"email": "superadmin@hedesk.com"})
     if not super_admin:
         await db.users.insert_one({
             "user_id": "user_super_admin",
             "email": "superadmin@hedesk.com",
-            "password_hash": hash_password("admin123"),
+            "password_hash": hash_password(super_admin_password),
             "name": "Platform Admin",
             "role": "super_admin",
             "clinic_id": "super",
             "provider": "email",
             "created_at": now_iso,
         })
-    else:
-        await db.users.update_one(
-            {"email": "superadmin@hedesk.com"},
-            {"$set": {"password_hash": hash_password("admin123"), "role": "super_admin"}},
-        )
 
     existing = await db.users.find_one({"email": "doctor@demo.com"})
     if existing:
-        await db.users.update_one(
-            {"email": "doctor@demo.com"},
-            {"$set": {"password_hash": hash_password("demo123")}},
-        )
         # Ensure receptionist demo exists too
         recep = await db.users.find_one({"email": "receptionist@demo.com"})
         if not recep:
             await db.users.insert_one({
                 "user_id": "user_demo_receptionist",
                 "email": "receptionist@demo.com",
-                "password_hash": hash_password("demo123"),
+                "password_hash": hash_password(demo_password),
                 "name": "Sneha Iyer",
                 "role": "receptionist",
                 "clinic_id": "clinic_demo",
                 "provider": "email",
                 "created_at": now_iso,
             })
-        else:
-            await db.users.update_one(
-                {"email": "receptionist@demo.com"},
-                {"$set": {"password_hash": hash_password("demo123")}},
-            )
         # Refresh today's demo appointments so the "Today's schedule" is always populated
         await _seed_today_demo_appointments("clinic_demo", "user_demo_doctor", "Dr. Anjali Mehta")
         return
@@ -116,7 +120,7 @@ async def seed_demo():
     await db.users.insert_one({
         "user_id": doctor_id,
         "email": "doctor@demo.com",
-        "password_hash": hash_password("demo123"),
+        "password_hash": hash_password(demo_password),
         "name": "Dr. Anjali Mehta",
         "role": "doctor",
         "clinic_id": clinic_id,
@@ -127,7 +131,7 @@ async def seed_demo():
     await db.users.insert_one({
         "user_id": "user_demo_receptionist",
         "email": "receptionist@demo.com",
-        "password_hash": hash_password("demo123"),
+        "password_hash": hash_password(demo_password),
         "name": "Sneha Iyer",
         "role": "receptionist",
         "clinic_id": clinic_id,
@@ -192,7 +196,7 @@ async def seed_demo():
             "paid_at": now_iso,
         })
 
-    logger.info("Demo data seeded: doctor@demo.com / demo123, receptionist@demo.com / demo123, superadmin@hedesk.com / admin123")
+    logger.info("Demo data seeded (passwords from env, not logged)")
 
 
 # ----------------------- File Upload -----------------------
