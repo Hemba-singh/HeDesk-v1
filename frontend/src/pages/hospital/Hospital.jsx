@@ -1314,6 +1314,10 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
 function OpdTab({ go, patientContext, onPatient }) {
   const [patientId, setPatientId] = useState(patientContext?.patient_id || "");
   const [savedConsult, setSavedConsult] = useState(false);
+  const [showAdmit, setShowAdmit] = useState(false);
+  const [admitBed, setAdmitBed] = useState("");
+  const [admitDeposit, setAdmitDeposit] = useState("");
+  const [lastDiagnosis, setLastDiagnosis] = useState("");
   const [vitals, setVitals] = useFormState({
     bp_systolic: "", bp_diastolic: "", pulse: "", temperature_f: "", spo2: "",
     weight_kg: "", height_cm: "", respiratory_rate: "", notes: "",
@@ -1323,12 +1327,13 @@ function OpdTab({ go, patientContext, onPatient }) {
     lab_tests: "", radiology_tests: "", medicines: "", follow_up_date: "",
   });
   const { data, loading, reload } = useLoad(async () => {
-    const [v, c, departments] = await settled([
+    const [v, c, departments, board] = await settled([
       getItems("/hospital/opd/vitals", patientId ? { patient_id: patientId } : {}),
       getItems("/hospital/opd/consultations", patientId ? { patient_id: patientId } : {}),
       getItems("/hospital/departments"),
+      getData("/hospital/bed-board"),
     ]);
-    return { vitals: v || [], consultations: c || [], departments: departments || [] };
+    return { vitals: v || [], consultations: c || [], departments: departments || [], board: board || { wards: [], beds: [] } };
   }, [patientId]);
 
   const bmi = vitals.weight_kg && vitals.height_cm
@@ -1353,7 +1358,18 @@ function OpdTab({ go, patientContext, onPatient }) {
       lab_tests: parseList(consult.lab_tests), radiology_tests: parseList(consult.radiology_tests),
       medicines, follow_up_date: opt(consult.follow_up_date),
     }, "Consultation saved — lab/radiology orders & e-prescription created", reload);
-    if (r) { setSavedConsult(true); setConsultForm((f) => ({ ...f, chief_complaints: "", diagnosis: "", notes: "", lab_tests: "", radiology_tests: "", medicines: "" })); }
+    if (r) { setSavedConsult(true); setLastDiagnosis(consult.diagnosis || ""); setConsultForm((f) => ({ ...f, chief_complaints: "", diagnosis: "", notes: "", lab_tests: "", radiology_tests: "", medicines: "" })); }
+  };
+
+  const availableBeds = (data?.board?.beds || []).filter((b) => b.status === "available" && b.is_active !== false);
+  const wardNameOf = (id) => (data?.board?.wards || []).find((w) => w.ward_id === id)?.name;
+  const admitToIpd = async () => {
+    const r = await post("/hospital/admissions", {
+      patient_id: patientId, bed_id: admitBed,
+      diagnosis: opt(consult.diagnosis || lastDiagnosis), department: opt(consult.department),
+      consultant: opt(patientContext?.doctor_name), deposit: Number(admitDeposit || 0),
+    }, "Admitted to IPD", reload);
+    if (r) { setShowAdmit(false); go("ipd"); }
   };
 
   return (
@@ -1417,6 +1433,28 @@ function OpdTab({ go, patientContext, onPatient }) {
           <Button className="w-full" disabled={!patientId} onClick={saveConsult}>
             Save consultation &amp; create orders
           </Button>
+          <Button className="w-full" variant="outline" disabled={!patientId}
+            onClick={() => setShowAdmit((x) => !x)}>
+            <BedDouble className="w-4 h-4 mr-1" /> Admit to IPD →
+          </Button>
+          {showAdmit && patientId && (
+            <div className="border border-cyan-200 bg-cyan-50 rounded-lg p-3 space-y-2">
+              <p className="text-sm font-semibold">Admit this patient to IPD</p>
+              <p className="text-xs text-slate-500">
+                Patient, diagnosis{consult.diagnosis || lastDiagnosis ? ` (${consult.diagnosis || lastDiagnosis})` : ""} and department carry over — just pick a bed.
+              </p>
+              <Sel label="Available bed" value={admitBed} onChange={setAdmitBed}
+                placeholder={availableBeds.length ? "Select available bed" : "No beds available"}
+                options={availableBeds.map((b) => ({
+                  value: b.bed_id,
+                  label: `${b.label}${wardNameOf(b.ward_id) ? ` · ${wardNameOf(b.ward_id)}` : ""} · ${formatINR(b.daily_rate)}/day`,
+                }))} />
+              <F label="Deposit ₹ (optional)" type="number" value={admitDeposit} onChange={setAdmitDeposit} />
+              <Button className="w-full" disabled={!admitBed} onClick={admitToIpd}>
+                Admit now
+              </Button>
+            </div>
+          )}
         </Panel>
       </div>
       <Panel title="Recent consultations" icon={Stethoscope}>
