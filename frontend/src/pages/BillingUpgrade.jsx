@@ -203,7 +203,7 @@ export default function BillingUpgrade() {
         <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
           Plans & billing
         </h1>
-        <p className="text-slate-600 mt-1">Choose the plan that fits your clinic.</p>
+        <p className="text-slate-600 mt-1">{user?.account_type === "hospital" ? "Choose the plan that fits your hospital." : "Choose the plan that fits your clinic."}</p>
       </div>
 
       {/* Polling banner */}
@@ -242,10 +242,10 @@ export default function BillingUpgrade() {
           {entitlements.days_left > 0 ? (
             <span>
               <strong>{entitlements.days_left} day{entitlements.days_left === 1 ? "" : "s"}</strong> left in your free trial.
-              After that your clinic switches to read-only — pick a plan to keep working.
+              After that your {user?.account_type === "hospital" ? "hospital" : "clinic"} switches to read-only — pick a plan to keep working.
             </span>
           ) : (
-            <span><strong>Your free trial has ended.</strong> Your clinic is read-only — pick a plan to continue.</span>
+            <span><strong>Your free trial has ended.</strong> Your {user?.account_type === "hospital" ? "hospital" : "clinic"} is read-only — pick a plan to continue.</span>
           )}
         </div>
       )}
@@ -281,7 +281,14 @@ export default function BillingUpgrade() {
             { key: "monthly", label: "Monthly plans", months: 1 },
             { key: "annual", label: "Annual plans", months: 12, badge: "2 MONTHS FREE" },
           ].map((group) => {
-            const groupPlans = plans.filter((p) => (p.months || 1) === group.months);
+            const groupPlans = plans
+              .filter((p) => (p.months || 1) === group.months)
+              // Hospital accounts see the Hospital plan first.
+              .sort((a, b) =>
+                user?.account_type === "hospital"
+                  ? (b.tier === "hospital") - (a.tier === "hospital")
+                  : 0
+              );
             if (!groupPlans.length) return null;
             return (
               <div key={group.key}>
@@ -297,7 +304,7 @@ export default function BillingUpgrade() {
                 </div>
                 <div className="grid md:grid-cols-2 gap-6">
                   {groupPlans.map((plan) => {
-                    const isPro = plan.tier === "pro" || plan.plan_id.startsWith("pro");
+                    const isPro = user?.account_type === "hospital" ? plan.tier === "hospital" : (plan.tier === "pro" || plan.plan_id.startsWith("pro"));
                     const isCurrent = status?.plan === plan.plan_id && status?.active;
                     return (
                       <Card

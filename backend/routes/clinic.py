@@ -42,6 +42,7 @@ async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(requir
         "password_hash": hash_password(payload.password),
         "name": payload.name,
         "role": payload.role,
+        "account_type": ent.get("account_type") or "clinic",
         "clinic_id": user["clinic_id"],
         "provider": "email",
         "tour_seen": False,

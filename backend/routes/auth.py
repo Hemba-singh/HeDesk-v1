@@ -31,6 +31,20 @@ async def _record_auth_attempt(scope: str, email: str, ip: str, ttl_hours: int =
         "expires_at": now + timedelta(hours=ttl_hours),
     })
 
+async def _account_type_for(user: dict) -> str:
+    """Hospital vs clinic for UI routing/branding. Team members created
+    before account_type was stored on users fall back to the org record,
+    so a hospital's staff never land in the clinic platform."""
+    if user.get("account_type") in ("clinic", "hospital"):
+        return user["account_type"]
+    clinic_id = user.get("clinic_id")
+    if clinic_id and clinic_id != "super":
+        clinic = await db.clinics.find_one(
+            {"clinic_id": clinic_id}, {"_id": 0, "account_type": 1})
+        if clinic and clinic.get("account_type") in ("clinic", "hospital"):
+            return clinic["account_type"]
+    return "clinic"
+
 # ----------------------- Auth Routes -----------------------
 @api_router.post("/auth/signup")
 async def signup(payload: SignupRequest, response: Response, request: Request):
@@ -129,7 +143,7 @@ async def login(payload: LoginRequest, response: Response, request: Request):
         "email": user["email"],
         "name": user["name"],
         "role": user["role"],
-        "account_type": user.get("account_type") or "clinic",
+        "account_type": await _account_type_for(user),
         "email_verified": user.get("email_verified", True),
         "tour_seen": user.get("tour_seen", True),
         "clinic_id": user["clinic_id"],
@@ -190,7 +204,8 @@ async def me(user: dict = Depends(get_current_user)):
     features = await get_clinic_features(user.get("clinic_id"))
     # Existing users (no flag) are treated as seen; only new signups get
     # the first-login tour automatically. Replay is always available.
-    return {**user, "tour_seen": user.get("tour_seen", True), "features": features}
+    return {**user, "account_type": await _account_type_for(user),
+            "tour_seen": user.get("tour_seen", True), "features": features}
 
 @api_router.post("/auth/tour-seen")
 async def mark_tour_seen(user: dict = Depends(get_current_user)):

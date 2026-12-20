@@ -8,6 +8,7 @@ import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
 import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink, Smartphone, ChevronRight } from "lucide-react";
 import { Link } from "react-router-dom";
+import { useAuth } from "../contexts/AuthContext";
 import { toast } from "sonner";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -30,6 +31,9 @@ const STATUS_OPTIONS = [
 ];
 
 export default function Settings() {
+  const { user } = useAuth();
+  const org = user?.account_type === "hospital" ? "Hospital" : "Clinic";
+  const orgLower = org.toLowerCase();
   const [form, setForm] = useState({
     name: "",
     address: "",
@@ -167,7 +171,7 @@ export default function Settings() {
       else if (statusForm.notify_patients && statusForm.status !== "open") {
         toast.success(`Status updated. Notified ${data.notified || 0} patient(s).`);
       } else {
-        toast.success("Clinic status updated");
+        toast.success(`${org} status updated`);
       }
       setStatusForm((s) => ({ ...s, notify_patients: false }));
     } catch (e) {
@@ -221,9 +225,9 @@ export default function Settings() {
           Settings
         </div>
         <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
-          Clinic settings
+          {org} settings
         </h1>
-        <p className="text-slate-600 mt-1">Update your clinic profile, branding, and defaults.</p>
+        <p className="text-slate-600 mt-1">Update your {orgLower} profile, branding, and defaults.</p>
       </div>
 
       {/* Plan banner */}
@@ -275,7 +279,7 @@ export default function Settings() {
             <Globe className="w-5 h-5 text-slate-500" /> Public microsite
           </CardTitle>
           <p className="text-xs text-slate-500 mt-1">
-            Your patients can find you, learn about your clinic, and book appointments — all from a custom URL you own. Lowercase letters, numbers, and hyphens only.
+            Your patients can find you, learn about your {orgLower}, and book appointments — all from a custom URL you own. Lowercase letters, numbers, and hyphens only.
           </p>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -351,7 +355,7 @@ export default function Settings() {
       <Card className="border-slate-200 mb-6" data-testid="status-card">
         <CardHeader>
           <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
-            <DoorOpen className="w-5 h-5 text-slate-500" /> Clinic status
+            <DoorOpen className="w-5 h-5 text-slate-500" /> {org} status
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-5">
@@ -420,13 +424,13 @@ export default function Settings() {
         <Card className="border-slate-200 mb-6">
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
-              <Building2 className="w-5 h-5 text-slate-500" /> Clinic profile
+              <Building2 className="w-5 h-5 text-slate-500" /> {org} profile
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="sm:col-span-2">
-                <Label>Clinic name</Label>
+                <Label>{org} name</Label>
                 <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required data-testid="settings-name-input" className="mt-1.5 h-11" />
               </div>
               <div className="sm:col-span-2">
@@ -460,7 +464,7 @@ export default function Settings() {
               <Smartphone className="w-5 h-5 text-violet-500" /> UPI payments
             </CardTitle>
             <p className="text-xs text-slate-500 mt-1">
-              Add your clinic&apos;s UPI ID to show a scannable QR at the billing desk. Patients pay directly from any UPI app (GPay/PhonePe/Paytm) into your bank — no platform fees.
+              Add your {orgLower}&apos;s UPI ID to show a scannable QR at the billing desk. Patients pay directly from any UPI app (GPay/PhonePe/Paytm) into your bank — no platform fees.
             </p>
           </CardHeader>
           <CardContent>
@@ -482,12 +486,12 @@ export default function Settings() {
                 <Input
                   value={form.upi_payee_name}
                   onChange={(e) => setForm({ ...form, upi_payee_name: e.target.value })}
-                  placeholder={form.name || "Clinic name"}
+                  placeholder={form.name || `${org} name`}
                   data-testid="settings-upi-payee-input"
                   className="mt-1.5 h-11"
                   maxLength={50}
                 />
-                <p className="text-xs text-slate-400 mt-1.5">Leave blank to use your clinic name.</p>
+                <p className="text-xs text-slate-400 mt-1.5">Leave blank to use your {orgLower} name.</p>
               </div>
             </div>
             {form.upi_vpa && form.upi_vpa.includes("@") && (
@@ -513,7 +517,7 @@ export default function Settings() {
                 {logoFileId ? (
                   <img
                     src={`${BACKEND_URL}/api/public/files/${logoFileId}`}
-                    alt="Clinic logo"
+                    alt={`${org} logo`}
                     className="w-full h-full object-contain"
                     data-testid="settings-logo-preview"
                   />

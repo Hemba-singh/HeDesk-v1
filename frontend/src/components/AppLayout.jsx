@@ -83,10 +83,27 @@ export default function AppLayout({ children }) {
     }
   };
 
-  const navItems = ALL_NAV.filter((n) =>
+  const isHospital = user?.account_type === "hospital";
+  // Hospital accounts get a hospital-first platform: beds/admissions is
+  // the home screen, clinic OPD screens stay available under OPD labels.
+  // Clinic accounts keep the exact existing nav (Hospital = upsell).
+  const orderedNav = isHospital
+    ? [
+        { ...ALL_NAV.find((n) => n.to === "/hospital"), label: "Hospital Dashboard" },
+        { ...ALL_NAV.find((n) => n.to === "/dashboard"), label: "OPD Overview" },
+        ...ALL_NAV.filter((n) => !["/hospital", "/dashboard"].includes(n.to)),
+      ]
+    : ALL_NAV;
+  const navItems = orderedNav.filter((n) =>
     (!user?.role || n.roles.includes(user.role)) &&
     !(n.to === "/pharmacy" && user?.features?.pharmacy === false)
   );
+
+  useEffect(() => {
+    document.title = isHospital
+      ? "HeDesk — Hospital Management"
+      : "HeDesk — Clinic Management";
+  }, [isHospital]);
   const profileItems = PROFILE_NAV.filter((n) => !user?.role || n.roles.includes(user.role));
 
   const handleLogout = async () => {
@@ -122,7 +139,7 @@ export default function AppLayout({ children }) {
           <div className="font-bold text-slate-900 text-lg leading-tight tracking-tight" style={{ fontFamily: "Manrope" }}>
             HeDesk
           </div>
-          <div className="text-xs text-slate-500">Practice Manager</div>
+          <div className="text-xs text-slate-500">{isHospital ? "Hospital Manager" : "Practice Manager"}</div>
         </div>
       </div>
 
@@ -233,7 +250,7 @@ export default function AppLayout({ children }) {
             <div className="text-sm font-semibold text-slate-900 truncate" data-testid="sidebar-user-name">
               {user?.name}
             </div>
-            <div className="text-xs text-slate-500 capitalize">{user?.role}</div>
+            <div className="text-xs text-slate-500 capitalize">{user?.role}{isHospital ? " · Hospital" : ""}</div>
           </div>
           <ChevronUp
             className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
@@ -283,7 +300,7 @@ export default function AppLayout({ children }) {
           <div role="alert" className="sticky top-16 md:top-0 z-30 flex flex-wrap items-center gap-3 border-b border-amber-300 bg-amber-100 px-4 py-2.5 text-sm text-amber-900">
             <span>
               <b>Support session:</b> {user.impersonation.admin_email} is viewing{" "}
-              {user.impersonation.clinic_name || "this clinic"} as {user.name} (
+              {user.impersonation.clinic_name || (isHospital ? "this hospital" : "this clinic")} as {user.name} (
               {user.impersonation.mode === "full" ? "full access" : "read-only"})
               {user.impersonation.expires_at ? ` until ${new Date(user.impersonation.expires_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : ""}.
             </span>

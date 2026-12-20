@@ -26,6 +26,8 @@ export default function Login() {
       toast.success("Welcome back!");
       if (data?.role === "super_admin") {
         navigate("/admin");
+      } else if (data?.account_type === "hospital") {
+        navigate("/hospital");
       } else {
         navigate("/dashboard");
       }
@@ -40,8 +42,8 @@ export default function Login() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-white to-sky-50 px-4 py-10">
       <PageMeta
-        title="Log in to HeDesk — Clinic Dashboard Sign In"
-        description="Sign in to HeDesk to manage your clinic's appointments, patient records, prescriptions and billing. Built for Indian doctors and receptionists."
+        title="Log in to HeDesk — Clinic & Hospital Dashboard Sign In"
+        description="Sign in to HeDesk to manage your clinic or hospital: appointments, patient records, beds, prescriptions and billing. Built for Indian doctors and receptionists."
         noindex
       />
       <div className="w-full max-w-5xl grid lg:grid-cols-2 gap-12 items-center">
@@ -62,7 +64,7 @@ export default function Login() {
           <h1 className="text-2xl font-bold text-slate-900 mb-1" style={{ fontFamily: "Manrope" }}>
             Welcome back
           </h1>
-          <p className="text-sm text-slate-600 mb-6">Sign in to your clinic dashboard.</p>
+          <p className="text-sm text-slate-600 mb-6">Sign in to your clinic or hospital dashboard.</p>
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
@@ -123,7 +125,7 @@ export default function Login() {
         </div>
 
         <p className="text-center text-sm text-slate-600 mt-6">
-          Don't have a clinic yet?{" "}
+          Don't have an account yet?{" "}
           <Link to="/signup" className="text-blue-600 font-medium hover:underline" data-testid="login-signup-link">
             Start free trial
           </Link>
@@ -133,10 +135,10 @@ export default function Login() {
         {/* Right column — SEO content (hidden on mobile; still in DOM for crawlers via lg:block) */}
         <aside className="hidden lg:block max-w-md" aria-label="HeDesk features and trust">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-100 text-blue-700 text-xs font-semibold mb-4">
-            <Sparkles className="w-3.5 h-3.5" /> Built for Indian clinics
+            <Sparkles className="w-3.5 h-3.5" /> Built for Indian clinics & hospitals
           </div>
           <h2 className="text-3xl font-bold text-slate-900 mb-3 leading-tight" style={{ fontFamily: "Manrope" }}>
-            Run your whole clinic from one clean dashboard.
+            Run your whole clinic or hospital from one clean dashboard.
           </h2>
           <p className="text-slate-600 leading-relaxed mb-6">
             HeDesk is the simplest way for Indian doctors and receptionists to manage appointments, walk-in queues, prescriptions, and billing — all in one place. Sign in to your account to pick up exactly where you left off, with all your patient records, schedules, and pending invoices ready in seconds.

@@ -78,7 +78,7 @@ export default function Team() {
       toast.error("You cannot remove yourself");
       return;
     }
-    if (!confirm(`Remove ${m.name} from this clinic?`)) return;
+    if (!confirm(`Remove ${m.name} from this ${user?.account_type === "hospital" ? "hospital" : "clinic"}?`)) return;
     try {
       await api.delete(`/team/members/${m.user_id}`);
       toast.success("Removed");
@@ -98,7 +98,7 @@ export default function Team() {
           <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
             Team members
           </h1>
-          <p className="text-slate-600 mt-1">Manage admin, doctor, and receptionist accounts in your clinic.</p>
+          <p className="text-slate-600 mt-1">Manage admin, doctor, and receptionist accounts in your {user?.account_type === "hospital" ? "hospital" : "clinic"}.</p>
         </div>
         {seatBlocked ? (
           <div
@@ -201,7 +201,7 @@ function EmptyState({ onAction }) {
         No team members yet
       </h3>
       <p className="text-sm text-slate-500 mb-5 max-w-sm mx-auto">
-        Add doctors, receptionists, and admins to your clinic so they can sign in with their own account.
+        Add doctors, receptionists, and admins to your {user?.account_type === "hospital" ? "hospital" : "clinic"} so they can sign in with their own account.
       </p>
       <Button onClick={onAction} className="bg-blue-600 hover:bg-blue-700">
         <Plus className="w-4 h-4 mr-2" /> Add first team member
@@ -254,7 +254,7 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved }) {
             {isEdit ? "Edit team member" : "Add team member"}
           </DialogTitle>
           <DialogDescription>
-            {isEdit ? "Update name or role. Email cannot be changed." : "Invite a new admin, doctor, or receptionist to your clinic."}
+            {isEdit ? "Update name or role. Email cannot be changed." : `Invite a new admin, doctor, or receptionist to your ${user?.account_type === "hospital" ? "hospital" : "clinic"}.`}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3">

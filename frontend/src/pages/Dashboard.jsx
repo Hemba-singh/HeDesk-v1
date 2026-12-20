@@ -153,7 +153,7 @@ export default function Dashboard() {
               return titles.includes(parts[0]) && parts[1] ? parts[1] : parts[0];
             })()}.
           </h1>
-          <p className="text-slate-600 mt-1">Here's what's happening at your clinic today.</p>
+          <p className="text-slate-600 mt-1">{user?.account_type === "hospital" ? "Here's what's happening in your hospital OPD today." : "Here's what's happening at your clinic today."}</p>
         </div>
         <Link to="/appointments">
           <Button className="bg-blue-600 hover:bg-blue-700 hidden sm:inline-flex" data-testid="dashboard-book-btn">
@@ -179,7 +179,7 @@ export default function Dashboard() {
           { label: "Add your first patient", done: !!ob.patient, to: "/patients" },
           { label: "Book your first appointment", done: !!ob.appointment, to: "/appointments" },
           { label: "Generate your first bill", done: !!ob.bill, to: "/billing" },
-          { label: "Set clinic timings & services", done: !!ob.timings, to: "/schedules" },
+          { label: user?.account_type === "hospital" ? "Set OPD timings & services" : "Set clinic timings & services", done: !!ob.timings, to: "/schedules" },
           { label: "Share your online booking link", done: !!ob.booking_link, to: "/settings" },
         ];
         const doneCount = steps.filter((s) => s.done).length;
