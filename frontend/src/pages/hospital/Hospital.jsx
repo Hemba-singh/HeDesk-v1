@@ -10,7 +10,7 @@ import {
   ClipboardList, Droplets, FlaskConical, HeartPulse, IndianRupee, LayoutDashboard,
   Loader2, MessageCircle, Pill, Receipt, RefreshCw, Scan, Scissors, ScrollText,
   Search, Settings as SettingsIcon, ShieldCheck, Siren, Stethoscope, Syringe, UserPlus, Users,
-  Clock3, Home, Wallet, Waypoints,
+  Clock3, Home, Wallet, Waypoints, ArrowRight, X,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -224,10 +224,13 @@ function AmountList({ value, empty = "No data yet." }) {
   );
 }
 
-function PatientPicker({ label = "Patient", value, onChange, placeholder = "Search by name, phone, UHID or ABHA" }) {
+function PatientPicker({ label = "Patient", value, onChange, placeholder = "Search by name, phone, UHID or ABHA", initialPatient = null }) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(initialPatient);
+  useEffect(() => {
+    if (initialPatient?.patient_id && initialPatient.patient_id === value) setSelected(initialPatient);
+  }, [initialPatient, value]);
   useEffect(() => {
     if (q.trim().length < 2) { setResults([]); return; }
     const h = setTimeout(() => {
@@ -286,6 +289,117 @@ function AdmissionPicker({ label = "Admitted patient", value, onChange, status =
   );
 }
 
+
+/* ------------------------------------------------ patient-first flow */
+/* One patient, carried everywhere: registration/search sets the context,
+   the action screen + sticky context bar move staff to the next module
+   with the patient pre-filled — nobody searches twice. Context lives in
+   the URL (?patient=&pname=&uhid=&phone=&token=&dept=&doctor=) so tab
+   switches, refresh and deep links keep the same patient. */
+
+const PATIENT_PARAM_KEYS = ["patient", "pname", "uhid", "phone", "token", "token_id", "dept", "doctor"];
+function patientToParams(ctx) {
+  if (!ctx?.patient_id) return {};
+  const out = { patient: ctx.patient_id };
+  if (ctx.name) out.pname = ctx.name;
+  if (ctx.uhid) out.uhid = ctx.uhid;
+  if (ctx.phone) out.phone = ctx.phone;
+  if (ctx.token_number != null && ctx.token_number !== "") out.token = String(ctx.token_number);
+  if (ctx.token_id) out.token_id = ctx.token_id;
+  if (ctx.department) out.dept = ctx.department;
+  if (ctx.doctor_name) out.doctor = ctx.doctor_name;
+  return out;
+}
+function patientFromParams(params) {
+  const patient_id = params.get("patient");
+  if (!patient_id) return null;
+  return {
+    patient_id, name: params.get("pname") || "", uhid: params.get("uhid") || "",
+    phone: params.get("phone") || "", token_number: params.get("token") || "",
+    token_id: params.get("token_id") || "", department: params.get("dept") || "",
+    doctor_name: params.get("doctor") || "",
+  };
+}
+
+const PATIENT_ACTIONS = [
+  { id: "opd", tab: "opd", label: "OPD Consultation", sub: "Vitals + doctor queue", icon: Stethoscope, cls: "border-blue-200 hover:bg-blue-50" },
+  { id: "lab", tab: "lab", label: "Lab", sub: "Order tests", icon: FlaskConical, cls: "border-violet-200 hover:bg-violet-50" },
+  { id: "radiology", tab: "radiology", label: "Radiology", sub: "X-ray / CT / MRI / USG", icon: Scan, cls: "border-indigo-200 hover:bg-indigo-50" },
+  { id: "admit", tab: "ipd", label: "Admit (IPD)", sub: "Pick a bed", icon: BedDouble, cls: "border-cyan-200 hover:bg-cyan-50" },
+  { id: "emergency", tab: "emergency", label: "Emergency", sub: "Triage now", icon: Siren, cls: "border-red-200 hover:bg-red-50" },
+  { id: "billing", tab: "billing", label: "Billing", sub: "OPD / Lab / dues", icon: Receipt, cls: "border-amber-200 hover:bg-amber-50", extra: { bill: "opd" } },
+  { id: "journey", tab: "journey", label: "Patient Journey", sub: "Full timeline", icon: Waypoints, cls: "border-slate-200 hover:bg-slate-50" },
+  { id: "done", tab: null, label: "Done / Next patient", sub: "Clear & register next", icon: CheckCircle2, cls: "border-emerald-200 hover:bg-emerald-50" },
+];
+
+function PatientActionScreen({ patient, go, onDone, heading = "What next for this patient?" }) {
+  if (!patient?.patient_id) return null;
+  return (
+    <div data-testid="patient-action-screen">
+      <div className="text-sm font-semibold text-slate-900 mb-2">{heading}</div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+        {PATIENT_ACTIONS.map((a) => (
+          <button key={a.id} type="button" data-testid={`patient-action-${a.id}`}
+            onClick={() => (a.tab ? go(a.tab, a.extra || {}) : onDone && onDone())}
+            className={`rounded-lg border bg-white p-3 text-left transition-colors ${a.cls}`}>
+            <a.icon className="w-5 h-5 text-blue-700 mb-1.5" />
+            <div className="font-semibold text-sm text-slate-900 flex items-center gap-1">
+              {a.label} <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+            </div>
+            <div className="text-xs text-slate-500">{a.sub}</div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PatientContextBar({ patient, go, onClear }) {
+  const [showActions, setShowActions] = useState(false);
+  if (!patient?.patient_id) return null;
+  const meta = [
+    patient.uhid && `UHID ${patient.uhid}`,
+    patient.phone,
+    patient.token_number !== "" && patient.token_number != null && `Token ${patient.token_number}`,
+    patient.department,
+    patient.doctor_name && `Dr ${patient.doctor_name}`,
+  ].filter(Boolean).join(" · ");
+  return (
+    <div className="sticky top-2 z-20 mb-4 rounded-xl border border-blue-200 bg-blue-50/95 backdrop-blur px-4 py-3 shadow-sm"
+      data-testid="patient-context-bar">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-700">Current patient</div>
+          <div className="font-bold text-slate-900 truncate">{patient.name || "Patient"}</div>
+          {meta && <div className="text-xs text-slate-600">{meta}</div>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" data-testid="patient-next-step"
+            onClick={() => setShowActions((v) => !v)}>
+            Next step <ArrowRight className="w-4 h-4 ml-1" />
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => go("journey")}>
+            <Waypoints className="w-4 h-4 mr-1" /> Journey
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => go("front-office", { clearPatient: true })}>
+            Change patient
+          </Button>
+          <Button size="sm" variant="ghost" title="Done — clear patient" onClick={onClear}>
+            <X className="w-4 h-4" />
+          </Button>
+        </div>
+      </div>
+      {showActions && (
+        <div className="mt-3">
+          <PatientActionScreen patient={patient} heading=""
+            go={(tab, extra) => { setShowActions(false); go(tab, extra); }}
+            onDone={() => { setShowActions(false); onClear(); }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 const notifyWhatsApp = (patient_id, template, extra = {}) =>
   post("/hospital/whatsapp/notify", { patient_id, template, ...extra }, "WhatsApp notification sent");
 
@@ -323,7 +437,7 @@ const JOURNEY_FILTERS = [
   ["billing", "Billing", ["invoice", "deposit", "payment", "refund"]],
 ];
 
-function JourneyTab({ go, initialPatientId }) {
+function JourneyTab({ go, initialPatientId, onPatient }) {
   const [q, setQ] = useState("");
   const [results, setResults] = useState([]);
   const [patientId, setPatientId] = useState(initialPatientId || "");
@@ -359,7 +473,7 @@ function JourneyTab({ go, initialPatientId }) {
             {results.map((pt) => (
               <button type="button" key={pt.patient_id}
                 className="w-full text-left px-3 py-2 text-sm hover:bg-blue-50"
-                onClick={() => { setPatientId(pt.patient_id); setResults([]); setQ(""); }}>
+                onClick={() => { setPatientId(pt.patient_id); setResults([]); setQ(""); if (onPatient) onPatient(pt); }}>
                 <span className="font-medium">{pt.name}</span>
                 <span className="text-xs text-slate-500">
                   {pt.uhid ? ` · ${pt.uhid}` : ""}{pt.age ? ` · ${pt.age}y` : ""}
@@ -404,8 +518,8 @@ function JourneyTab({ go, initialPatientId }) {
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              {[["front-office", "New token"], ["opd", "OPD"], ["ipd", "Admit / beds"],
-                ["lab", "Lab"], ["billing", "Billing"]].map(([tab, label]) => (
+              {[["opd", "OPD"], ["lab", "Lab"], ["radiology", "Radiology"], ["ipd", "Admit / beds"],
+                ["emergency", "Emergency"], ["billing", "Billing"]].map(([tab, label]) => (
                 <Button key={tab} variant="outline" size="sm" onClick={() => go(tab)}>{label}</Button>
               ))}
               <Button variant="outline" size="sm" onClick={reload}>
@@ -605,7 +719,7 @@ function RoleHomeTab({ go }) {
               sub="Send patients to pharmacy" />
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => go("front-office")}><UserPlus className="w-4 h-4 mr-1" /> Register + token</Button>
+            <Button onClick={() => go("front-office", { clearPatient: true })}><UserPlus className="w-4 h-4 mr-1" /> Register + token</Button>
             <Button variant="outline" onClick={() => go("journey")}><Waypoints className="w-4 h-4 mr-1" /> Patient journey</Button>
             <Button variant="outline" onClick={() => go("emergency")}>Emergency triage</Button>
             <Button variant="outline" onClick={() => go("billing")}>Billing</Button>
@@ -696,7 +810,7 @@ function RoleHomeTab({ go }) {
                 <Empty text="OPD queue is clear." />}
               {(data.tokens || []).filter((t) => !["completed", "cancelled"].includes(t.status)).slice(0, 12).map((t) =>
                 tokenRow(t, t.status === "waiting" || t.status === "called" ? (
-                  <Button size="sm" onClick={() => go("opd")}>Consult</Button>) : null))}
+                  <Button size="sm" onClick={() => go("opd", { patient: t.patient_id, pname: t.patient_name || "", uhid: t.uhid || "", token: String(t.token_number ?? ""), token_id: t.token_id || "", dept: t.department || "", doctor: t.doctor_name || "" })}>Consult</Button>) : null))}
             </Panel>
             {admissionsPanel("Rounds — admitted patients")}
           </div>
@@ -757,7 +871,7 @@ function RoleHomeTab({ go }) {
                 right={<>
                   <span className="font-semibold text-red-600">{formatINR(d.balance)} due</span>
                   {d.patient_id && <Button size="sm" variant="outline" onClick={() => journey(d.patient_id)}>Journey</Button>}
-                  <Button size="sm" onClick={() => go("billing")}>Collect</Button>
+                  <Button size="sm" onClick={() => go("billing", { bill: "dues", patient: d.patient_id || "", pname: d.patient_name || "", uhid: d.uhid || "" })}>Collect</Button>
                 </>} />
             ))}
           </Panel>
@@ -911,7 +1025,7 @@ function DashboardTab({ go }) {
 
 /* -------------------------------------------------------------- front office */
 
-function FrontOfficeTab({ go }) {
+function FrontOfficeTab({ go, onPatient, onDone }) {
   const [mode, setMode] = useState("new"); // new | existing
   const [form, set, setForm] = useFormState({
     patient_id: "", name: "", age: "", gender: "", phone: "", dob: "", blood_group: "",
@@ -954,6 +1068,13 @@ function FrontOfficeTab({ go }) {
       form.issue_token ? "Patient registered & token issued" : "Patient registered", reload);
     if (data2) {
       setResult(data2);
+      if (onPatient && data2.patient) {
+        onPatient(data2.patient, {
+          token_number: data2.token?.token_number, token_id: data2.token?.token_id,
+          department: data2.token?.department || form.department,
+          doctor_name: data2.token?.doctor_name || form.doctor_name,
+        });
+      }
       setForm((f) => ({ ...f, patient_id: "", name: "", phone: "", abha_id: "" }));
     }
   };
@@ -997,7 +1118,8 @@ function FrontOfficeTab({ go }) {
             <>
               <PatientPicker label="Find existing patient"
                 placeholder="Search by UHID, name or phone"
-                value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+                value={form.patient_id}
+                onChange={(id, pt) => { set("patient_id")(id); if (onPatient) onPatient(pt || null); }} />
               <p className="text-xs text-slate-500">
                 Type the UHID, name or phone number, then tap the patient. No match? Switch to
                 “New patient” above.
@@ -1076,14 +1198,10 @@ function FrontOfficeTab({ go }) {
                       {result.token.doctor_name ? ` · ${result.token.doctor_name}` : ""}</>
                   : "No token issued — registered only."}
               </div>
-              <div className="text-xs font-medium text-slate-500">Next step:</div>
-              <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="outline" onClick={() => go && go("opd")}>OPD consultation</Button>
-                <Button size="sm" variant="outline" onClick={() => go && go("billing")}>OPD billing</Button>
-                <Button size="sm" variant="outline" onClick={() => go && go("ipd")}>Admit (IPD)</Button>
-                <Button size="sm" variant="outline" disabled={!resultPatientId}
-                  onClick={() => go && go("journey", { patient: resultPatientId })}>Patient Journey</Button>
-              </div>
+              <PatientActionScreen
+                patient={{ ...(result.patient || {}), patient_id: resultPatientId,
+                  token_number: result.token?.token_number, department: result.token?.department }}
+                go={go} onDone={() => { setResult(null); if (onDone) onDone(); }} />
             </div>
           )}
           <div className="flex flex-wrap gap-2 pt-1">
@@ -1113,6 +1231,15 @@ function FrontOfficeTab({ go }) {
                     {t.status === "in_consultation" && <Button size="sm" onClick={() => tokenAction(t, "completed")}>Complete</Button>}
                     {["waiting", "called"].includes(t.status) && (
                       <Button size="sm" variant="outline" onClick={() => tokenAction(t, "skipped")}>Skip</Button>
+                    )}
+                    {t.patient_id && (
+                      <Button size="sm" variant="outline"
+                        onClick={() => onPatient && onPatient(
+                          { patient_id: t.patient_id, name: t.patient_name, uhid: t.uhid },
+                          { token_number: t.token_number, token_id: t.token_id,
+                            department: t.department, doctor_name: t.doctor_name })}>
+                        Next step
+                      </Button>
                     )}
                     {t.patient_id && (
                       <Button size="sm" variant="ghost" title="WhatsApp token"
@@ -1195,14 +1322,15 @@ function FrontOfficeTab({ go }) {
 
 /* ---------------------------------------------------------------------- OPD */
 
-function OpdTab() {
-  const [patientId, setPatientId] = useState("");
+function OpdTab({ go, patientContext, onPatient }) {
+  const [patientId, setPatientId] = useState(patientContext?.patient_id || "");
+  const [savedConsult, setSavedConsult] = useState(false);
   const [vitals, setVitals] = useFormState({
     bp_systolic: "", bp_diastolic: "", pulse: "", temperature_f: "", spo2: "",
     weight_kg: "", height_cm: "", respiratory_rate: "", notes: "",
   });
   const [consult, setConsult, setConsultForm] = useFormState({
-    department: "", chief_complaints: "", diagnosis: "", diagnosis_code: "", notes: "",
+    department: patientContext?.department || "", chief_complaints: "", diagnosis: "", diagnosis_code: "", notes: "",
     lab_tests: "", radiology_tests: "", medicines: "", follow_up_date: "",
   });
   const { data, loading, reload } = useLoad(async () => {
@@ -1236,14 +1364,22 @@ function OpdTab() {
       lab_tests: parseList(consult.lab_tests), radiology_tests: parseList(consult.radiology_tests),
       medicines, follow_up_date: opt(consult.follow_up_date),
     }, "Consultation saved — lab/radiology orders & e-prescription created", reload);
-    if (r) setConsultForm((f) => ({ ...f, chief_complaints: "", diagnosis: "", notes: "", lab_tests: "", radiology_tests: "", medicines: "" }));
+    if (r) { setSavedConsult(true); setConsultForm((f) => ({ ...f, chief_complaints: "", diagnosis: "", notes: "", lab_tests: "", radiology_tests: "", medicines: "" })); }
   };
 
   return (
     <div className="space-y-4" data-testid="hospital-opd-tab">
       <Panel title="OPD patient" icon={Stethoscope}>
-        <PatientPicker value={patientId} onChange={(id) => setPatientId(id)} />
+        <PatientPicker value={patientId} initialPatient={patientContext}
+          onChange={(id, pt) => { setPatientId(id); if (onPatient) onPatient(pt || null); }} />
         {!patientId && <p className="text-xs text-slate-500">Pick a patient (register at Front Office first if new), then record vitals and consultation.</p>}
+        {savedConsult && patientId && (
+          <div className="border border-emerald-200 bg-emerald-50 rounded-lg p-3">
+            <PatientActionScreen patient={patientContext?.patient_id === patientId ? patientContext : { patient_id: patientId }}
+              heading="Consultation saved — what next?" go={go}
+              onDone={() => { setSavedConsult(false); setPatientId(""); if (onPatient) onPatient(null); go("front-office", { clearPatient: true }); }} />
+          </div>
+        )}
       </Panel>
       <div className="grid lg:grid-cols-2 gap-4">
         <Panel title="Vitals" icon={Activity}>
@@ -1503,11 +1639,12 @@ function BillPanel({ admissionId, patientId, onChanged }) {
 
 /* ---------------------------------------------------------------------- IPD */
 
-function IpdTab() {
+function IpdTab({ patientContext, onPatient }) {
   const [wardName, setWardName] = useState("");
   const [bed, setBed] = useFormState({ ward_id: "", label: "", daily_rate: "" });
   const [admit, setAdmit, setAdmitForm] = useFormState({
-    patient_id: "", bed_id: "", diagnosis: "", department: "", consultant: "", deposit: "",
+    patient_id: patientContext?.patient_id || "", bed_id: "", diagnosis: "",
+    department: patientContext?.department || "", consultant: patientContext?.doctor_name || "", deposit: "",
   });
   const [billFor, setBillFor] = useState(null); // admission object
   const [summary, setSummary] = useState("");
@@ -1590,7 +1727,8 @@ function IpdTab() {
         </div>
         <div data-tour="tour-admit">
           <Panel title="Admit patient" icon={UserPlus}>
-            <PatientPicker value={admit.patient_id} onChange={(id) => setAdmit("patient_id")(id)} />
+            <PatientPicker value={admit.patient_id} initialPatient={patientContext}
+              onChange={(id, pt) => { setAdmit("patient_id")(id); if (onPatient) onPatient(pt || null); }} />
             <Sel label="Available bed" value={admit.bed_id} onChange={setAdmit("bed_id")}
               placeholder="Select available bed"
               options={available.map((b) => ({
@@ -1838,9 +1976,9 @@ function NursingTab() {
 
 /* ---------------------------------------------------------------- emergency */
 
-function EmergencyTab() {
+function EmergencyTab({ patientContext }) {
   const [form, set, setForm] = useFormState({
-    patient_name: "", phone: "", triage: "yellow", complaint: "", vitals: "",
+    patient_name: patientContext?.name || "", phone: patientContext?.phone || "", triage: "yellow", complaint: "", vitals: "",
     mlc: false, unknown_patient: false,
   });
   const [admitFor, setAdmitFor] = useState(null);
@@ -1877,6 +2015,7 @@ function EmergencyTab() {
             disabled={!form.unknown_patient && !form.patient_name.trim()}
             onClick={async () => {
               const r = await post("/hospital/emergency/triage", {
+                patient_id: opt(patientContext?.patient_id),
                 patient_name: form.unknown_patient ? opt(form.patient_name) || "Unknown" : form.patient_name,
                 phone: opt(form.phone), triage: form.triage, complaint: opt(form.complaint),
                 vitals: form.vitals.trim() ? { note: form.vitals.trim() } : undefined, mlc: !!form.mlc, unknown_patient: !!form.unknown_patient,
@@ -2063,8 +2202,9 @@ function OtTab() {
 
 /* --------------------------------------------------------- lab & radiology */
 
-function LabTab() {
-  const [form, set] = useFormState({ patient_id: "", admission_id: "", test_name: "", priority: "routine", notes: "" });
+function LabTab({ go, patientContext, onPatient }) {
+  const [form, set] = useFormState({ patient_id: patientContext?.patient_id || "", admission_id: "", test_name: "", priority: "routine", notes: "" });
+  const [ordered, setOrdered] = useState(false);
   const [statusFilter, setStatusFilter] = useState("");
   const [selected, setSelected] = useState(null);
   const [result, setResult] = useFormState({ status: "completed", result: "", parameters: "", signed_off_by: "", notify_whatsapp: true });
@@ -2079,16 +2219,27 @@ function LabTab() {
     <div className="space-y-4" data-testid="hospital-lab-tab">
       <div className="grid lg:grid-cols-2 gap-4">
         <Panel title="Order lab test" icon={FlaskConical}>
-          <PatientPicker value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+          <PatientPicker value={form.patient_id} initialPatient={patientContext}
+            onChange={(id, pt) => { set("patient_id")(id); if (onPatient) onPatient(pt || null); }} />
           <AdmissionPicker label="Admission (if IPD, optional)" value={form.admission_id} onChange={set("admission_id")} />
           <F label="Test name" value={form.test_name} onChange={set("test_name")} placeholder="e.g. CBC, HbA1c, LFT" />
           <Sel label="Priority" value={form.priority} onChange={set("priority")} options={["routine", "urgent", "stat"]} />
           <F label="Notes" value={form.notes} onChange={set("notes")} />
           <Button className="w-full" disabled={!form.test_name.trim() || (!form.patient_id && !form.admission_id)}
-            onClick={() => post("/hospital/lab/orders", {
-              patient_id: opt(form.patient_id), admission_id: opt(form.admission_id),
-              test_name: form.test_name, priority: form.priority, notes: opt(form.notes),
-            }, "Lab test ordered", reload)}>Order test</Button>
+            onClick={async () => {
+              const r = await post("/hospital/lab/orders", {
+                patient_id: opt(form.patient_id), admission_id: opt(form.admission_id),
+                test_name: form.test_name, priority: form.priority, notes: opt(form.notes),
+              }, "Lab test ordered", reload);
+              if (r) setOrdered(true);
+            }}>Order test</Button>
+          {ordered && form.patient_id && (
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => go("billing", { bill: "lab_radio" })}>Lab billing</Button>
+              <Button size="sm" variant="outline" onClick={() => go("journey")}>Patient Journey</Button>
+              <Button size="sm" variant="ghost" onClick={() => setOrdered(false)}>Order another</Button>
+            </div>
+          )}
         </Panel>
 
         <Panel title="Lab orders" icon={FlaskConical}
@@ -2174,9 +2325,9 @@ function LabTab() {
   );
 }
 
-function RadiologyTab() {
+function RadiologyTab({ go, patientContext, onPatient }) {
   const [form, set] = useFormState({
-    patient_id: "", admission_id: "", modality: "X-ray", test_name: "", priority: "routine", notes: "",
+    patient_id: patientContext?.patient_id || "", admission_id: "", modality: "X-ray", test_name: "", priority: "routine", notes: "",
   });
   const [statusFilter, setStatusFilter] = useState("");
   const [selected, setSelected] = useState(null);
@@ -2192,7 +2343,8 @@ function RadiologyTab() {
     <div className="space-y-4" data-testid="hospital-radiology-tab">
       <div className="grid lg:grid-cols-2 gap-4">
         <Panel title="Order imaging" icon={Scan}>
-          <PatientPicker value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+          <PatientPicker value={form.patient_id} initialPatient={patientContext}
+            onChange={(id, pt) => { set("patient_id")(id); if (onPatient) onPatient(pt || null); }} />
           <AdmissionPicker label="Admission (if IPD, optional)" value={form.admission_id} onChange={set("admission_id")} />
           <div className="grid grid-cols-2 gap-2">
             <Sel label="Modality" value={form.modality} onChange={set("modality")}
@@ -2639,11 +2791,11 @@ function RecentBills({ billType, refreshKey, onChanged, finaliseLabel }) {
 
 /** Standalone bill creator reused for OPD ticket/services and EMG final. */
 function StandaloneBillCreator({ billType, heading, tariffs, onCreated,
-  prefill = {}, allowFreeName = false, finaliseLabel }) {
+  prefill = {}, allowFreeName = false, finaliseLabel, patientContext = null, onPatient = null }) {
   const [patientId, setPatientId] = useState(prefill.patient_id || "");
   const [form, set] = useFormState({
     patient_name: prefill.patient_name || "", department: prefill.department || "",
-    doctor_name: "", referral_type: "self", referral_name: "", referral_share_pct: "",
+    doctor_name: prefill.doctor_name || "", referral_type: prefill.referral_type || "self", referral_name: "", referral_share_pct: "",
     runner_name: "", runner_share_pct: "", discount_amount: "", discount_percent: "",
     discount_reason: "",
   });
@@ -2692,7 +2844,8 @@ function StandaloneBillCreator({ billType, heading, tariffs, onCreated,
 
   return (
     <Panel title={heading} icon={Receipt}>
-      <PatientPicker value={patientId} onChange={(id) => setPatientId(id)} />
+      <PatientPicker value={patientId} initialPatient={patientContext}
+        onChange={(id, pt) => { setPatientId(id); if (onPatient) onPatient(pt || null); }} />
       {allowFreeName && (
         <F label="Patient name (if not registered / unknown)" value={form.patient_name}
           onChange={set("patient_name")} />
@@ -2771,8 +2924,8 @@ function StandaloneBillCreator({ billType, heading, tariffs, onCreated,
   );
 }
 
-function LabRadioBilling({ refreshKey, onChanged }) {
-  const [patientId, setPatientId] = useState("");
+function LabRadioBilling({ refreshKey, onChanged, patientContext = null, onPatient = null }) {
+  const [patientId, setPatientId] = useState(patientContext?.patient_id || "");
   const [orders, setOrders] = useState(null);
   const [selected, setSelected] = useState({});
   const [payRows, setPayRows] = useState([blankPayRow()]);
@@ -2791,8 +2944,8 @@ function LabRadioBilling({ refreshKey, onChanged }) {
   return (
     <div className="grid lg:grid-cols-2 gap-4">
       <Panel title="Lab & Radio billing — unbilled orders" icon={FlaskConical}>
-        <PatientPicker label="Patient (optional filter)" value={patientId}
-          onChange={(id) => setPatientId(id)} />
+        <PatientPicker label="Patient (optional filter)" value={patientId} initialPatient={patientContext}
+          onChange={(id, pt) => { setPatientId(id); if (onPatient) onPatient(pt || null); }} />
         {orders === null ? <Spinner /> : !orders.length ? (
           <Empty text="No unbilled lab/radiology orders. Orders appear here once placed in Lab / Radiology." />
         ) : (
@@ -2835,11 +2988,15 @@ function LabRadioBilling({ refreshKey, onChanged }) {
   );
 }
 
-function DuesBilling({ refreshKey, onChanged }) {
+function DuesBilling({ refreshKey, onChanged, patientContext = null }) {
   const { data, loading, reload } = useLoad(
     () => getData("/hospital/billing/dues"), [refreshKey]);
   const [collect, setCollect] = useState({});
-  const items = data?.items || [];
+  const allItems = data?.items || [];
+  const items = patientContext?.patient_id
+    ? allItems.filter((d) => d.patient_id === patientContext.patient_id ||
+        (patientContext.uhid && d.uhid === patientContext.uhid))
+    : allItems;
   const rowKey = (d) => `${d.kind}-${d.bill_id || d.admission_id}`;
   const upd = (d, k) => (v) =>
     setCollect((c) => ({ ...c, [rowKey(d)]: { mode: "cash", amount: "", ...(c[rowKey(d)] || {}), [k]: v } }));
@@ -2848,10 +3005,11 @@ function DuesBilling({ refreshKey, onChanged }) {
     <Panel title="Bill Due Collection" icon={Wallet}
       action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
       <div className="text-sm">Total due <strong className="text-red-600">
-        {formatINR(data?.total_due ?? items.reduce((s, d) => s + Number(d.balance || 0), 0))}</strong>
-        <span className="text-slate-500"> · {items.length} open bills</span></div>
+        {formatINR(patientContext?.patient_id ? items.reduce((s, d) => s + Number(d.balance || 0), 0) : (data?.total_due ?? items.reduce((s, d) => s + Number(d.balance || 0), 0)))}</strong>
+        <span className="text-slate-500"> · {items.length} open bills
+          {patientContext?.patient_id ? ` for ${patientContext.name || "current patient"}` : ""}</span></div>
       {loading && !data ? <Spinner /> : !items.length ? (
-        <Empty text="No dues — all bills are settled. 🎉" />
+        <Empty text={patientContext?.patient_id ? "No dues for this patient." : "No dues — all bills are settled. 🎉"} />
       ) : items.map((d) => {
         const c = collect[rowKey(d)] || { mode: "cash", amount: "" };
         return (
@@ -2961,9 +3119,9 @@ function DiscountBilling({ refreshKey, onChanged }) {
   );
 }
 
-function AdvanceBilling({ refreshKey, onChanged }) {
+function AdvanceBilling({ refreshKey, onChanged, patientContext = null, onPatient = null }) {
   const [target, setTarget] = useState("patient"); // patient | admission
-  const [form, set] = useFormState({ patient_id: "", admission_id: "", amount: "", mode: "cash", note: "" });
+  const [form, set] = useFormState({ patient_id: patientContext?.patient_id || "", admission_id: "", amount: "", mode: "cash", note: "" });
   const { data, loading, reload } = useLoad(
     () => getItems("/hospital/billing/advance-deposits",
       form.patient_id ? { patient_id: form.patient_id } : {}),
@@ -2982,7 +3140,8 @@ function AdvanceBilling({ refreshKey, onChanged }) {
           ))}
         </div>
         {target === "patient" ? (
-          <PatientPicker value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+          <PatientPicker value={form.patient_id} initialPatient={patientContext}
+            onChange={(id, pt) => { set("patient_id")(id); if (onPatient) onPatient(pt || null); }} />
         ) : (
           <AdmissionPicker value={form.admission_id} onChange={set("admission_id")} status="" />
         )}
@@ -3117,8 +3276,12 @@ const BILLING_SECTIONS = [
   ["masters", "Tariffs & Packages", ClipboardList],
 ];
 
-function BillingTab({ go }) {
-  const [section, setSection] = useState("opd");
+function BillingTab({ go, patientContext, onPatient, initialSection = "opd" }) {
+  const [section, setSection] = useState(
+    BILLING_SECTIONS.some(([id]) => id === initialSection) ? initialSection : "opd");
+  useEffect(() => {
+    if (BILLING_SECTIONS.some(([id]) => id === initialSection)) setSection(initialSection);
+  }, [initialSection]);
   const [admissionId, setAdmissionId] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [tariff, setTariff] = useFormState({ name: "", category: "", price: "", gst_pct: "", department: "" });
@@ -3172,16 +3335,23 @@ function BillingTab({ go }) {
           {section === "opd" && (
             <div className="grid xl:grid-cols-2 gap-4">
               <StandaloneBillCreator billType="opd" heading="OPD Ticket & Services Billing"
-                tariffs={data?.tariffs} onCreated={bump} />
+                tariffs={data?.tariffs} onCreated={bump}
+                patientContext={patientContext} onPatient={onPatient}
+                prefill={{ patient_id: patientContext?.patient_id || "",
+                  patient_name: patientContext?.name || "",
+                  department: patientContext?.department || "",
+                  doctor_name: patientContext?.doctor_name || "",
+                  token_id: patientContext?.token_id || "" }} />
               <RecentBills billType="opd" refreshKey={refreshKey} onChanged={bump} />
             </div>
           )}
           {section === "lab_radio" && (
-            <LabRadioBilling refreshKey={refreshKey} onChanged={bump} />
+            <LabRadioBilling refreshKey={refreshKey} onChanged={bump}
+              patientContext={patientContext} onPatient={onPatient} />
           )}
-          {section === "dues" && <DuesBilling refreshKey={refreshKey} onChanged={bump} />}
+          {section === "dues" && <DuesBilling refreshKey={refreshKey} onChanged={bump} patientContext={patientContext} />}
           {section === "discount" && <DiscountBilling refreshKey={refreshKey} onChanged={bump} />}
-          {section === "advance" && <AdvanceBilling refreshKey={refreshKey} onChanged={bump} />}
+          {section === "advance" && <AdvanceBilling refreshKey={refreshKey} onChanged={bump} patientContext={patientContext} onPatient={onPatient} />}
           {section === "emergency" && (
             <EmergencyBilling tariffs={data?.tariffs} refreshKey={refreshKey} onChanged={bump} />
           )}
@@ -3861,8 +4031,65 @@ export default function Hospital() {
   const tab = TABS.some((t) => t.id === tabParam) ? tabParam : "home";
   const [locked, setLocked] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [enriched, setEnriched] = useState(null);
 
-  const go = useCallback((id, extra = {}) => setSearchParams({ tab: id, ...extra }), [setSearchParams]);
+  const urlPatient = patientFromParams(searchParams);
+  const patientContext = urlPatient
+    ? { ...urlPatient, ...(enriched?.patient_id === urlPatient.patient_id ? enriched : {}) }
+    : null;
+
+  // Enrich name/UHID/phone when arriving with only a patient id (deep link,
+  // role-home Journey/Consult buttons) so the context bar is never blank.
+  useEffect(() => {
+    if (!urlPatient?.patient_id || urlPatient.name) return;
+    let alive = true;
+    api.get(`/patients/${urlPatient.patient_id}`)
+      .then(({ data }) => {
+        const pt = data?.patient || data;
+        if (alive && pt?.patient_id) {
+          setEnriched({ patient_id: pt.patient_id, name: pt.name || "",
+            uhid: pt.uhid || urlPatient.uhid, phone: pt.phone || urlPatient.phone });
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlPatient?.patient_id, urlPatient?.name]);
+
+  const go = useCallback((id, extra = {}) => {
+    const { clearPatient, ...rest } = extra;
+    const params = { tab: id };
+    if (!clearPatient) {
+      // Carry the current patient into the next module — no re-search.
+      PATIENT_PARAM_KEYS.forEach((k) => {
+        const v = searchParams.get(k);
+        if (v) params[k] = v;
+      });
+      // Switching to a different patient without identity details: drop the
+      // old patient's name/UHID/token so nothing stale is shown.
+      if (rest.patient && rest.patient !== searchParams.get("patient") && !rest.pname) {
+        ["pname", "uhid", "phone", "token", "token_id", "dept", "doctor"]
+          .forEach((k) => delete params[k]);
+      }
+      if (rest.patient === "") PATIENT_PARAM_KEYS.forEach((k) => delete params[k]);
+    }
+    Object.entries(rest).forEach(([k, v]) => {
+      if (v === "" || v == null) delete params[k]; else params[k] = v;
+    });
+    setSearchParams(params);
+  }, [searchParams, setSearchParams]);
+
+  const setPatientContext = useCallback((pt, extra = {}) => {
+    const params = { tab };
+    const bill = searchParams.get("bill");
+    if (bill) params.bill = bill;
+    if (pt?.patient_id) Object.assign(params, patientToParams({ ...pt, ...extra }));
+    setSearchParams(params);
+  }, [tab, searchParams, setSearchParams]);
+  const clearPatient = useCallback(() => {
+    setEnriched(null);
+    go("front-office", { clearPatient: true });
+  }, [go]);
 
   useEffect(() => {
     let alive = true;
@@ -3911,20 +4138,21 @@ export default function Hospital() {
           </button>
         ))}
       </div>
+      <PatientContextBar patient={patientContext} go={go} onClear={clearPatient} />
       {tab === "home" && <RoleHomeTab go={go} />}
-      {tab === "journey" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} />}
+      {tab === "journey" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} onPatient={setPatientContext} />}
       {tab === "dashboard" && <DashboardTab go={go} />}
-      {tab === "front-office" && <FrontOfficeTab go={go} />}
-      {tab === "opd" && <OpdTab />}
-      {tab === "ipd" && <IpdTab />}
+      {tab === "front-office" && <FrontOfficeTab go={go} onPatient={setPatientContext} onDone={clearPatient} />}
+      {tab === "opd" && <OpdTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
+      {tab === "ipd" && <IpdTab patientContext={patientContext} onPatient={setPatientContext} />}
       {tab === "nursing" && <NursingTab />}
-      {tab === "emergency" && <EmergencyTab />}
+      {tab === "emergency" && <EmergencyTab patientContext={patientContext} />}
       {tab === "ot" && <OtTab />}
-      {tab === "lab" && <LabTab />}
-      {tab === "radiology" && <RadiologyTab />}
+      {tab === "lab" && <LabTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
+      {tab === "radiology" && <RadiologyTab go={go} patientContext={patientContext} onPatient={setPatientContext} />}
       {tab === "pharmacy" && <PharmacyTab />}
       {tab === "inventory" && <InventoryTab />}
-      {tab === "billing" && <BillingTab go={go} />}
+      {tab === "billing" && <BillingTab go={go} patientContext={patientContext} onPatient={setPatientContext} initialSection={searchParams.get("bill") || "opd"} />}
       {tab === "insurance" && <InsuranceTab />}
       {tab === "mis" && <MisTab />}
       {tab === "audit" && <AuditTab />}
