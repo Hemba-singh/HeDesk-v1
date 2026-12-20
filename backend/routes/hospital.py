@@ -899,20 +899,31 @@ class RegistrationIn(BaseModel):
     name:Optional[str]=None; age:Optional[int]=None; gender:Optional[str]="other"; phone:Optional[str]=""
     abha_id:Optional[str]=""; attendant_name:Optional[str]=""; attendant_phone:Optional[str]=""
     emergency_contact:Optional[str]=""; allergies:Optional[str]=""
+    dob:Optional[str]=None; blood_group:Optional[str]=None
+    address:Optional[str]=None; city:Optional[str]=None
+    referral_type:Optional[Literal["self","doctor","asha","runner","other"]]=None
+    referral_name:Optional[str]=None; issue_token:bool=True
     registration_type:Literal["walk_in","appointment","emergency"]="walk_in"
     department:Optional[str]=""; doctor_name:Optional[str]=""; notify_whatsapp:bool=False
 
 @api_router.post("/hospital/registrations")
 async def register_patient(body:RegistrationIn, user:dict=Depends(require_module("front_office"))):
     cid=user["clinic_id"]
+    if body.age is not None and not (0 <= body.age <= 130):
+        raise HTTPException(400,"Age must be between 0 and 130")
+    if body.phone and not re.fullmatch(r"\+?\d{7,15}", re.sub(r"[\s-]", "", str(body.phone))):
+        raise HTTPException(400,"Phone must be 7-15 digits (optional leading +)")
+    is_new_patient=False; duplicate_reused=False
     reg_settings=(await _hospital_settings(cid))["registration"]
     if body.patient_id:
         patient=await _patient(cid,body.patient_id)
         updates={}
         if not patient.get("uhid"):
             updates["uhid"]=await _format_uhid(cid,await _next_counter(cid,"uhid"))
-        for key in ("attendant_name","attendant_phone","emergency_contact","allergies","abha_id"):
+        for key in ("attendant_name","attendant_phone","emergency_contact","allergies","abha_id",
+                    "name","phone","dob","blood_group","address","city","referral_type","referral_name"):
             if getattr(body,key): updates[key]=getattr(body,key)
+        if body.age is not None: updates["age"]=body.age
         if updates:
             await db.patients.update_one({"patient_id":patient["patient_id"],"clinic_id":cid},{"$set":updates})
             patient.update(updates)
@@ -932,34 +943,46 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
                 {"clinic_id":cid,"phone":body.phone,
                  "name":{"$regex":f"^{re.escape(body.name.strip())}$","$options":"i"}},{"_id":0})
         if existing:  # reuse the UHID profile, never duplicate
-            patient=existing
+            patient=existing; duplicate_reused=True
+            updates={}
             if not patient.get("uhid"):
-                patient["uhid"]=await _format_uhid(cid,await _next_counter(cid,"uhid"))
+                updates["uhid"]=await _format_uhid(cid,await _next_counter(cid,"uhid"))
+            for key in ("attendant_name","attendant_phone","emergency_contact","allergies","abha_id",
+                        "dob","blood_group","address","city","referral_type","referral_name"):
+                if getattr(body,key): updates[key]=getattr(body,key)
+            if body.age is not None: updates["age"]=body.age
+            if updates:
                 await db.patients.update_one({"patient_id":patient["patient_id"],"clinic_id":cid},
-                                             {"$set":{"uhid":patient["uhid"]}})
+                                             {"$set":updates})
+                patient.update(updates)
         else:
             patient={"patient_id":_id("pat"),"uhid":await _format_uhid(cid,await _next_counter(cid,"uhid")),
                      "clinic_id":cid,"name":body.name,"age":body.age or 0,"gender":body.gender or "other",
                      "phone":body.phone,"abha_id":body.abha_id,"attendant_name":body.attendant_name,
                      "attendant_phone":body.attendant_phone,"emergency_contact":body.emergency_contact,
                      "allergies":body.allergies,"registration_type":body.registration_type,
-                     "created_at":_now()}
+                     "dob":body.dob,"blood_group":body.blood_group,"address":body.address,
+                     "city":body.city,"referral_type":body.referral_type or "self",
+                     "referral_name":body.referral_name,"created_at":_now()}
+            is_new_patient=True
             await db.patients.insert_one(dict(patient))
             await log_audit(user,"patient.register","patient",patient["patient_id"],{"uhid":patient["uhid"],"via":"hospital_front_office"})
-    today=_local_today(await _hospital_settings(cid))
-    dept=body.department or reg_settings.get("default_department") or "OPD"
-    seq=await _next_counter(cid,"token",{"date":today,"department":dept})
-    token={"token_id":_id("tok"),"clinic_id":cid,"patient_id":patient["patient_id"],
-           "patient_name":patient.get("name"),"uhid":patient.get("uhid"),"token_number":seq,
-           "department":dept,"doctor_name":body.doctor_name,"registration_type":body.registration_type,
-           "status":"waiting","date":today,"created_at":_now(),"called_at":None,"completed_at":None}
-    await db.hospital_tokens.insert_one(dict(token))
-    await log_audit(user,"hospital.token","token",token["token_id"],{"token_number":seq,"department":dept})
-    if body.notify_whatsapp:
-        _tpl=(await _hospital_settings(cid))["whatsapp"]["templates"]["token"] \
-            .replace("{token}",str(seq)).replace("{department}",dept)
-        await _whatsapp_notify(user,patient,"token",_tpl,token["token_id"])
-    return {"patient":patient,"token":token}
+    token=None
+    if body.issue_token:
+        today=_local_today(await _hospital_settings(cid))
+        dept=body.department or reg_settings.get("default_department") or "OPD"
+        seq=await _next_counter(cid,"token",{"date":today,"department":dept})
+        token={"token_id":_id("tok"),"clinic_id":cid,"patient_id":patient["patient_id"],
+               "patient_name":patient.get("name"),"uhid":patient.get("uhid"),"token_number":seq,
+               "department":dept,"doctor_name":body.doctor_name,"registration_type":body.registration_type,
+               "status":"waiting","date":today,"created_at":_now(),"called_at":None,"completed_at":None}
+        await db.hospital_tokens.insert_one(dict(token))
+        await log_audit(user,"hospital.token","token",token["token_id"],{"token_number":seq,"department":dept})
+        if body.notify_whatsapp:
+            _tpl=(await _hospital_settings(cid))["whatsapp"]["templates"]["token"] \
+                .replace("{token}",str(seq)).replace("{department}",dept)
+            await _whatsapp_notify(user,patient,"token",_tpl,token["token_id"])
+    return {"patient":patient,"token":token,"is_new_patient":is_new_patient,"duplicate_reused":duplicate_reused}
 
 @api_router.get("/hospital/tokens")
 async def list_tokens(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
@@ -1510,6 +1533,455 @@ async def apply_package(admission_id:str, package_id:str=Query(...), user:dict=D
     await log_audit(user,"hospital.package_apply","admission",admission_id,{"package":package["name"]})
     return {"ok":True,"item":doc,"bill":await _bill(user["clinic_id"],admission_id)}
 
+# ---- Separate billing types (GHIMS-style): OPD / lab-radiology / emergency ----
+# Standalone bills live in hospital_bills; the IP final bill stays the
+# existing admission bill above. Discount requests, advance deposits and
+# referral/runner shares hang off these bills (and IP admissions where noted).
+class HospitalBillItemIn(BaseModel):
+    description: str; category: str="service"
+    quantity: float=Field(1, gt=0); unit_price: float=Field(0, ge=0)
+    gst_pct: Optional[float]=Field(None, ge=0, le=28)
+    tariff_id: Optional[str]=None; order_id: Optional[str]=None
+    order_type: Optional[Literal["lab","radiology"]]=None
+class HospitalBillIn(BaseModel):
+    bill_type: Literal["opd","lab_radio","emergency"]
+    patient_id: Optional[str]=None; patient_name: Optional[str]=None
+    items: List[HospitalBillItemIn]=Field(..., min_length=1)
+    department: Optional[str]=""; doctor_name: Optional[str]=""
+    token_id: Optional[str]=None; triage_id: Optional[str]=None
+    admission_id: Optional[str]=None
+    referral_type: Optional[Literal["self","doctor","asha","runner","other"]]="self"
+    referral_name: Optional[str]=""; referral_share_pct: float=Field(0, ge=0, le=100)
+    runner_name: Optional[str]=""; runner_share_pct: float=Field(0, ge=0, le=100)
+    discount_amount: Optional[float]=Field(None, ge=0)
+    discount_percent: Optional[float]=Field(None, ge=0, le=100)
+    discount_reason: Optional[str]=""; payments: List[SplitPayment]=[]
+class DiscountRequestIn(BaseModel):
+    bill_id: Optional[str]=None; admission_id: Optional[str]=None
+    amount: Optional[float]=Field(None, ge=0)
+    percent: Optional[float]=Field(None, ge=0, le=100); reason: Optional[str]=""
+class DiscountRequestReviewIn(BaseModel):
+    status: Literal["approved","rejected"]; note: Optional[str]=""
+class AdvanceDepositIn(BaseModel):
+    patient_id: Optional[str]=None; admission_id: Optional[str]=None
+    amount: float=Field(..., gt=0); mode: str="cash"; note: Optional[str]=""
+
+def _standalone_bill_totals(items, discount_amount, discount_percent, payments,
+                            referral_share_pct=0, runner_share_pct=0):
+    """Recompute a standalone bill's money fields from its items/payments.
+    Discount is amount xor percent, capped at the gross total; referral and
+    runner shares are a percent of the total after discount."""
+    if (discount_amount or 0) > 0 and (discount_percent or 0) > 0:
+        raise HTTPException(400, "Give discount amount or percent, not both")
+    for i in items:
+        i["amount"]=round(float(i.get("quantity") or 0)*float(i.get("unit_price") or 0),2)
+        i["gst_amount"]=round(i["amount"]*float(i.get("gst_pct") or 0)/100,2)
+    subtotal=round(sum(i["amount"] for i in items),2)
+    gst_total=round(sum(i["gst_amount"] for i in items),2)
+    gross=round(subtotal+gst_total,2)
+    if discount_percent:
+        discount=round(gross*float(discount_percent)/100,2)
+    else:
+        discount=round(float(discount_amount or 0),2)
+    discount=min(discount,gross)
+    total=round(gross-discount,2)
+    paid=round(sum(float(p.get("amount") or 0) for p in payments),2)
+    balance=round(total-paid,2)
+    status="paid" if balance<=0 else ("partial" if paid>0 else "unpaid")
+    return {"subtotal":subtotal,"gst_total":gst_total,"discount":discount,
+            "total":total,"paid":paid,"balance":balance,"status":status,
+            "referral_share_amount":round(total*float(referral_share_pct or 0)/100,2),
+            "runner_share_amount":round(total*float(runner_share_pct or 0)/100,2)}
+
+def _recompute_standalone_bill(bill):
+    bill.update(_standalone_bill_totals(
+        bill.get("items") or [], bill.get("discount_amount"),
+        bill.get("discount_percent"), bill.get("payments") or [],
+        bill.get("referral_share_pct"), bill.get("runner_share_pct")))
+    return bill
+
+def _payment_docs(payments, user):
+    return [{"payment_id":_id("pay"),**p.dict(),"created_at":_now(),
+             "created_by":user.get("user_id")} for p in payments]
+
+@api_router.post("/hospital/billing/bills")
+async def create_hospital_bill(body:HospitalBillIn, user:dict=Depends(require_module("billing"))):
+    cid=user["clinic_id"]
+    if not body.patient_id and not (body.patient_name or "").strip():
+        raise HTTPException(400,"patient_id or patient_name is required")
+    patient=await _patient(cid,body.patient_id) if body.patient_id else None
+    if body.token_id: await _get("hospital_tokens","token_id",body.token_id,cid)
+    if body.triage_id: await _get("hospital_emergency","triage_id",body.triage_id,cid)
+    if body.admission_id: await _get("hospital_admissions","admission_id",body.admission_id,cid)
+    default_gst=(await _hospital_settings(cid))["billing"]["default_gst_pct"]
+    items=[]; linked_orders=[]; seen_orders=set()
+    for raw in body.items:
+        item=raw.dict(); order=None; order_coll=None
+        if raw.tariff_id:  # price/GST/description from the tariff master
+            tariff=await _get("hospital_tariffs","tariff_id",raw.tariff_id,cid)
+            if tariff.get("is_active") is False:
+                raise HTTPException(409,"Tariff is deactivated in Hospital Settings")
+            item.update({"description":tariff["name"],
+                         "category":tariff.get("category","service"),
+                         "unit_price":tariff["price"],"gst_pct":tariff.get("gst_pct",0)})
+        if raw.order_id:
+            if raw.order_id in seen_orders:
+                raise HTTPException(409,"Same lab/radiology order listed twice on one bill")
+            seen_orders.add(raw.order_id)
+            colls=([("hospital_lab_orders","lab")] if raw.order_type=="lab"
+                   else [("hospital_radiology_orders","radiology")] if raw.order_type=="radiology"
+                   else [("hospital_lab_orders","lab"),("hospital_radiology_orders","radiology")])
+            for coll,otype in colls:
+                order=await db[coll].find_one(
+                    {"order_id":raw.order_id,"clinic_id":cid},{"_id":0})
+                if order:
+                    order_coll=coll; item["order_type"]=otype; break
+            if not order:
+                raise HTTPException(404,"Lab/radiology order not found")
+            if order.get("billed_bill_id"):
+                raise HTTPException(409,"Order already billed on another bill (double-billing blocked)")
+            linked_orders.append((order_coll,raw.order_id))
+            if not item.get("unit_price"):  # 0 = take the order/catalog price
+                item["unit_price"]=float(order.get("price") or 0)
+            if item.get("gst_pct") is None:
+                item["gst_pct"]=order.get("gst_pct",0)
+            if item.get("category") in (None,"","service"):
+                item["category"]=item["order_type"]
+            if not (item.get("description") or "").strip():
+                item["description"]=order.get("test_name") or "Investigation"
+        if item.get("gst_pct") is None:
+            item["gst_pct"]=default_gst
+        items.append(item)
+    payments=_payment_docs(body.payments,user)
+    totals=_standalone_bill_totals(items,body.discount_amount,body.discount_percent,
+                                   payments,body.referral_share_pct,body.runner_share_pct)
+    if totals["paid"]>totals["total"]+0.01:
+        raise HTTPException(400,"Payments cannot exceed the bill total")
+    bill_id=_id("hbill"); billed_at=_now(); claimed=[]
+    for coll,order_id in linked_orders:  # atomic claim: no double-billing race
+        res=await db[coll].update_one(
+            {"order_id":order_id,"clinic_id":cid,
+             "$or":[{"billed_bill_id":{"$exists":False}},{"billed_bill_id":None},
+                    {"billed_bill_id":""}]},
+            {"$set":{"billed_bill_id":bill_id,"billed_at":billed_at}})
+        if not res.modified_count:
+            for c,o in claimed:
+                await db[c].update_one({"order_id":o,"clinic_id":cid},
+                                       {"$set":{"billed_bill_id":None,"billed_at":None}})
+            raise HTTPException(409,"Order already billed on another bill (double-billing blocked)")
+        claimed.append((coll,order_id))
+    prefix={"opd":"OPD","lab_radio":"LAB","emergency":"EMG"}[body.bill_type]
+    seq=await _next_counter(cid,f"bill_{body.bill_type}")
+    doc={"bill_id":bill_id,"clinic_id":cid,"bill_type":body.bill_type,
+         "bill_number":f"{prefix}-{seq:06d}",
+         "patient_id":body.patient_id,
+         "patient_name":(patient or {}).get("name") or body.patient_name,
+         "uhid":(patient or {}).get("uhid"),
+         "department":body.department,"doctor_name":body.doctor_name,
+         "token_id":body.token_id,"triage_id":body.triage_id,
+         "admission_id":body.admission_id,
+         "referral_type":body.referral_type,"referral_name":body.referral_name,
+         "referral_share_pct":body.referral_share_pct,
+         "runner_name":body.runner_name,"runner_share_pct":body.runner_share_pct,
+         "discount_amount":body.discount_amount,"discount_percent":body.discount_percent,
+         "discount_reason":body.discount_reason,
+         "items":items,"payments":payments,**totals,
+         "finalized":False,"finalized_invoice_id":None,"invoice_number":None,
+         "finalized_at":None,"created_by":user.get("user_id"),
+         "created_at":_now(),"updated_at":_now()}
+    await db.hospital_bills.insert_one(dict(doc))
+    await log_audit(user,"hospital.bill_create","hospital_bill",bill_id,
+                    {"bill_type":body.bill_type,"bill_number":doc["bill_number"],
+                     "total":doc["total"],"status":doc["status"]})
+    return doc
+
+@api_router.get("/hospital/billing/bills")
+async def list_hospital_bills(bill_type:Optional[str]=Query(None),
+                              status:Optional[str]=Query(None),
+                              patient_id:Optional[str]=Query(None),
+                              user:dict=Depends(require_module("billing"))):
+    q={"clinic_id":user["clinic_id"]}
+    if bill_type: q["bill_type"]=bill_type
+    if status: q["status"]=status
+    if patient_id: q["patient_id"]=patient_id
+    items=await db.hospital_bills.find(q,{"_id":0}).sort("created_at",-1).to_list(200)
+    return {"items":items}
+
+@api_router.get("/hospital/billing/bills/{bill_id}")
+async def get_hospital_bill(bill_id:str, user:dict=Depends(require_module("billing"))):
+    return await _get("hospital_bills","bill_id",bill_id,user["clinic_id"])
+
+@api_router.post("/hospital/billing/bills/{bill_id}/payments")
+async def add_hospital_bill_payments(bill_id:str, body:SplitPaymentsIn,
+                                     user:dict=Depends(require_module("billing"))):
+    cid=user["clinic_id"]
+    if not body.payments: raise HTTPException(400,"At least one payment is required")
+    bill=await _get("hospital_bills","bill_id",bill_id,cid)
+    incoming=round(sum(p.amount for p in body.payments),2)
+    # Collecting a due after finalize is allowed; overpaying never is.
+    if incoming>max(0,float(bill.get("balance") or 0))+0.01:
+        raise HTTPException(400,"Payment cannot exceed the balance due")
+    bill["payments"]=(bill.get("payments") or [])+_payment_docs(body.payments,user)
+    _recompute_standalone_bill(bill); bill["updated_at"]=_now()
+    await db.hospital_bills.update_one({"bill_id":bill_id,"clinic_id":cid},{"$set":bill})
+    await log_audit(user,"hospital.bill_payment","hospital_bill",bill_id,
+                    {"total":incoming,"balance":bill["balance"],"status":bill["status"]})
+    return bill
+
+@api_router.post("/hospital/billing/bills/{bill_id}/finalize")
+async def finalize_hospital_bill(bill_id:str, user:dict=Depends(require_module("billing"))):
+    cid=user["clinic_id"]; bill=await _get("hospital_bills","bill_id",bill_id,cid)
+    if bill.get("finalized") or bill.get("finalized_invoice_id"):
+        raise HTTPException(409,"Bill already finalized")
+    settings=await _hospital_settings(cid); bill_cfg=settings["billing"]
+    invoice_number=(f"{bill_cfg['invoice_prefix']}-{bill['bill_type'].upper()}-"
+                    f"{await _next_counter(cid,'invoice'):0{int(bill_cfg['invoice_padding'])}d}")
+    invoice={"invoice_id":_id("inv"),"invoice_number":invoice_number,
+             "hospital_name":settings["profile"].get("name",""),
+             "hospital_address":settings["profile"].get("address",""),
+             "invoice_footer":bill_cfg.get("invoice_footer",""),
+             "invoice_terms":bill_cfg.get("invoice_terms",""),
+             "clinic_id":cid,"patient_id":bill.get("patient_id"),
+             "patient_name":bill.get("patient_name"),"uhid":bill.get("uhid"),
+             "source":f"hospital_{bill['bill_type']}","bill_id":bill_id,
+             "bill_type":bill["bill_type"],"bill_number":bill.get("bill_number"),
+             "admission_id":bill.get("admission_id"),
+             "amount":bill["total"],"subtotal":bill["subtotal"],
+             "gst_total":bill["gst_total"],"discount":bill["discount"],
+             "gstin":settings["tax"].get("gstin",""),
+             "items":[{"description":i["description"],"quantity":i["quantity"],
+                       "unit_price":i["unit_price"],"amount":i.get("amount"),
+                       "gst_pct":i.get("gst_pct",0)} for i in bill.get("items") or []],
+             "payments":[{"method":p.get("mode","cash"),"amount":p["amount"]}
+                         for p in bill.get("payments") or []],
+             "status":bill["status"],"share_token":secrets.token_urlsafe(16),
+             "created_at":_now()}
+    claimed=await db.hospital_bills.update_one(
+        {"bill_id":bill_id,"clinic_id":cid,"finalized":{"$ne":True}},
+        {"$set":{"finalized":True,"finalized_invoice_id":invoice["invoice_id"],
+                 "invoice_number":invoice_number,"finalized_at":_now(),
+                 "updated_at":_now()}})
+    if not claimed.modified_count:
+        raise HTTPException(409,"Bill already finalized")
+    await db.invoices.insert_one(dict(invoice))
+    await log_audit(user,"hospital.bill_finalize","hospital_bill",bill_id,
+                    {"invoice_id":invoice["invoice_id"],"total":bill["total"]})
+    public_invoice={k:v for k,v in invoice.items() if k!="share_token"}
+    return {"ok":True,"invoice":public_invoice,
+            "bill":await _get("hospital_bills","bill_id",bill_id,cid)}
+
+@api_router.get("/hospital/billing/lab-radio/unbilled")
+async def unbilled_lab_radio(patient_id:Optional[str]=Query(None),
+                             user:dict=Depends(require_module("billing"))):
+    cid=user["clinic_id"]; items=[]
+    for coll,otype in (("hospital_lab_orders","lab"),
+                       ("hospital_radiology_orders","radiology")):
+        q={"clinic_id":cid}
+        if patient_id: q["patient_id"]=patient_id
+        rows=await db[coll].find(q,{"_id":0}).sort("created_at",-1).to_list(200)
+        for o in rows:
+            if o.get("billed_bill_id"): continue
+            items.append({"order_id":o.get("order_id"),"order_type":otype,
+                          "patient_id":o.get("patient_id"),
+                          "patient_name":o.get("patient_name"),
+                          "test_name":o.get("test_name"),"price":o.get("price",0),
+                          "gst_pct":o.get("gst_pct",0),"status":o.get("status"),
+                          "department":o.get("department"),"modality":o.get("modality"),
+                          "admission_id":o.get("admission_id"),
+                          "created_at":o.get("created_at")})
+    items.sort(key=lambda x:x.get("created_at") or "",reverse=True)
+    return {"items":items[:200]}
+
+@api_router.get("/hospital/billing/dues")
+async def billing_dues(user:dict=Depends(require_module("billing"))):
+    cid=user["clinic_id"]; items=[]
+    bills=await db.hospital_bills.find(
+        {"clinic_id":cid,"balance":{"$gt":0}},{"_id":0}).sort("created_at",-1).to_list(500)
+    for b in bills:
+        items.append({"kind":"bill","bill_id":b["bill_id"],"bill_type":b["bill_type"],
+                      "bill_number":b.get("bill_number"),"patient_id":b.get("patient_id"),
+                      "patient_name":b.get("patient_name"),"uhid":b.get("uhid"),
+                      "total":b.get("total"),"paid":b.get("paid"),
+                      "balance":b.get("balance"),"status":b.get("status"),
+                      "finalized":bool(b.get("finalized")),
+                      "created_at":b.get("created_at")})
+    admissions=await db.hospital_admissions.find(
+        {"clinic_id":cid},{"_id":0}).sort("admitted_at",-1).to_list(500)
+    for a in admissions:
+        try: ip=await _bill(cid,a["admission_id"])
+        except Exception: continue
+        if (ip.get("balance") or 0)>0:
+            items.append({"kind":"ip","admission_id":a["admission_id"],"bill_type":"ip",
+                          "patient_id":a.get("patient_id"),
+                          "patient_name":a.get("patient_name"),"uhid":a.get("uhid"),
+                          "total":ip["total"],"paid":ip["paid"],"balance":ip["balance"],
+                          "status":a.get("status"),"created_at":a.get("admitted_at")})
+    items.sort(key=lambda x:x.get("balance") or 0,reverse=True)
+    return {"items":items,
+            "total_due":round(sum(i.get("balance") or 0 for i in items),2)}
+
+@api_router.get("/hospital/billing/summary")
+async def billing_summary(user:dict=Depends(require_module("billing"))):
+    cid=user["clinic_id"]
+    bills=await db.hospital_bills.find({"clinic_id":cid},{"_id":0}).to_list(2000)
+    by_type={t:{"count":0,"total":0.0,"paid":0.0,"due":0.0}
+             for t in ("opd","lab_radio","emergency")}
+    for b in bills:
+        row=by_type.get(b.get("bill_type"))
+        if not row: continue
+        row["count"]+=1; row["total"]+=float(b.get("total") or 0)
+        row["paid"]+=float(b.get("paid") or 0)
+        row["due"]+=max(0,float(b.get("balance") or 0))
+    for row in by_type.values():
+        for k in ("total","paid","due"): row[k]=round(row[k],2)
+    admissions=await db.hospital_admissions.find(
+        {"clinic_id":cid},{"_id":0}).sort("admitted_at",-1).to_list(500)
+    ip_due=0.0
+    for a in admissions:
+        try: ip_due+=max(0,(await _bill(cid,a["admission_id"]))["balance"])
+        except Exception: pass
+    by_type["ip"]={"count":await db.hospital_admissions.count_documents({"clinic_id":cid}),
+                   "due":round(ip_due,2)}
+    advances=await db.hospital_advance_deposits.find(
+        {"clinic_id":cid,"status":"held"},{"_id":0}).to_list(2000)
+    return {"by_type":by_type,
+            "discount_requests_pending":await db.hospital_discount_requests.count_documents(
+                {"clinic_id":cid,"status":"pending"}),
+            "advance_deposits_total":round(
+                sum(float(d.get("amount") or 0) for d in advances),2)}
+
+@api_router.post("/hospital/billing/discount-requests")
+async def create_discount_request(body:DiscountRequestIn,
+                                  user:dict=Depends(require_module("billing"))):
+    cid=user["clinic_id"]
+    if bool(body.bill_id)==bool(body.admission_id):
+        raise HTTPException(400,"Give exactly one of bill_id or admission_id")
+    if bool(body.amount)==bool(body.percent):
+        raise HTTPException(400,"Give discount amount or percent, not both")
+    if body.bill_id: await _get("hospital_bills","bill_id",body.bill_id,cid)
+    if body.admission_id: await _get("hospital_admissions","admission_id",body.admission_id,cid)
+    doc={"request_id":_id("discreq"),"clinic_id":cid,"bill_id":body.bill_id,
+         "admission_id":body.admission_id,"amount":body.amount,"percent":body.percent,
+         "reason":body.reason,"status":"pending","requested_by":user.get("user_id"),
+         "requested_at":_now(),"created_at":_now(),"reviewed_by":None,
+         "reviewed_at":None,"note":""}
+    await db.hospital_discount_requests.insert_one(dict(doc))
+    await log_audit(user,"hospital.discount_request","discount_request",doc["request_id"],
+                    {"bill_id":body.bill_id,"admission_id":body.admission_id,
+                     "amount":body.amount,"percent":body.percent})
+    return doc
+
+@api_router.get("/hospital/billing/discount-requests")
+async def list_discount_requests(status:Optional[str]=Query(None),
+                                 user:dict=Depends(require_module("billing"))):
+    q={"clinic_id":user["clinic_id"]}
+    if status: q["status"]=status
+    items=await db.hospital_discount_requests.find(q,{"_id":0}).sort("created_at",-1).to_list(200)
+    return {"items":items}
+
+@api_router.patch("/hospital/billing/discount-requests/{request_id}")
+async def review_discount_request(request_id:str, body:DiscountRequestReviewIn,
+                                  user:dict=Depends(require_module("billing"))):
+    if user.get("role") not in ("admin","doctor","super_admin"):
+        raise HTTPException(403,"Discount approval needs admin/doctor")
+    cid=user["clinic_id"]
+    req=await _get("hospital_discount_requests","request_id",request_id,cid)
+    if req.get("status")!="pending":
+        raise HTTPException(409,"Discount request already reviewed")
+    applied_bill=None
+    if body.status=="approved":
+        # Approved by admin/doctor, so the settings threshold is bypassed;
+        # finalized bills still cannot change (request stays pending).
+        if req.get("bill_id"):
+            bill=await _get("hospital_bills","bill_id",req["bill_id"],cid)
+            if bill.get("finalized") or bill.get("finalized_invoice_id"):
+                raise HTTPException(409,"Bill already finalized; discount cannot change")
+            gross=round(float(bill.get("subtotal") or 0)+float(bill.get("gst_total") or 0),2)
+            if req.get("amount") and float(req["amount"])>gross:
+                raise HTTPException(400,"Discount cannot exceed the bill total")
+            bill["discount_amount"]=req.get("amount")
+            bill["discount_percent"]=req.get("percent")
+            bill["discount_reason"]=req.get("reason") or bill.get("discount_reason")
+            _recompute_standalone_bill(bill); bill["updated_at"]=_now()
+            await db.hospital_bills.update_one(
+                {"bill_id":bill["bill_id"],"clinic_id":cid},{"$set":bill})
+            applied_bill=bill
+        else:
+            adm=await _get("hospital_admissions","admission_id",req["admission_id"],cid)
+            if adm.get("bill_finalized_invoice_id"):
+                raise HTTPException(409,"Bill already finalized; discount cannot change")
+            ip=await _bill(cid,req["admission_id"])
+            if req.get("amount") and float(req["amount"])>ip["subtotal"]+ip["gst_total"]:
+                raise HTTPException(400,"Discount cannot exceed the bill total")
+            await db.hospital_admissions.update_one(
+                {"admission_id":req["admission_id"],"clinic_id":cid},
+                {"$set":{"discount_amount":req.get("amount") or 0,
+                         "discount_percent":req.get("percent") or 0,
+                         "discount_reason":req.get("reason") or "",
+                         "discount_approved_by":user.get("user_id")}})
+            applied_bill=await _bill(cid,req["admission_id"])
+    updates={"status":body.status,"note":body.note or "",
+             "reviewed_by":user.get("user_id"),"reviewed_at":_now()}
+    await db.hospital_discount_requests.update_one(
+        {"request_id":request_id,"clinic_id":cid},{"$set":updates})
+    req.update(updates)
+    await log_audit(user,"hospital.discount_request_review","discount_request",request_id,
+                    {"status":body.status,"bill_id":req.get("bill_id"),
+                     "admission_id":req.get("admission_id")})
+    return {"ok":True,"request":req,"bill":applied_bill}
+
+@api_router.post("/hospital/billing/advance-deposits")
+async def create_advance_deposit(body:AdvanceDepositIn,
+                                 user:dict=Depends(require_module("billing"))):
+    cid=user["clinic_id"]
+    if body.admission_id:  # IP advance = existing IPD deposit flow
+        adm=await _get("hospital_admissions","admission_id",body.admission_id,cid)
+        if body.patient_id and body.patient_id!=adm.get("patient_id"):
+            raise HTTPException(400,"patient_id does not match the admission")
+        doc={"deposit_id":_id("dep"),"clinic_id":cid,"admission_id":body.admission_id,
+             "patient_id":adm.get("patient_id"),"patient_name":adm.get("patient_name"),
+             "uhid":adm.get("uhid"),"amount":body.amount,"mode":body.mode,
+             "note":body.note,"created_by":user.get("user_id"),"created_at":_now()}
+        await db.hospital_deposits.insert_one(dict(doc))
+        await log_audit(user,"hospital.advance_deposit","admission",body.admission_id,
+                        {"amount":body.amount,"kind":"ip"})
+        return {"kind":"ip","deposit":doc}
+    if not body.patient_id:
+        raise HTTPException(400,"patient_id or admission_id is required")
+    patient=await _patient(cid,body.patient_id)
+    doc={"deposit_id":_id("adv"),"clinic_id":cid,"patient_id":body.patient_id,
+         "patient_name":patient.get("name"),"uhid":patient.get("uhid"),
+         "amount":body.amount,"mode":body.mode,"note":body.note,"status":"held",
+         "created_by":user.get("user_id"),"created_at":_now()}
+    await db.hospital_advance_deposits.insert_one(dict(doc))
+    await log_audit(user,"hospital.advance_deposit","patient",body.patient_id,
+                    {"amount":body.amount,"kind":"advance"})
+    return {"kind":"advance","deposit":doc}
+
+@api_router.get("/hospital/billing/advance-deposits")
+async def list_advance_deposits(patient_id:Optional[str]=Query(None),
+                                user:dict=Depends(require_module("billing"))):
+    q={"clinic_id":user["clinic_id"]}
+    if patient_id: q["patient_id"]=patient_id
+    items=await db.hospital_advance_deposits.find(q,{"_id":0}).sort("created_at",-1).to_list(200)
+    return {"items":items}
+
+@api_router.get("/hospital/billing/shares")
+async def billing_shares(user:dict=Depends(require_module("billing"))):
+    bills=await db.hospital_bills.find(
+        {"clinic_id":user["clinic_id"]},{"_id":0}).to_list(2000)
+    agg={}
+    for b in bills:
+        for kind,name_key,amount_key in (
+                ("referral","referral_name","referral_share_amount"),
+                ("runner","runner_name","runner_share_amount")):
+            name=(b.get(name_key) or "").strip(); amount=float(b.get(amount_key) or 0)
+            if not name or amount<=0: continue
+            row=agg.setdefault((kind,name),{"name":name,"kind":kind,"bills":0,"amount":0.0})
+            row["bills"]+=1; row["amount"]=round(row["amount"]+amount,2)
+    items=sorted(agg.values(),key=lambda r:r["amount"],reverse=True)
+    return {"items":items,"total":round(sum(r["amount"] for r in items),2)}
+
 # ---- Insurance / TPA workflow ----
 class ClaimUpdate(BaseModel):
     status:Optional[Literal["preauth_requested","preauth_approved","query","denied","submitted","settled"]]=None
@@ -1532,8 +2004,15 @@ async def hospital_mis(days:int=Query(30,ge=1,le=365), user:dict=Depends(require
     deposits=recent(await db.hospital_deposits.find({"clinic_id":cid},{"_id":0}).to_list(5000))
     payments=recent(await db.hospital_payments.find({"clinic_id":cid},{"_id":0}).to_list(5000))
     refunds=recent(await db.hospital_refunds.find({"clinic_id":cid},{"_id":0}).to_list(5000))
+    # Standalone OPD/lab/emergency bills: embedded payments are collections
+    # too (IP deposits/payments above are separate, so no double counting).
+    standalone_bills=await db.hospital_bills.find({"clinic_id":cid},{"_id":0}).to_list(5000)
+    standalone_payments=recent([pay for b in standalone_bills
+                                for pay in (b.get("payments") or [])])
+    advance_deposits=recent(await db.hospital_advance_deposits.find(
+        {"clinic_id":cid},{"_id":0}).to_list(5000))
     by_mode={}; by_day={}
-    for r in deposits+payments:
+    for r in deposits+payments+standalone_payments+advance_deposits:
         by_mode[r.get("mode","cash")]=by_mode.get(r.get("mode","cash"),0)+r["amount"]
         day=(r.get("created_at") or "")[:10]; by_day[day]=by_day.get(day,0)+r["amount"]
     collections_total=sum(by_mode.values())-sum(r["amount"] for r in refunds)
@@ -1569,6 +2048,7 @@ async def hospital_mis(days:int=Query(30,ge=1,le=365), user:dict=Depends(require
     for a in admissions:
         if a.get("status")=="admitted":
             dues+=max(0,(await _bill(cid,a["admission_id"]))["balance"])
+    dues+=sum(max(0,float(b.get("balance") or 0)) for b in standalone_bills)
     return {
         "days":days,
         "collections":{"total":round(collections_total,2),"by_mode":by_mode,
@@ -1669,12 +2149,16 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
         a["bed_label"] = bed_labels.get(a.get("bed_id"))
 
     bills = []
+    standalone_bills = await rows("hospital_bills") if can_bill else []
     if can_bill:
         for a in admissions[:10]:
             try:
                 bills.append(await _bill(cid, a["admission_id"]))
             except Exception:
                 pass
+        for b in standalone_bills:
+            b["kind"] = "bill"
+            bills.append(b)
 
     active_admission = next((a for a in admissions if a.get("status") == "admitted"), None)
     today = _local_today(await _hospital_settings(cid))
@@ -1802,6 +2286,17 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
                 timeline.append(ev("refund", r.get("created_at"), "Refund",
                                    r.get("mode") or r.get("reason") or "", None, "billing",
                                    amount=-(r.get("amount") or 0)))
+        for b in standalone_bills:
+            # Finalized bills already appear above as their invoice.
+            if not b.get("finalized_invoice_id"):
+                timeline.append(ev("invoice", b.get("created_at"),
+                                   f"{(b.get('bill_type') or '').replace('_', '/').upper()} bill {b.get('bill_number') or ''}".strip(),
+                                   b.get("department") or b.get("doctor_name") or "",
+                                   b.get("status"), "billing", amount=b.get("total")))
+            for pay in b.get("payments") or []:
+                timeline.append(ev("payment", pay.get("created_at"), "Payment received",
+                                   pay.get("mode") or "", None, "billing",
+                                   amount=pay.get("amount")))
     timeline = [e for e in timeline if e["at"]]
     timeline.sort(key=lambda e: e["at"], reverse=True)
 
@@ -1817,12 +2312,14 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
                        if can_bill else None,
     }
     return {"patient": patient, "status": status, "can_see_billing": can_bill,
-            "open_items": open_items, "bills": bills, "invoices": invoices,
+            "open_items": open_items, "bills": bills,
+            "standalone_bills": standalone_bills, "invoices": invoices,
             "timeline": timeline[:200],
             "counts": {"tokens": len(tokens), "consultations": len(consultations),
                        "lab": len(lab), "radiology": len(radiology),
                        "prescriptions": len(prescriptions),
-                       "admissions": len(admissions), "invoices": len(invoices)}}
+                       "admissions": len(admissions), "invoices": len(invoices),
+                       "standalone_bills": len(standalone_bills)}}
 
 @api_router.get("/hospital/home")
 async def hospital_home(user: dict = Depends(require_hospital)):

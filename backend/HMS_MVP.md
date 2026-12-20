@@ -20,7 +20,7 @@ Clinic accounts and pricing are unchanged.
 | Radiology (RIS-lite) | Modality orders (X-ray/CT/MRI/USG), schedule → done → reported, sign-off, WhatsApp report-ready |
 | Pharmacy | Existing module: catalogue, batches/expiry FEFO dispensing, suppliers/purchases, returns, low-stock alerts, GST billing |
 | Inventory | Central store items, batch/expiry stock, FEFO issue to department/ward/OT, indents, purchase orders, GRN receiving, low-stock + expiring alerts |
-| Billing | Consolidated IPD bill (bed + department items), tariff master + surgical packages, GST per item, advance deposits, split payments (cash/UPI/card/bank/insurance), approval-based discounts (>10% needs admin/doctor), refunds, finalize to GST invoice with share token |
+| Billing | Separate OPD / lab-radiology / emergency bills + consolidated IPD bill (bed + department items), tariff master + surgical packages, GST per item, advance deposits, split payments (cash/UPI/card/bank/insurance), approval-based discounts (>10% needs admin/doctor), refunds, finalize to GST invoice with share token |
 | Insurance/TPA | Pre-auth → approved/query/denied → submitted → settled, approved/settled amounts, TPA + package fields |
 | MIS | Collections by mode/day, department revenue, doctor admissions, bed occupancy %, ALOS, lab TAT, payer mix, pending dues, OPD/token/emergency counts |
 | RBAC & audit | Roles: admin, doctor, receptionist, nurse, pharmacist, lab_tech, accountant — module-scoped write access, `/hospital/permissions`, full audit log of hospital actions (`/hospital/audit`) |
@@ -66,3 +66,22 @@ completion; "Add standard departments & catalogs" seeds defaults idempotently
 generation, invoice numbering, discount approval, default GST, WhatsApp
 sending, RBAC guards and catalog-priced lab/radiology orders. API:
 GET/PUT /hospital/settings, POST /hospital/settings/setup-defaults.
+
+## Separate billing types + registration clarity (added 2026-12-20)
+GHIMS-style billing split: standalone bills in `hospital_bills` for OPD
+(`OPD-000001`), lab/radiology (`LAB-…`, orders claimed via `billed_bill_id`
+so they cannot be double-billed; unbilled-orders list provided) and
+emergency (`EMG-…`, unknown patient name allowed); the IP final bill stays
+the existing admission bill. Each bill: tariff/order pricing, GST, discount
+amount xor percent, split payments, due collection after finalize (no
+overpayment), finalize to a GST invoice (`INV-OPD-…` etc., share token not
+returned), referral (self/doctor/ASHA/runner/other) + runner share % of the
+discounted total with a shares report. Unified dues (standalone + IP),
+billing summary by type, discount requests (front desk requests, admin/
+doctor approves; applies to standalone or IP bill, never after finalize),
+and advance deposits (patient-held, or IP admission deposit). MIS
+collections/dues and the patient journey include standalone bills.
+Registration accepts DOB, blood group, address/city, referral type/name and
+`issue_token=false` (register without a queue token), validates age/phone,
+and returns `is_new_patient` / `duplicate_reused`. API under
+`/hospital/billing/…` (billing module roles).

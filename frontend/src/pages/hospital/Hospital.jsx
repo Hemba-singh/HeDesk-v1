@@ -451,10 +451,12 @@ function JourneyTab({ go, initialPatientId }) {
           )}
 
           {data.can_see_billing && (data.bills || []).length > 0 && (
-            <Panel title="Bills (IPD)" icon={Receipt}>
+            <Panel title="Bills (OPD / Lab & Radio / EMG / IPD)" icon={Receipt}>
               {data.bills.map((b) => (
-                <Row key={b.admission_id}
-                  title={`${b.bed_label ? `Bed ${b.bed_label} · ` : ""}${b.days} day(s)`}
+                <Row key={b.bill_id || b.admission_id}
+                  title={b.kind === "bill"
+                    ? `${title(b.bill_type)} bill ${b.bill_number || ""}`.trim()
+                    : `${b.bed_label ? `Bed ${b.bed_label} · ` : ""}${b.days} day(s)`}
                   sub={`Total ${formatINR(b.total)} · Paid ${formatINR(b.paid)} · Balance ${formatINR(b.balance)}`}
                   right={<>
                     <StatusBadge status={b.balance <= 0 ? "completed" : "waiting"} />
@@ -909,11 +911,14 @@ function DashboardTab({ go }) {
 
 /* -------------------------------------------------------------- front office */
 
-function FrontOfficeTab() {
+function FrontOfficeTab({ go }) {
+  const [mode, setMode] = useState("new"); // new | existing
   const [form, set, setForm] = useFormState({
-    patient_id: "", name: "", age: "", gender: "", phone: "", abha_id: "",
-    attendant_name: "", attendant_phone: "", emergency_contact: "",
-    registration_type: "walk_in", department: "", doctor_name: "", notify_whatsapp: true,
+    patient_id: "", name: "", age: "", gender: "", phone: "", dob: "", blood_group: "",
+    address: "", city: "", abha_id: "", attendant_name: "", attendant_phone: "",
+    emergency_contact: "", referral_type: "self", referral_name: "",
+    registration_type: "walk_in", department: "", doctor_name: "",
+    issue_token: true, notify_whatsapp: true,
   });
   const [dept, setDept] = useFormState({ name: "", code: "" });
   const [tokenStatus, setTokenStatus] = useState("");
@@ -931,14 +936,22 @@ function FrontOfficeTab() {
 
   const register = async () => {
     const body = {
-      patient_id: opt(form.patient_id),
-      name: opt(form.name), age: num(form.age), gender: opt(form.gender), phone: opt(form.phone),
-      abha_id: opt(form.abha_id), attendant_name: opt(form.attendant_name),
-      attendant_phone: opt(form.attendant_phone), emergency_contact: opt(form.emergency_contact),
       registration_type: form.registration_type, department: opt(form.department),
-      doctor_name: opt(form.doctor_name), notify_whatsapp: !!form.notify_whatsapp,
+      doctor_name: opt(form.doctor_name), issue_token: !!form.issue_token,
+      notify_whatsapp: !!form.issue_token && !!form.notify_whatsapp,
+      attendant_name: opt(form.attendant_name), attendant_phone: opt(form.attendant_phone),
+      emergency_contact: opt(form.emergency_contact),
+      referral_type: form.referral_type, referral_name: opt(form.referral_name),
+      ...(mode === "existing"
+        ? { patient_id: form.patient_id }
+        : {
+            name: form.name.trim(), phone: opt(form.phone), age: num(form.age),
+            gender: opt(form.gender), dob: opt(form.dob), blood_group: opt(form.blood_group),
+            address: opt(form.address), city: opt(form.city), abha_id: opt(form.abha_id),
+          }),
     };
-    const data2 = await post("/hospital/registrations", body, "Patient registered", reload);
+    const data2 = await post("/hospital/registrations", body,
+      form.issue_token ? "Patient registered & token issued" : "Patient registered", reload);
     if (data2) {
       setResult(data2);
       setForm((f) => ({ ...f, patient_id: "", name: "", phone: "", abha_id: "" }));
@@ -956,19 +969,52 @@ function FrontOfficeTab() {
   const tokenAction = (t, status) =>
     patch(`/hospital/tokens/${idOf(t, "token_id")}`, { status }, `Token ${title(status)}`, reload);
 
+  const submitLabel = mode === "new"
+    ? (form.issue_token ? "Register new patient & issue token" : "Register new patient (no token)")
+    : (form.issue_token ? "Register existing patient & issue token" : "Register existing patient (no token)");
+  const resultPatientId = result?.patient?.patient_id || result?.patient_id;
+  const stepCls = "text-xs font-semibold uppercase tracking-wide text-blue-700 pt-2";
+
   return (
     <div className="space-y-4" data-testid="hospital-front-office-tab">
       <div className="grid lg:grid-cols-2 gap-4">
-        <Panel title="Register patient & issue token" icon={UserPlus}>
-          <PatientPicker label="Existing patient (optional — leave blank for new)"
-            value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
-          {!form.patient_id && (
+        <Panel title="New Patient / Front Office — registration" icon={UserPlus}>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Patient type">
+            {[["new", "New patient", "First visit — create UHID"],
+              ["existing", "Existing patient", "Already has a UHID"]].map(([id, label, sub]) => (
+              <button key={id} type="button" data-testid={`register-mode-${id}`}
+                onClick={() => { setMode(id); setResult(null); }}
+                className={`rounded-lg border p-3 text-left transition-colors ${
+                  mode === id ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200 bg-white hover:bg-blue-50"}`}>
+                <div className="font-semibold">{label}</div>
+                <div className={`text-xs ${mode === id ? "text-blue-100" : "text-slate-500"}`}>{sub}</div>
+              </button>
+            ))}
+          </div>
+
+          <div className={stepCls}>Step 1 · Patient details</div>
+          {mode === "existing" ? (
+            <>
+              <PatientPicker label="Find existing patient"
+                placeholder="Search by UHID, name or phone"
+                value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+              <p className="text-xs text-slate-500">
+                Type the UHID, name or phone number, then tap the patient. No match? Switch to
+                “New patient” above.
+              </p>
+            </>
+          ) : (
             <div className="grid grid-cols-2 gap-2">
               <F label="Full name *" value={form.name} onChange={set("name")} />
               <F label="Phone" value={form.phone} onChange={set("phone")} />
               <F label="Age" type="number" value={form.age} onChange={set("age")} />
               <Sel label="Gender" value={form.gender} onChange={set("gender")}
                 options={["male", "female", "other"]} />
+              <F label="Date of birth" type="date" value={form.dob} onChange={set("dob")} />
+              <Sel label="Blood group" value={form.blood_group} onChange={set("blood_group")}
+                options={["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]} />
+              <F label="Address" value={form.address} onChange={set("address")} />
+              <F label="City" value={form.city} onChange={set("city")} />
               <F label="ABHA ID" value={form.abha_id} onChange={set("abha_id")} className="col-span-2" />
             </div>
           )}
@@ -976,6 +1022,18 @@ function FrontOfficeTab() {
             <F label="Attendant name" value={form.attendant_name} onChange={set("attendant_name")} />
             <F label="Attendant phone" value={form.attendant_phone} onChange={set("attendant_phone")} />
             <F label="Emergency contact" value={form.emergency_contact} onChange={set("emergency_contact")} />
+            <Sel label="Referred by" value={form.referral_type} onChange={set("referral_type")}
+              options={[{ value: "self", label: "Self / walk-in" }, { value: "doctor", label: "Doctor" },
+                { value: "asha", label: "ASHA worker" }, { value: "runner", label: "Runner" },
+                { value: "other", label: "Other" }]} />
+            {form.referral_type !== "self" && (
+              <F label="Referral name" value={form.referral_name} onChange={set("referral_name")}
+                className="col-span-2" />
+            )}
+          </div>
+
+          <div className={stepCls}>Step 2 · Visit &amp; token</div>
+          <div className="grid grid-cols-2 gap-2">
             <Sel label="Registration type" value={form.registration_type} onChange={set("registration_type")}
               options={["walk_in", "appointment", "emergency"]} />
             {(data?.departments || []).length ? (
@@ -984,19 +1042,47 @@ function FrontOfficeTab() {
             ) : (
               <F label="Department" value={form.department} onChange={set("department")} />
             )}
-            <F label="Doctor" value={form.doctor_name} onChange={set("doctor_name")} />
+            <F label="Doctor" value={form.doctor_name} onChange={set("doctor_name")} className="col-span-2" />
           </div>
-          <Check label="Send token on WhatsApp" checked={form.notify_whatsapp} onChange={set("notify_whatsapp")} />
-          <Button className="w-full" disabled={!form.patient_id && !form.name.trim()} onClick={register}>
-            Register &amp; issue token
+          <Check label="Issue OPD token for this visit (untick to register only — e.g. for admission)"
+            checked={form.issue_token} onChange={set("issue_token")} />
+          {form.issue_token && (
+            <Check label="Send token on WhatsApp" checked={form.notify_whatsapp} onChange={set("notify_whatsapp")} />
+          )}
+          <Button className="w-full" data-testid="register-submit"
+            disabled={mode === "existing" ? !form.patient_id : !form.name.trim()} onClick={register}>
+            {submitLabel}
           </Button>
+
           {result && (
-            <div className="border border-emerald-200 bg-emerald-50 rounded-lg p-3 text-sm" data-testid="registration-result">
-              <div className="font-semibold">{result.patient?.name || "Patient registered"}</div>
+            <div className="border border-emerald-200 bg-emerald-50 rounded-lg p-3 text-sm space-y-2"
+              data-testid="registration-result">
+              <div className={stepCls}>Step 3 · Done</div>
+              <div className="font-semibold">
+                {result.duplicate_reused
+                  ? "Existing patient found — same UHID reused (no duplicate created)"
+                  : result.is_new_patient
+                    ? "New patient created"
+                    : "Existing patient found"}
+                {result.patient?.name ? ` · ${result.patient.name}` : ""}
+              </div>
+              {result.patient?.uhid && (
+                <div className="text-2xl font-bold text-blue-700">UHID {result.patient.uhid}</div>
+              )}
               <div className="text-slate-600">
-                {result.patient?.uhid ? `UHID ${result.patient.uhid} · ` : ""}
-                Token {result.token?.token_number ?? result.token?.token ?? result.token_number ?? "issued"}
-                {result.token?.department ? ` · ${result.token.department}` : ""}
+                {result.token
+                  ? <>Token <strong>{result.token.token_number ?? result.token.token ?? ""}</strong>
+                      {result.token.department ? ` · ${result.token.department}` : ""}
+                      {result.token.doctor_name ? ` · ${result.token.doctor_name}` : ""}</>
+                  : "No token issued — registered only."}
+              </div>
+              <div className="text-xs font-medium text-slate-500">Next step:</div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => go && go("opd")}>OPD consultation</Button>
+                <Button size="sm" variant="outline" onClick={() => go && go("billing")}>OPD billing</Button>
+                <Button size="sm" variant="outline" onClick={() => go && go("ipd")}>Admit (IPD)</Button>
+                <Button size="sm" variant="outline" disabled={!resultPatientId}
+                  onClick={() => go && go("journey", { patient: resultPatientId })}>Patient Journey</Button>
               </div>
             </div>
           )}
@@ -2403,88 +2489,766 @@ function InventoryTab() {
 }
 
 /* ---------------------------------------------------- billing & insurance */
+/* GHIMS-style separate billing counters: OPD ticket & services, lab & radio,
+   dues, discount requests, advance deposits, EMG final, IP final, shares. */
 
-function BillingTab({ go }) {
-  const [admissionId, setAdmissionId] = useState("");
-  const [tariff, setTariff] = useFormState({ name: "", category: "", price: "", gst_pct: "", department: "" });
-  const [pkg, setPkg] = useFormState({ name: "", price: "", gst_pct: "", items: "" });
-  const { data, loading, reload } = useLoad(async () => {
-    const [tariffs, packages, mis] = await settled([
-      getItems("/hospital/tariffs"), getItems("/hospital/packages"),
-      getData("/hospital/mis", { days: 30 }),
-    ]);
-    return { tariffs: tariffs || [], packages: packages || [], mis };
-  });
+const PAY_MODES = ["cash", "upi", "card", "bank_transfer", "cheque", "insurance"];
+const BILL_REFERRAL_TYPES = [
+  { value: "self", label: "Self / walk-in" }, { value: "doctor", label: "Doctor" },
+  { value: "asha", label: "ASHA worker" }, { value: "runner", label: "Runner" },
+  { value: "other", label: "Other" },
+];
+const blankPayRow = () => ({ mode: "cash", amount: "", ref: "" });
+const cleanPayments = (rows) => (rows || [])
+  .filter((r) => Number(r.amount) > 0)
+  .map((r) => ({ mode: r.mode || "cash", amount: Number(r.amount), ref: opt(r.ref) }));
 
+function billTotals(items, discountAmount, discountPercent) {
+  const subtotal = (items || []).reduce(
+    (s, i) => s + Number(i.quantity || 0) * Number(i.unit_price || 0), 0);
+  const gst = (items || []).reduce(
+    (s, i) => s + Number(i.quantity || 0) * Number(i.unit_price || 0) * Number(i.gst_pct || 0) / 100, 0);
+  const discount = Number(discountAmount) > 0
+    ? Number(discountAmount)
+    : (subtotal + gst) * Number(discountPercent || 0) / 100;
+  return { subtotal, gst, discount, total: Math.max(0, subtotal + gst - discount) };
+}
+
+function PaymentRows({ rows, setRows, label = "Payment (optional — leave blank to keep due)" }) {
+  const upd = (i, k) => (v) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   return (
-    <div className="space-y-4" data-testid="hospital-billing-tab">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Kpi label="Collections (30d)" icon={IndianRupee} value={formatINR(data?.mis?.collections?.total || 0)} />
-        <Kpi label="Outstanding dues" icon={Receipt} value={formatINR(data?.mis?.dues_total || 0)} />
-        <Kpi label="Tariff items" icon={ClipboardList} value={(data?.tariffs || []).length} />
-        <Kpi label="Packages" icon={Boxes} value={(data?.packages || []).length} />
+    <div className="space-y-2">
+      <div className="text-xs font-medium text-slate-500">{label}</div>
+      {rows.map((r, i) => (
+        <div key={i} className="grid grid-cols-3 gap-2">
+          <Sel label={i === 0 ? "Mode" : ""} value={r.mode} onChange={upd(i, "mode")} options={PAY_MODES} />
+          <F label={i === 0 ? "Amount ₹" : ""} type="number" value={r.amount} onChange={upd(i, "amount")} />
+          <div className="flex items-end gap-1">
+            <F label={i === 0 ? "Ref / UTR" : ""} value={r.ref} onChange={upd(i, "ref")} className="flex-1" />
+            {rows.length > 1 && (
+              <Button size="sm" variant="ghost" title="Remove payment row"
+                onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>✕</Button>
+            )}
+          </div>
+        </div>
+      ))}
+      <Button size="sm" variant="ghost" onClick={() => setRows((rs) => [...rs, blankPayRow()])}>
+        + Split payment
+      </Button>
+    </div>
+  );
+}
+
+function BillCard({ bill: initialBill, onChanged, finaliseLabel = "Finalise bill" }) {
+  const [bill, setBill] = useState(initialBill);
+  const [collect, setCollect] = useFormState({ amount: "", mode: "cash", ref: "" });
+  useEffect(() => { setBill(initialBill); }, [initialBill]);
+  if (!bill) return null;
+  const billId = idOf(bill, "bill_id");
+  const balance = Number(bill.balance || 0);
+  const finalised = !!(bill.finalized_invoice_id || bill.invoice_number);
+  const apply = (data) => {
+    const next = data?.bill || (data?.bill_id ? data : null);
+    if (next) setBill(next);
+    if (onChanged) onChanged();
+  };
+  return (
+    <div className="border rounded-lg p-3 space-y-2 text-sm" data-testid={`bill-${billId}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="font-semibold">
+            {bill.bill_number || "Bill"} · {bill.patient_name || "Patient"}
+            {bill.uhid ? <span className="text-blue-700"> · UHID {bill.uhid}</span> : null}
+          </div>
+          <div className="text-xs text-slate-500">
+            {[title(bill.bill_type), bill.department, bill.doctor_name, fmtDT(bill.created_at)]
+              .filter(Boolean).join(" · ")}
+            {bill.invoice_number ? ` · Invoice ${bill.invoice_number}` : ""}
+          </div>
+        </div>
+        <StatusBadge status={bill.status} />
       </div>
-      <Panel title="IPD bill — deposits, payments, discount, refund, finalise" icon={Receipt}
-        action={<Button size="sm" variant="outline" onClick={() => go("insurance")}>
-          <ShieldCheck className="w-4 h-4 mr-1" /> Insurance claims
-        </Button>}>
-        <AdmissionPicker label="Admission (admitted or discharged)" value={admissionId}
-          onChange={setAdmissionId} status="" />
-        <BillPanel admissionId={admissionId} />
-      </Panel>
-
-      <div className="grid lg:grid-cols-2 gap-4">
-        <Panel title="Tariff master" icon={ClipboardList}>
-          <div className="grid grid-cols-2 gap-2">
-            <F label="Service / item name" value={tariff.name} onChange={setTariff("name")} />
-            <F label="Category" value={tariff.category} onChange={setTariff("category")} placeholder="Room / OT / Lab…" />
-            <F label="Price ₹" type="number" value={tariff.price} onChange={setTariff("price")} />
-            <F label="GST %" type="number" value={tariff.gst_pct} onChange={setTariff("gst_pct")} />
-            <F label="Department" value={tariff.department} onChange={setTariff("department")} />
-          </div>
-          <Button size="sm" disabled={!tariff.name.trim() || tariff.price === ""}
-            onClick={() => post("/hospital/tariffs", {
-              name: tariff.name, category: opt(tariff.category), price: Number(tariff.price),
-              gst_pct: num(tariff.gst_pct), department: opt(tariff.department),
-            }, "Tariff added", reload)}>Add tariff</Button>
-          {loading && !data ? <Spinner /> : !(data?.tariffs || []).length ? (
-            <Empty text="No tariffs yet — add room, OT, lab and procedure charges." />
-          ) : (
-            <div className="max-h-80 overflow-y-auto space-y-2">
-              {data.tariffs.map((t) => (
-                <Row key={idOf(t, "tariff_id")} title={t.name}
-                  sub={[t.category, t.department, t.gst_pct ? `GST ${t.gst_pct}%` : null].filter(Boolean).join(" · ")}
-                  right={<strong className="text-sm">{formatINR(t.price)}</strong>} />
-              ))}
-            </div>
-          )}
-        </Panel>
-
-        <Panel title="Packages" icon={Boxes}>
-          <div className="grid grid-cols-2 gap-2">
-            <F label="Package name" value={pkg.name} onChange={setPkg("name")} placeholder="e.g. Normal delivery package" />
-            <F label="Price ₹" type="number" value={pkg.price} onChange={setPkg("price")} />
-            <F label="GST %" type="number" value={pkg.gst_pct} onChange={setPkg("gst_pct")} />
-          </div>
-          <Area label="Included items (comma separated)" rows={2} value={pkg.items} onChange={setPkg("items")}
-            placeholder="Room 2 days, OT, anesthesia, medicines" />
-          <Button size="sm" disabled={!pkg.name.trim() || pkg.price === ""}
-            onClick={() => post("/hospital/packages", {
-              name: pkg.name, price: Number(pkg.price), gst_pct: num(pkg.gst_pct),
-              items: parseList(pkg.items),
-            }, "Package added", reload)}>Add package</Button>
-          {loading && !data ? <Spinner /> : !(data?.packages || []).length ? (
-            <Empty text="No packages yet." />
-          ) : data.packages.map((p) => (
-            <Row key={idOf(p, "package_id")} title={p.name}
-              sub={(p.items || []).map((i) => (typeof i === "string" ? i : i.name || i.description)).filter(Boolean).join(", ")}
-              right={<strong className="text-sm">{formatINR(p.price)}</strong>} />
-          ))}
-        </Panel>
+      {(bill.items || []).map((i, idx) => (
+        <div key={idx} className="flex justify-between border-t pt-1.5">
+          <span>{i.description} × {i.quantity}{i.gst_pct ? ` · GST ${i.gst_pct}%` : ""}</span>
+          <span>{formatINR(Number(i.quantity || 1) * Number(i.unit_price || 0))}</span>
+        </div>
+      ))}
+      <div className="flex flex-wrap gap-x-4 gap-y-1 border-t pt-2">
+        <span>Subtotal <strong>{formatINR(bill.subtotal)}</strong></span>
+        <span>GST <strong>{formatINR(bill.gst_total)}</strong></span>
+        <span>Discount <strong>{formatINR(bill.discount)}</strong></span>
+        <span>Total <strong>{formatINR(bill.total)}</strong></span>
+        <span>Paid <strong>{formatINR(bill.paid)}</strong></span>
+        <span>Balance <strong className={balance > 0 ? "text-red-600" : "text-emerald-700"}>
+          {formatINR(balance)}</strong></span>
+        {Number(bill.referral_share_amount) > 0 && (
+          <span>Referral share <strong>{formatINR(bill.referral_share_amount)}</strong></span>)}
+        {Number(bill.runner_share_amount) > 0 && (
+          <span>Runner share <strong>{formatINR(bill.runner_share_amount)}</strong></span>)}
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        {balance > 0 && (
+          <>
+            <F label="Collect ₹" type="number" value={collect.amount}
+              onChange={setCollect("amount")} className="w-28" />
+            <Sel label="Mode" value={collect.mode} onChange={setCollect("mode")}
+              options={PAY_MODES} className="w-36" />
+            <Button size="sm" disabled={!Number(collect.amount)}
+              onClick={async () => apply(await post(
+                `/hospital/billing/bills/${billId}/payments`,
+                { payments: cleanPayments([collect]) }, "Payment collected"))}>
+              Collect due
+            </Button>
+          </>
+        )}
+        {!finalised && (
+          <Button size="sm" variant="outline"
+            onClick={async () => apply(await post(
+              `/hospital/billing/bills/${billId}/finalize`, {}, "Bill finalised — invoice created"))}>
+            {finaliseLabel}
+          </Button>
+        )}
+        {finalised && <span className="text-xs text-emerald-700 pb-2">Finalised ✓</span>}
       </div>
     </div>
   );
 }
+
+function RecentBills({ billType, refreshKey, onChanged, finaliseLabel }) {
+  const { data, loading, reload } = useLoad(
+    () => getItems("/hospital/billing/bills", { bill_type: billType }),
+    [billType, refreshKey]);
+  const changed = () => { reload(); if (onChanged) onChanged(); };
+  return (
+    <Panel title={`Recent ${title(billType)} bills`} icon={Receipt}
+      action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+      {loading && !data ? <Spinner /> : !(data || []).length ? (
+        <Empty text="No bills of this type yet." />
+      ) : (
+        <div className="space-y-2 max-h-[560px] overflow-y-auto">
+          {data.slice(0, 15).map((b) => (
+            <BillCard key={idOf(b, "bill_id")} bill={b} onChanged={changed}
+              finaliseLabel={finaliseLabel} />
+          ))}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** Standalone bill creator reused for OPD ticket/services and EMG final. */
+function StandaloneBillCreator({ billType, heading, tariffs, onCreated,
+  prefill = {}, allowFreeName = false, finaliseLabel }) {
+  const [patientId, setPatientId] = useState(prefill.patient_id || "");
+  const [form, set] = useFormState({
+    patient_name: prefill.patient_name || "", department: prefill.department || "",
+    doctor_name: "", referral_type: "self", referral_name: "", referral_share_pct: "",
+    runner_name: "", runner_share_pct: "", discount_amount: "", discount_percent: "",
+    discount_reason: "",
+  });
+  const [items, setItems] = useState([{ description: "", category: "", quantity: "1", unit_price: "", gst_pct: "", tariff_id: "" }]);
+  const [payRows, setPayRows] = useState([blankPayRow()]);
+  const [created, setCreated] = useState(null);
+  const updItem = (i, k) => (v) => setItems((rs) => rs.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  const addTariff = (tariff_id) => {
+    const t = (tariffs || []).find((x) => idOf(x, "tariff_id") === tariff_id);
+    if (!t) return;
+    setItems((rs) => [...rs.filter((r) => r.description || r.unit_price), {
+      description: t.name, category: t.category || "", quantity: "1",
+      unit_price: t.price ?? "", gst_pct: t.gst_pct ?? "", tariff_id,
+    }]);
+  };
+  const validItems = items.filter((i) => i.description.trim() && i.unit_price !== "");
+  const totals = billTotals(validItems, form.discount_amount, form.discount_percent);
+  const paidPreview = cleanPayments(payRows).reduce((s, p) => s + p.amount, 0);
+  const canCreate = validItems.length > 0 && (patientId || (allowFreeName && form.patient_name.trim()));
+
+  const create = async () => {
+    const bill = await post("/hospital/billing/bills", {
+      bill_type: billType, patient_id: opt(patientId),
+      patient_name: opt(form.patient_name), department: opt(form.department),
+      doctor_name: opt(form.doctor_name), triage_id: opt(prefill.triage_id),
+      token_id: opt(prefill.token_id), admission_id: opt(prefill.admission_id),
+      referral_type: form.referral_type, referral_name: opt(form.referral_name),
+      referral_share_pct: num(form.referral_share_pct),
+      runner_name: opt(form.runner_name), runner_share_pct: num(form.runner_share_pct),
+      discount_amount: num(form.discount_amount), discount_percent: num(form.discount_percent),
+      discount_reason: opt(form.discount_reason),
+      items: validItems.map((i) => ({
+        description: i.description, category: opt(i.category),
+        quantity: Number(i.quantity || 1), unit_price: Number(i.unit_price),
+        gst_pct: num(i.gst_pct), tariff_id: opt(i.tariff_id),
+      })),
+      payments: cleanPayments(payRows),
+    }, "Bill created");
+    if (bill) {
+      setCreated(bill?.bill || bill);
+      setItems([{ description: "", category: "", quantity: "1", unit_price: "", gst_pct: "", tariff_id: "" }]);
+      setPayRows([blankPayRow()]);
+      if (onCreated) onCreated();
+    }
+  };
+
+  return (
+    <Panel title={heading} icon={Receipt}>
+      <PatientPicker value={patientId} onChange={(id) => setPatientId(id)} />
+      {allowFreeName && (
+        <F label="Patient name (if not registered / unknown)" value={form.patient_name}
+          onChange={set("patient_name")} />
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <F label="Department" value={form.department} onChange={set("department")} />
+        <F label="Doctor" value={form.doctor_name} onChange={set("doctor_name")} />
+        <Sel label="Referral type" value={form.referral_type} onChange={set("referral_type")}
+          options={BILL_REFERRAL_TYPES} />
+        <F label="Referral name" value={form.referral_name} onChange={set("referral_name")} />
+        <F label="Referral share %" type="number" value={form.referral_share_pct}
+          onChange={set("referral_share_pct")} />
+        <F label="Runner name" value={form.runner_name} onChange={set("runner_name")} />
+        <F label="Runner share %" type="number" value={form.runner_share_pct}
+          onChange={set("runner_share_pct")} />
+      </div>
+
+      <div className="border-t pt-3 space-y-2">
+        <div className="text-sm font-semibold">Bill items</div>
+        {(tariffs || []).length > 0 && (
+          <Sel label="Add from tariff" value="" onChange={addTariff} placeholder="Select tariff item to add"
+            options={tariffs.filter((t) => t.is_active !== false).map((t) => ({
+              value: idOf(t, "tariff_id"),
+              label: `${t.name} · ${formatINR(t.price)}${t.category ? ` · ${t.category}` : ""}`,
+            }))} />
+        )}
+        {items.map((i, idx) => (
+          <div key={idx} className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <F label={idx === 0 ? "Description" : ""} value={i.description}
+              onChange={updItem(idx, "description")} className="col-span-2 sm:col-span-2" />
+            <F label={idx === 0 ? "Qty" : ""} type="number" value={i.quantity} onChange={updItem(idx, "quantity")} />
+            <F label={idx === 0 ? "Price ₹" : ""} type="number" value={i.unit_price} onChange={updItem(idx, "unit_price")} />
+            <div className="flex items-end gap-1">
+              <F label={idx === 0 ? "GST %" : ""} type="number" value={i.gst_pct}
+                onChange={updItem(idx, "gst_pct")} className="flex-1" />
+              {items.length > 1 && (
+                <Button size="sm" variant="ghost" title="Remove item"
+                  onClick={() => setItems((rs) => rs.filter((_, j) => j !== idx))}>✕</Button>
+              )}
+            </div>
+          </div>
+        ))}
+        <Button size="sm" variant="ghost"
+          onClick={() => setItems((rs) => [...rs, { description: "", category: "", quantity: "1", unit_price: "", gst_pct: "", tariff_id: "" }])}>
+          + Item row
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2">
+        <F label="Discount ₹" type="number" value={form.discount_amount} onChange={set("discount_amount")} />
+        <F label="or Discount %" type="number" value={form.discount_percent} onChange={set("discount_percent")} />
+        <F label="Discount reason" value={form.discount_reason} onChange={set("discount_reason")} />
+      </div>
+      <PaymentRows rows={payRows} setRows={setPayRows} />
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm border-t pt-2">
+        <span>Subtotal <strong>{formatINR(totals.subtotal)}</strong></span>
+        <span>GST <strong>{formatINR(totals.gst)}</strong></span>
+        <span>Discount <strong>{formatINR(totals.discount)}</strong></span>
+        <span>Total <strong>{formatINR(totals.total)}</strong></span>
+        <span>Paying now <strong>{formatINR(paidPreview)}</strong></span>
+        <span>Balance <strong className={totals.total - paidPreview > 0 ? "text-red-600" : "text-emerald-700"}>
+          {formatINR(Math.max(0, totals.total - paidPreview))}</strong></span>
+        {Number(form.referral_share_pct) > 0 && (
+          <span>Referral share <strong>{formatINR(totals.total * Number(form.referral_share_pct) / 100)}</strong></span>)}
+        {Number(form.runner_share_pct) > 0 && (
+          <span>Runner share <strong>{formatINR(totals.total * Number(form.runner_share_pct) / 100)}</strong></span>)}
+      </div>
+      <Button className="w-full" disabled={!canCreate} onClick={create}>
+        Create {title(billType)} bill
+      </Button>
+      {!patientId && !allowFreeName && (
+        <p className="text-xs text-slate-500">Select a registered patient first (Front Office if new).</p>
+      )}
+      {created && <BillCard bill={created} onChanged={onCreated} finaliseLabel={finaliseLabel} />}
+    </Panel>
+  );
+}
+
+function LabRadioBilling({ refreshKey, onChanged }) {
+  const [patientId, setPatientId] = useState("");
+  const [orders, setOrders] = useState(null);
+  const [selected, setSelected] = useState({});
+  const [payRows, setPayRows] = useState([blankPayRow()]);
+  const [created, setCreated] = useState(null);
+  const loadOrders = useCallback(async (pid) => {
+    try {
+      setOrders(await getItems("/hospital/billing/lab-radio/unbilled", pid ? { patient_id: pid } : {}));
+    } catch (e) { toast.error(errMsg(e, "Could not load unbilled orders")); setOrders([]); }
+  }, []);
+  useEffect(() => { loadOrders(patientId); setSelected({}); }, [patientId, loadOrders, refreshKey]);
+  const chosen = (orders || []).filter((o) => selected[o.order_id]);
+  const totals = billTotals(chosen.map((o) => ({
+    quantity: 1, unit_price: o.price || 0, gst_pct: o.gst_pct || 0,
+  })), 0, 0);
+
+  return (
+    <div className="grid lg:grid-cols-2 gap-4">
+      <Panel title="Lab & Radio billing — unbilled orders" icon={FlaskConical}>
+        <PatientPicker label="Patient (optional filter)" value={patientId}
+          onChange={(id) => setPatientId(id)} />
+        {orders === null ? <Spinner /> : !orders.length ? (
+          <Empty text="No unbilled lab/radiology orders. Orders appear here once placed in Lab / Radiology." />
+        ) : (
+          <div className="space-y-1 max-h-80 overflow-y-auto">
+            {orders.map((o) => (
+              <Check key={o.order_id}
+                label={`${o.test_name || "Test"} · ${title(o.order_type)} · ${o.patient_name || ""} · ${formatINR(o.price)}${o.gst_pct ? ` + GST ${o.gst_pct}%` : ""} · ${title(o.status)} · ${fmtD(o.created_at)}`}
+                checked={!!selected[o.order_id]}
+                onChange={(v) => setSelected((s) => ({ ...s, [o.order_id]: v }))} />
+            ))}
+          </div>
+        )}
+        <PaymentRows rows={payRows} setRows={setPayRows} />
+        <div className="text-sm border-t pt-2">
+          Selected {chosen.length} · Total <strong>{formatINR(totals.total)}</strong>
+          <span className="text-slate-500"> (GST {formatINR(totals.gst)})</span>
+        </div>
+        <Button className="w-full" disabled={!chosen.length}
+          onClick={async () => {
+            const bill = await post("/hospital/billing/bills", {
+              bill_type: "lab_radio", patient_id: opt(patientId),
+              items: chosen.map((o) => ({
+                description: o.test_name || "Test", category: o.order_type,
+                quantity: 1, unit_price: Number(o.price || 0), gst_pct: num(o.gst_pct),
+                order_id: o.order_id, order_type: o.order_type,
+              })),
+              payments: cleanPayments(payRows),
+            }, "Lab & Radio bill created");
+            if (bill) {
+              setCreated(bill?.bill || bill); setSelected({}); setPayRows([blankPayRow()]);
+              loadOrders(patientId); if (onChanged) onChanged();
+            }
+          }}>
+          Create Lab &amp; Radio bill
+        </Button>
+        {created && <BillCard bill={created} onChanged={onChanged} />}
+      </Panel>
+      <RecentBills billType="lab_radio" refreshKey={refreshKey} onChanged={onChanged} />
+    </div>
+  );
+}
+
+function DuesBilling({ refreshKey, onChanged }) {
+  const { data, loading, reload } = useLoad(
+    () => getData("/hospital/billing/dues"), [refreshKey]);
+  const [collect, setCollect] = useState({});
+  const items = data?.items || [];
+  const rowKey = (d) => `${d.kind}-${d.bill_id || d.admission_id}`;
+  const upd = (d, k) => (v) =>
+    setCollect((c) => ({ ...c, [rowKey(d)]: { mode: "cash", amount: "", ...(c[rowKey(d)] || {}), [k]: v } }));
+  const refresh = () => { reload(); if (onChanged) onChanged(); };
+  return (
+    <Panel title="Bill Due Collection" icon={Wallet}
+      action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+      <div className="text-sm">Total due <strong className="text-red-600">
+        {formatINR(data?.total_due ?? items.reduce((s, d) => s + Number(d.balance || 0), 0))}</strong>
+        <span className="text-slate-500"> · {items.length} open bills</span></div>
+      {loading && !data ? <Spinner /> : !items.length ? (
+        <Empty text="No dues — all bills are settled. 🎉" />
+      ) : items.map((d) => {
+        const c = collect[rowKey(d)] || { mode: "cash", amount: "" };
+        return (
+          <Row key={rowKey(d)}
+            title={`${d.patient_name || "Patient"}${d.uhid ? ` · UHID ${d.uhid}` : ""}`}
+            sub={[title(d.bill_type || d.kind), `Total ${formatINR(d.total)}`,
+              `Paid ${formatINR(d.paid)}`, `Due ${formatINR(d.balance)}`, fmtD(d.created_at)]
+              .filter(Boolean).join(" · ")}
+            right={<>
+              <StatusBadge status={d.status} />
+              <div className="w-28"><F label="" type="number" placeholder="₹ collect"
+                value={c.amount} onChange={upd(d, "amount")} /></div>
+              <div className="w-32"><Sel label="" value={c.mode} onChange={upd(d, "mode")}
+                options={PAY_MODES} /></div>
+              <Button size="sm" disabled={!Number(c.amount)}
+                onClick={async () => {
+                  const url = d.kind === "ip"
+                    ? `/hospital/admissions/${d.admission_id}/payments`
+                    : `/hospital/billing/bills/${d.bill_id}/payments`;
+                  const r = await post(url, { payments: cleanPayments([c]) }, "Due collected", refresh);
+                  if (r) setCollect((x) => ({ ...x, [rowKey(d)]: { mode: "cash", amount: "" } }));
+                }}>Collect</Button>
+            </>} />
+        );
+      })}
+    </Panel>
+  );
+}
+
+function DiscountBilling({ refreshKey, onChanged }) {
+  const [target, setTarget] = useState("bill"); // bill | admission
+  const [form, set] = useFormState({ bill_id: "", admission_id: "", amount: "", percent: "", reason: "" });
+  const { data, loading, reload } = useLoad(async () => {
+    const [requests, bills] = await settled([
+      getItems("/hospital/billing/discount-requests"),
+      getItems("/hospital/billing/bills"),
+    ]);
+    return { requests: requests || [], bills: bills || [] };
+  }, [refreshKey]);
+  const refresh = () => { reload(); if (onChanged) onChanged(); };
+  const decide = (r, status) => patch(
+    `/hospital/billing/discount-requests/${idOf(r, "request_id", "discount_request_id")}`,
+    { status }, `Discount ${status}`, refresh);
+  return (
+    <div className="grid lg:grid-cols-2 gap-4">
+      <Panel title="Request discount" icon={IndianRupee}>
+        <div className="grid grid-cols-2 gap-2">
+          {[["bill", "OPD / Lab / EMG bill"], ["admission", "IP admission"]].map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setTarget(id)}
+              className={`rounded-lg border p-2.5 text-sm font-medium ${
+                target === id ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200 hover:bg-blue-50"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {target === "bill" ? (
+          <Sel label="Bill" value={form.bill_id} onChange={set("bill_id")} placeholder="Select recent bill"
+            options={(data?.bills || []).map((b) => ({
+              value: idOf(b, "bill_id"),
+              label: `${b.bill_number || title(b.bill_type)} · ${b.patient_name || "Patient"} · ${formatINR(b.total)} (due ${formatINR(b.balance)})`,
+            }))} />
+        ) : (
+          <AdmissionPicker label="Admission" value={form.admission_id}
+            onChange={set("admission_id")} status="" />
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          <F label="Discount ₹" type="number" value={form.amount} onChange={set("amount")} />
+          <F label="or Discount %" type="number" value={form.percent} onChange={set("percent")} />
+        </div>
+        <F label="Reason *" value={form.reason} onChange={set("reason")}
+          placeholder="e.g. BPL patient, staff relative" />
+        <Button className="w-full"
+          disabled={!(target === "bill" ? form.bill_id : form.admission_id)
+            || !(Number(form.amount) > 0 || Number(form.percent) > 0) || !form.reason.trim()}
+          onClick={() => post("/hospital/billing/discount-requests", {
+            bill_id: target === "bill" ? form.bill_id : undefined,
+            admission_id: target === "admission" ? form.admission_id : undefined,
+            amount: num(form.amount), percent: num(form.percent), reason: form.reason,
+          }, "Discount request sent for approval", refresh)}>
+          Send discount request
+        </Button>
+        <p className="text-xs text-slate-500">Only admin/doctor can approve — approval applies the discount to the bill.</p>
+      </Panel>
+      <Panel title="Discount requests" icon={ClipboardList}
+        action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+        {loading && !data ? <Spinner /> : !(data?.requests || []).length ? (
+          <Empty text="No discount requests yet." />
+        ) : (
+          <div className="space-y-2 max-h-[560px] overflow-y-auto">
+            {data.requests.map((r) => (
+              <Row key={idOf(r, "request_id", "discount_request_id")}
+                title={`${r.patient_name || r.bill_number || "Discount"} · ${
+                  r.amount ? formatINR(r.amount) : r.percent ? `${r.percent}%` : ""}`}
+                sub={[r.reason, r.requested_by, fmtDT(r.created_at), r.note].filter(Boolean).join(" · ")}
+                right={<>
+                  <StatusBadge status={r.status} />
+                  {(!r.status || r.status === "pending") && <>
+                    <Button size="sm" onClick={() => decide(r, "approved")}>Approve</Button>
+                    <Button size="sm" variant="outline" onClick={() => decide(r, "rejected")}>Reject</Button>
+                  </>}
+                </>} />
+            ))}
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function AdvanceBilling({ refreshKey, onChanged }) {
+  const [target, setTarget] = useState("patient"); // patient | admission
+  const [form, set] = useFormState({ patient_id: "", admission_id: "", amount: "", mode: "cash", note: "" });
+  const { data, loading, reload } = useLoad(
+    () => getItems("/hospital/billing/advance-deposits",
+      form.patient_id ? { patient_id: form.patient_id } : {}),
+    [refreshKey, form.patient_id]);
+  const refresh = () => { reload(); if (onChanged) onChanged(); };
+  return (
+    <div className="grid lg:grid-cols-2 gap-4">
+      <Panel title="Advance Deposit" icon={Wallet}>
+        <div className="grid grid-cols-2 gap-2">
+          {[["patient", "For patient"], ["admission", "For admission (IP)"]].map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setTarget(id)}
+              className={`rounded-lg border p-2.5 text-sm font-medium ${
+                target === id ? "border-blue-600 bg-blue-600 text-white" : "border-slate-200 hover:bg-blue-50"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {target === "patient" ? (
+          <PatientPicker value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+        ) : (
+          <AdmissionPicker value={form.admission_id} onChange={set("admission_id")} status="" />
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          <F label="Amount ₹ *" type="number" value={form.amount} onChange={set("amount")} />
+          <Sel label="Mode" value={form.mode} onChange={set("mode")} options={PAY_MODES} />
+        </div>
+        <F label="Note" value={form.note} onChange={set("note")} placeholder="e.g. Advance for surgery" />
+        <Button className="w-full"
+          disabled={!Number(form.amount)
+            || !(target === "patient" ? form.patient_id : form.admission_id)}
+          onClick={async () => {
+            const r = await post("/hospital/billing/advance-deposits", {
+              patient_id: target === "patient" ? form.patient_id : undefined,
+              admission_id: target === "admission" ? form.admission_id : undefined,
+              amount: Number(form.amount), mode: form.mode, note: opt(form.note),
+            }, "Advance deposit recorded", refresh);
+            if (r) { set("amount")(""); set("note")(""); }
+          }}>
+          Record advance deposit
+        </Button>
+      </Panel>
+      <Panel title="Advance deposits" icon={Receipt}
+        action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+        {loading && !data ? <Spinner /> : !(data || []).length ? (
+          <Empty text="No advance deposits yet." />
+        ) : (
+          <div className="space-y-2 max-h-[560px] overflow-y-auto">
+            {data.map((d, i) => (
+              <Row key={idOf(d, "deposit_id", "advance_deposit_id") || i}
+                title={`${d.patient_name || "Patient"} · ${formatINR(d.amount)}`}
+                sub={[title(d.mode), d.note, fmtDT(d.created_at)].filter(Boolean).join(" · ")} />
+            ))}
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function EmergencyBilling({ tariffs, refreshKey, onChanged }) {
+  const [selected, setSelected] = useState(null);
+  const { data, loading, reload } = useLoad(
+    () => getItems("/hospital/emergency"), [refreshKey]);
+  const cases = (data || []).filter(
+    (c) => !["discharged", "referred", "deceased"].includes(c.status));
+  const triageId = selected ? idOf(selected, "triage_id", "emergency_id", "case_id") : "";
+  return (
+    <div className="space-y-4">
+      <Panel title="EMG Final Billing — select emergency case" icon={Siren}
+        action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+        {loading && !data ? <Spinner /> : !cases.length ? (
+          <Empty text="No active emergency cases. Triage a patient in Emergency first, or bill below with a free name." />
+        ) : (
+          <div className="space-y-2 max-h-64 overflow-y-auto">
+            {cases.map((c) => {
+              const cid = idOf(c, "triage_id", "emergency_id", "case_id");
+              return (
+                <Row key={cid}
+                  title={`${c.patient_name || "Unknown"} · ${title(c.triage)} triage`}
+                  sub={[c.complaint, title(c.status), fmtDT(c.created_at)].filter(Boolean).join(" · ")}
+                  right={<>
+                    <StatusBadge status={c.triage} />
+                    <Button size="sm" variant={triageId === cid ? undefined : "outline"}
+                      onClick={() => setSelected(c)}>
+                      {triageId === cid ? "Selected" : "Bill this case"}
+                    </Button>
+                  </>} />
+              );
+            })}
+          </div>
+        )}
+      </Panel>
+      <div className="grid lg:grid-cols-2 gap-4">
+        <StandaloneBillCreator key={triageId || "emg-free"} billType="emergency"
+          heading={selected ? `EMG bill · ${selected.patient_name || "Unknown"}` : "EMG bill (free name)"}
+          tariffs={tariffs} onCreated={onChanged} allowFreeName finaliseLabel="EMG finalise"
+          prefill={{ patient_name: selected?.patient_name || "", triage_id: triageId,
+            department: "Emergency", patient_id: selected?.patient_id || "" }} />
+        <RecentBills billType="emergency" refreshKey={refreshKey} onChanged={onChanged}
+          finaliseLabel="EMG finalise" />
+      </div>
+    </div>
+  );
+}
+
+function SharesBilling({ refreshKey }) {
+  const { data, loading, reload } = useLoad(
+    () => getData("/hospital/billing/shares"), [refreshKey]);
+  const items = data?.items || [];
+  const group = (kind) => items.filter((s) => s.kind === kind);
+  const sum = (rows) => rows.reduce((s, r) => s + Number(r.amount || 0), 0);
+  return (
+    <Panel title="Referral & Runner Share" icon={Users}
+      action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+      {loading && !data ? <Spinner /> : !items.length ? (
+        <Empty text="No referral/runner shares yet — add share % while creating OPD/EMG bills." />
+      ) : (
+        <>
+          {[["referral", "Referral share"], ["runner", "Runner share"]].map(([kind, label]) => (
+            <div key={kind} className="space-y-2">
+              <div className="flex justify-between text-sm font-semibold border-t pt-2">
+                <span>{label}</span><span>{formatINR(sum(group(kind)))}</span>
+              </div>
+              {!group(kind).length ? <Empty text={`No ${kind} shares.`} /> :
+                group(kind).map((s, i) => (
+                  <Row key={`${kind}-${s.name}-${i}`} title={s.name || "—"}
+                    sub={`${s.bills ?? 0} bills`}
+                    right={<strong className="text-sm">{formatINR(s.amount)}</strong>} />
+                ))}
+            </div>
+          ))}
+          <div className="flex justify-between border-t pt-2 font-semibold">
+            <span>Total shares payable</span>
+            <span>{formatINR(data?.total ?? sum(items))}</span>
+          </div>
+        </>
+      )}
+    </Panel>
+  );
+}
+
+const BILLING_SECTIONS = [
+  ["opd", "OPD Ticket & Services", Stethoscope],
+  ["lab_radio", "Lab & Radio", FlaskConical],
+  ["dues", "Bill Due Collection", Wallet],
+  ["discount", "Discount Requests", IndianRupee],
+  ["advance", "Advance Deposit", Wallet],
+  ["emergency", "EMG Final Billing", Siren],
+  ["ip", "IP Final Billing", BedDouble],
+  ["shares", "Referral & Runner Share", Users],
+  ["masters", "Tariffs & Packages", ClipboardList],
+];
+
+function BillingTab({ go }) {
+  const [section, setSection] = useState("opd");
+  const [admissionId, setAdmissionId] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [tariff, setTariff] = useFormState({ name: "", category: "", price: "", gst_pct: "", department: "" });
+  const [pkg, setPkg] = useFormState({ name: "", price: "", gst_pct: "", items: "" });
+  const { data, loading, reload } = useLoad(async () => {
+    const [tariffs, packages, summary] = await settled([
+      getItems("/hospital/tariffs"), getItems("/hospital/packages"),
+      getData("/hospital/billing/summary"),
+    ]);
+    return { tariffs: tariffs || [], packages: packages || [], summary };
+  });
+  const bump = useCallback(() => { setRefreshKey((k) => k + 1); reload(); }, [reload]);
+  const by = data?.summary?.by_type || {};
+  const dueOf = (k) => formatINR(by[k]?.due || 0);
+
+  return (
+    <div className="space-y-4" data-testid="hospital-billing-tab">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <Kpi label="OPD due" icon={Stethoscope} value={dueOf("opd")}
+          sub={by.opd ? `${by.opd.count || 0} bills · paid ${formatINR(by.opd.paid || 0)}` : undefined} />
+        <Kpi label="Lab & Radio due" icon={FlaskConical} value={dueOf("lab_radio")}
+          sub={by.lab_radio ? `${by.lab_radio.count || 0} bills · paid ${formatINR(by.lab_radio.paid || 0)}` : undefined} />
+        <Kpi label="EMG due" icon={Siren} value={dueOf("emergency")}
+          sub={by.emergency ? `${by.emergency.count || 0} bills · paid ${formatINR(by.emergency.paid || 0)}` : undefined} />
+        <Kpi label="IP due" icon={BedDouble} value={dueOf("ip")}
+          sub={by.ip ? `${by.ip.count || 0} admissions` : undefined} />
+        <Kpi label="Pending discounts" icon={IndianRupee}
+          value={data?.summary?.discount_requests_pending ?? 0}
+          sub={`Advance deposits ${formatINR(data?.summary?.advance_deposits_total || 0)}`} />
+      </div>
+
+      <div className="grid lg:grid-cols-[240px_1fr] gap-4 items-start">
+        <nav className="flex lg:flex-col flex-wrap gap-1.5" data-testid="billing-menu"
+          aria-label="Billing sections">
+          {BILLING_SECTIONS.map(([id, label, Icon]) => (
+            <button key={id} type="button" data-testid={`billing-section-${id}`}
+              onClick={() => setSection(id)}
+              className={`flex items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm font-medium text-left transition-colors ${
+                section === id ? "bg-blue-600 text-white"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"}`}>
+              <Icon className="w-4 h-4 shrink-0" /> {label}
+            </button>
+          ))}
+          <button type="button" onClick={() => go("insurance")}
+            className="flex items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm font-medium bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700">
+            <ShieldCheck className="w-4 h-4 shrink-0" /> Insurance claims
+          </button>
+        </nav>
+
+        <div className="min-w-0">
+          {section === "opd" && (
+            <div className="grid xl:grid-cols-2 gap-4">
+              <StandaloneBillCreator billType="opd" heading="OPD Ticket & Services Billing"
+                tariffs={data?.tariffs} onCreated={bump} />
+              <RecentBills billType="opd" refreshKey={refreshKey} onChanged={bump} />
+            </div>
+          )}
+          {section === "lab_radio" && (
+            <LabRadioBilling refreshKey={refreshKey} onChanged={bump} />
+          )}
+          {section === "dues" && <DuesBilling refreshKey={refreshKey} onChanged={bump} />}
+          {section === "discount" && <DiscountBilling refreshKey={refreshKey} onChanged={bump} />}
+          {section === "advance" && <AdvanceBilling refreshKey={refreshKey} onChanged={bump} />}
+          {section === "emergency" && (
+            <EmergencyBilling tariffs={data?.tariffs} refreshKey={refreshKey} onChanged={bump} />
+          )}
+          {section === "ip" && (
+            <Panel title="IP Final Billing — deposits, payments, discount, refund, finalise" icon={Receipt}>
+              <AdmissionPicker label="Admission (admitted or discharged)" value={admissionId}
+                onChange={setAdmissionId} status="" />
+              <BillPanel admissionId={admissionId} onChanged={bump} />
+            </Panel>
+          )}
+          {section === "shares" && <SharesBilling refreshKey={refreshKey} />}
+          {section === "masters" && (
+            <div className="grid lg:grid-cols-2 gap-4">
+              <Panel title="Tariff master" icon={ClipboardList}>
+                <div className="grid grid-cols-2 gap-2">
+                  <F label="Service / item name" value={tariff.name} onChange={setTariff("name")} />
+                  <F label="Category" value={tariff.category} onChange={setTariff("category")} placeholder="Room / OT / Lab…" />
+                  <F label="Price ₹" type="number" value={tariff.price} onChange={setTariff("price")} />
+                  <F label="GST %" type="number" value={tariff.gst_pct} onChange={setTariff("gst_pct")} />
+                  <F label="Department" value={tariff.department} onChange={setTariff("department")} />
+                </div>
+                <Button size="sm" disabled={!tariff.name.trim() || tariff.price === ""}
+                  onClick={() => post("/hospital/tariffs", {
+                    name: tariff.name, category: opt(tariff.category), price: Number(tariff.price),
+                    gst_pct: num(tariff.gst_pct), department: opt(tariff.department),
+                  }, "Tariff added", reload)}>Add tariff</Button>
+                {loading && !data ? <Spinner /> : !(data?.tariffs || []).length ? (
+                  <Empty text="No tariffs yet — add OPD ticket, room, OT, lab and procedure charges." />
+                ) : (
+                  <div className="max-h-80 overflow-y-auto space-y-2">
+                    {data.tariffs.map((t) => (
+                      <Row key={idOf(t, "tariff_id")} title={t.name}
+                        sub={[t.category, t.department, t.gst_pct ? `GST ${t.gst_pct}%` : null].filter(Boolean).join(" · ")}
+                        right={<strong className="text-sm">{formatINR(t.price)}</strong>} />
+                    ))}
+                  </div>
+                )}
+              </Panel>
+              <Panel title="Packages" icon={Boxes}>
+                <div className="grid grid-cols-2 gap-2">
+                  <F label="Package name" value={pkg.name} onChange={setPkg("name")} placeholder="e.g. Normal delivery package" />
+                  <F label="Price ₹" type="number" value={pkg.price} onChange={setPkg("price")} />
+                  <F label="GST %" type="number" value={pkg.gst_pct} onChange={setPkg("gst_pct")} />
+                </div>
+                <Area label="Included items (comma separated)" rows={2} value={pkg.items} onChange={setPkg("items")}
+                  placeholder="Room 2 days, OT, anesthesia, medicines" />
+                <Button size="sm" disabled={!pkg.name.trim() || pkg.price === ""}
+                  onClick={() => post("/hospital/packages", {
+                    name: pkg.name, price: Number(pkg.price), gst_pct: num(pkg.gst_pct),
+                    items: parseList(pkg.items),
+                  }, "Package added", reload)}>Add package</Button>
+                {loading && !data ? <Spinner /> : !(data?.packages || []).length ? (
+                  <Empty text="No packages yet." />
+                ) : data.packages.map((p) => (
+                  <Row key={idOf(p, "package_id")} title={p.name}
+                    sub={(p.items || []).map((i) => (typeof i === "string" ? i : i.name || i.description)).filter(Boolean).join(", ")}
+                    right={<strong className="text-sm">{formatINR(p.price)}</strong>} />
+                ))}
+              </Panel>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 
 function InsuranceTab() {
   const [form, set] = useFormState({
@@ -3074,7 +3838,7 @@ const TABS = [
   { id: "home", label: "My Home", icon: Home },
   { id: "journey", label: "Patient Journey", icon: Waypoints },
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "front-office", label: "Front Office & UHID", icon: UserPlus },
+  { id: "front-office", label: "New Patient / Front Office", icon: UserPlus },
   { id: "opd", label: "OPD", icon: Stethoscope },
   { id: "ipd", label: "IPD & Beds", icon: BedDouble },
   { id: "nursing", label: "Nursing", icon: HeartPulse },
@@ -3150,7 +3914,7 @@ export default function Hospital() {
       {tab === "home" && <RoleHomeTab go={go} />}
       {tab === "journey" && <JourneyTab go={go} initialPatientId={searchParams.get("patient") || ""} />}
       {tab === "dashboard" && <DashboardTab go={go} />}
-      {tab === "front-office" && <FrontOfficeTab />}
+      {tab === "front-office" && <FrontOfficeTab go={go} />}
       {tab === "opd" && <OpdTab />}
       {tab === "ipd" && <IpdTab />}
       {tab === "nursing" && <NursingTab />}
