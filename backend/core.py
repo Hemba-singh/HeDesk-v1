@@ -367,6 +367,12 @@ class PatientCreate(BaseModel):
     address: Optional[str] = ""
     blood_group: Optional[str] = ""
     aadhar_number: Optional[str] = ""
+    abha_id: Optional[str] = ""          # ABHA / ABDM health ID (stored, verification is V2)
+    attendant_name: Optional[str] = ""
+    attendant_phone: Optional[str] = ""
+    emergency_contact: Optional[str] = ""
+    allergies: Optional[str] = ""
+    registration_type: Optional[Literal["walk_in", "appointment", "emergency"]] = "walk_in"
 
 class PatientUpdate(BaseModel):
     name: Optional[str] = None
@@ -376,6 +382,11 @@ class PatientUpdate(BaseModel):
     address: Optional[str] = None
     blood_group: Optional[str] = None
     aadhar_number: Optional[str] = None
+    abha_id: Optional[str] = None
+    attendant_name: Optional[str] = None
+    attendant_phone: Optional[str] = None
+    emergency_contact: Optional[str] = None
+    allergies: Optional[str] = None
 
 class VisitCreate(BaseModel):
     patient_id: str
@@ -511,7 +522,8 @@ class TeamMemberCreate(BaseModel):
     email: EmailStr
     password: str
     name: str
-    role: Literal["admin", "doctor", "receptionist"]
+    # Hospital RBAC roles included; module access enforced in routes/hospital.py
+    role: Literal["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"]
 
 class ClinicSettingsUpdate(BaseModel):
     name: Optional[str] = None
@@ -592,7 +604,7 @@ async def require_admin_or_doctor(user: dict = Depends(get_current_user)):
 async def require_billing_access(user: dict = Depends(get_current_user)):
     """Invoices + payment collection. Reception collects money at the front desk,
     so receptionists are included alongside admin/doctor."""
-    if user.get("role") not in ("admin", "doctor", "receptionist", "super_admin"):
+    if user.get("role") not in ("admin", "doctor", "receptionist", "accountant", "super_admin"):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     return user
 
@@ -610,7 +622,7 @@ async def require_queue_manage(user: dict = Depends(get_current_user)):
 
 async def require_pharmacy_access(user: dict = Depends(get_current_user)):
     """Pharmacy catalogue, stock receiving and dispensing."""
-    if user.get("role") not in ("admin", "doctor", "receptionist", "super_admin"):
+    if user.get("role") not in ("admin", "doctor", "receptionist", "pharmacist", "super_admin"):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     await assert_feature_enabled(user.get("clinic_id"), "pharmacy")
     return user
@@ -854,7 +866,7 @@ def clinic_filter(user: dict) -> dict:
 # ----------------------- Late-defined model (was inside route module) -----------------------
 class TeamMemberUpdate(BaseModel):
     name: Optional[str] = None
-    role: Optional[Literal["admin", "doctor", "receptionist"]] = None
+    role: Optional[Literal["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"]] = None
 
 
 # ----------------------- Shared schedule helpers -----------------------

@@ -8,17 +8,52 @@ from typing import Optional, List
 from pydantic import BaseModel
 
 # ----------------------- Patients -----------------------
+async def next_uhid(clinic_id: str) -> str:
+    """Permanent Unique Health ID per patient, sequential per hospital/clinic.
+
+    Atomic counter so concurrent front-desk registrations never collide.
+    Format UHID-000001 (stable for life; never reused after deletion).
+    """
+    from pymongo import ReturnDocument
+    counter = await db.counters.find_one_and_update(
+        {"clinic_id": clinic_id, "kind": "uhid"},
+        {"$inc": {"seq": 1}},
+        upsert=True,
+        return_document=ReturnDocument.AFTER,
+    )
+    return f"UHID-{int((counter or {}).get('seq') or 1):06d}"
+
 @api_router.post("/patients")
-async def create_patient(payload: PatientCreate, user: dict = Depends(get_current_user)):
+async def create_patient(payload: PatientCreate, allow_duplicate: bool = False,
+                         user: dict = Depends(get_current_user)):
+    # Duplicate-profile prevention: same phone + same name (case-insensitive)
+    # or same ABHA id already registered -> 409 with the existing UHID so the
+    # front desk reuses that profile instead of creating a second one.
+    if not allow_duplicate:
+        dup_query = {"clinic_id": user["clinic_id"], "phone": payload.phone,
+                     "name": {"$regex": f"^{re.escape(payload.name.strip())}$", "$options": "i"}}
+        existing = await db.patients.find_one(dup_query, {"_id": 0})
+        if not existing and payload.abha_id:
+            existing = await db.patients.find_one(
+                {"clinic_id": user["clinic_id"], "abha_id": payload.abha_id}, {"_id": 0})
+        if existing:
+            raise HTTPException(status_code=409, detail={
+                "message": "Patient already registered",
+                "patient_id": existing.get("patient_id"),
+                "uhid": existing.get("uhid"),
+                "name": existing.get("name"),
+            })
     patient_id = f"pat_{uuid.uuid4().hex[:12]}"
     doc = {
         "patient_id": patient_id,
+        "uhid": await next_uhid(user["clinic_id"]),
         "clinic_id": user["clinic_id"],
         **payload.model_dump(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.patients.insert_one(doc)
     doc.pop("_id", None)
+    await log_audit(user, "patient.register", "patient", patient_id, {"uhid": doc["uhid"]})
     return doc
 
 @api_router.get("/patients")
@@ -33,6 +68,8 @@ async def list_patients(
         query["$or"] = [
             {"name": {"$regex": q, "$options": "i"}},
             {"phone": {"$regex": q, "$options": "i"}},
+            {"uhid": {"$regex": q, "$options": "i"}},
+            {"abha_id": {"$regex": q, "$options": "i"}},
         ]
     total = await db.patients.count_documents(query)
     patients = await (
@@ -240,6 +277,7 @@ async def commit_patient_import(
             # fall through to insert; rare path
         docs_to_insert.append({
             "patient_id": f"pat_{uuid.uuid4().hex[:12]}",
+            "uhid": await next_uhid(user["clinic_id"]),
             "clinic_id": user["clinic_id"],
             "name": p["name"],
             "phone": p["phone"],
