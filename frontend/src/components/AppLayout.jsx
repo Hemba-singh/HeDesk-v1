@@ -1,6 +1,7 @@
 import React from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import { api } from "../lib/api";
 import { Button } from "./ui/button";
 import {
   LayoutDashboard,
@@ -223,7 +224,29 @@ export default function AppLayout({ children }) {
       )}
 
       {/* Main content */}
-      <main className="flex-1 min-w-0 md:pt-0 pt-16">{children}</main>
+      <main className="flex-1 min-w-0 md:pt-0 pt-16">
+        {user?.impersonation && (
+          <div role="alert" className="sticky top-16 md:top-0 z-30 flex flex-wrap items-center gap-3 border-b border-amber-300 bg-amber-100 px-4 py-2.5 text-sm text-amber-900">
+            <span>
+              <b>Support session:</b> {user.impersonation.admin_email} is viewing{" "}
+              {user.impersonation.clinic_name || "this clinic"} as {user.name} (
+              {user.impersonation.mode === "full" ? "full access" : "read-only"})
+              {user.impersonation.expires_at ? ` until ${new Date(user.impersonation.expires_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : ""}.
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                try { await api.post("/auth/impersonation/end"); } catch (e) { /* cookie cleared server-side */ }
+                window.location.href = "/admin";
+              }}
+              className="ml-auto rounded-md border border-amber-600 px-3 py-1 font-semibold hover:bg-amber-200"
+            >
+              End session
+            </button>
+          </div>
+        )}
+        {children}
+      </main>
 
       <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
       <FloatingActionButton />

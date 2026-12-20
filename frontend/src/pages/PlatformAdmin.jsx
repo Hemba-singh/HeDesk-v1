@@ -14,6 +14,9 @@ import {
   ShieldCheck,
   Users,
   Gift,
+  HeartPulse,
+  Megaphone,
+  Eye,
 } from "lucide-react";
 import { padminApi, setPadminToken, formatApiErrorDetail, formatINR } from "../lib/api";
 import { toast } from "sonner";
@@ -66,6 +69,11 @@ export default function PlatformAdmin() {
   const [planFilter, setPlanFilter] = useState("");
   const [manualPlan, setManualPlan] = useState("");
   const [manualDays, setManualDays] = useState(30);
+  const [health, setHealth] = useState(null);
+  const [broadcasts, setBroadcasts] = useState([]);
+  const [bcast, setBcast] = useState({ title: "", channel: "email", segment: "trial_expiring", subject: "", message: "" });
+  const [bcastPreview, setBcastPreview] = useState(null);
+  const [impMode, setImpMode] = useState("read_only");
 
   const loadDashboard = async () => {
     const { data } = await padminApi.get("/padmin/dashboard");
@@ -90,6 +98,14 @@ export default function PlatformAdmin() {
   const loadActivity = async () => {
     const { data } = await padminApi.get("/padmin/activity", { params: { limit: 200 } });
     setActivity(data.items || []);
+  };
+  const loadHealth = async () => {
+    const { data } = await padminApi.get("/padmin/health-alerts");
+    setHealth(data);
+  };
+  const loadBroadcasts = async () => {
+    const { data } = await padminApi.get("/padmin/broadcasts");
+    setBroadcasts(data.items || []);
   };
   const loadSessions = async () => {
     const { data } = await padminApi.get("/padmin/auth/sessions");
@@ -120,6 +136,8 @@ export default function PlatformAdmin() {
       : tab === "referrals" ? loadReferrals()
       : tab === "refunds" ? loadRefunds()
       : tab === "activity" ? loadActivity()
+      : tab === "health" ? loadHealth()
+      : tab === "broadcasts" ? loadBroadcasts()
       : tab === "settings" ? loadSessions()
       : Promise.resolve();
     loadTab
@@ -296,6 +314,84 @@ export default function PlatformAdmin() {
     }
   };
 
+  const impersonate = async () => {
+    if (!clinic) return;
+    if (reason.trim().length < 3) { toast.error("A reason is required to log in as this clinic"); return; }
+    if (!window.confirm(`Log in as ${clinic.clinic.name} (${impMode === "full" ? "FULL access" : "read-only"}, 15 minutes)? This is audit-logged.`)) return;
+    try {
+      const { data } = await padminApi.post(`/padmin/clinics/${clinic.clinic.clinic_id}/impersonate`, { reason, mode: impMode, minutes: 15 });
+      toast.success(`Impersonating ${data.clinic_name} until ${fmtDate(data.expires_at)}`);
+      window.location.href = data.redirect_to || "/dashboard";
+    } catch (e) { toast.error(e.response?.data?.detail || "Impersonation failed"); }
+  };
+
+  const ackAlert = async (a) => {
+    const noteText = window.prompt(`Snooze "${a.type}" for ${a.clinic_name} for 7 days. Note (optional):`);
+    if (noteText === null) return;
+    try {
+      await padminApi.post(`/padmin/health-alerts/${a.clinic_id}/${a.type}/acknowledge`, { note: noteText || null, snooze_days: 7 });
+      await loadHealth(); toast.success("Alert snoozed 7 days");
+    } catch (e) { toast.error(e.response?.data?.detail || "Could not snooze alert"); }
+  };
+
+  const healthDigest = async () => {
+    try {
+      const { data } = await padminApi.post("/padmin/health-alerts/digest");
+      toast.success(`Digest emailed: ${data.summary.total} alerts, ${data.summary.high} high`);
+    } catch (e) { toast.error(e.response?.data?.detail || "Digest failed"); }
+  };
+
+  const previewBroadcast = async () => {
+    try {
+      const { data } = await padminApi.post("/padmin/broadcasts/preview", { segment: bcast.segment, channel: bcast.channel });
+      setBcastPreview(data);
+    } catch (e) { toast.error(e.response?.data?.detail || "Preview failed"); }
+  };
+
+  const createBroadcast = async () => {
+    if (!bcastPreview) { toast.error("Preview recipients first"); return; }
+    if (!window.confirm(`Save DRAFT for ${bcastPreview.eligible} recipients (${bcast.segment} via ${bcast.channel})? Drafts do not send.`)) return;
+    try {
+      await padminApi.post("/padmin/broadcasts", bcast);
+      await loadBroadcasts(); toast.success("Draft saved — confirm it below to queue");
+    } catch (e) { toast.error(e.response?.data?.detail || "Could not save draft"); }
+  };
+
+  const confirmBroadcast = async (b) => {
+    if (!window.confirm(`Queue "${b.title}" to segment ${b.segment} via ${b.channel}? Opted-out clinics are excluded automatically.`)) return;
+    try {
+      const { data } = await padminApi.post(`/padmin/broadcasts/${b.broadcast_id}/confirm`, { confirm: true });
+      toast.success(`Queued ${data.recipients} recipients`);
+      await loadBroadcasts();
+    } catch (e) {
+      const detail = e.response?.data?.detail || "Confirm failed";
+      if (e.response?.status === 409 && window.confirm(`${detail} Override cooldown?`)) {
+        try {
+          const { data } = await padminApi.post(`/padmin/broadcasts/${b.broadcast_id}/confirm`, { confirm: true, force: true });
+          toast.success(`Queued ${data.recipients} recipients`); await loadBroadcasts();
+        } catch (e2) { toast.error(e2.response?.data?.detail || "Confirm failed"); }
+      } else toast.error(detail);
+    }
+  };
+
+  const sendBroadcast = async (b) => {
+    if (!window.confirm(`Send next batch (up to 25) of "${b.title}" now?`)) return;
+    try {
+      const { data } = await padminApi.post(`/padmin/broadcasts/${b.broadcast_id}/send`, { batch: 25 });
+      toast.success(`Sent ${data.sent}, failed ${data.failed}, skipped ${data.skipped} · ${data.status}`);
+      await loadBroadcasts();
+    } catch (e) { toast.error(e.response?.data?.detail || "Send failed"); }
+  };
+
+  const cancelBroadcast = async (b) => {
+    const reasonText = window.prompt("Reason for cancelling this broadcast?");
+    if (!reasonText || reasonText.trim().length < 3) return;
+    try {
+      await padminApi.post(`/padmin/broadcasts/${b.broadcast_id}/cancel`, { reason: reasonText });
+      await loadBroadcasts(); toast.success("Broadcast cancelled");
+    } catch (e) { toast.error(e.response?.data?.detail || "Cancel failed"); }
+  };
+
   const revokeSessions = async () => {
     if (!window.confirm("End this and every other active admin session?")) return;
     try {
@@ -333,6 +429,8 @@ export default function PlatformAdmin() {
   const nav = [
     ["dashboard", LayoutDashboard, "Overview"],
     ["clinics", Building2, "Clinics & Hospitals"],
+    ["health", HeartPulse, "Health alerts"],
+    ["broadcasts", Megaphone, "Broadcasts"],
     ["referrals", Gift, "Referrals"],
     ["refunds", CircleDollarSign, "Refunds"],
     ["activity", ReceiptText, "Activity"],
@@ -472,6 +570,14 @@ export default function PlatformAdmin() {
                 <Section title="Actions">
                   <div className="space-y-3 p-4">
                     <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (required for destructive actions)" className="w-full rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm" />
+                    <div className="grid grid-cols-[1fr_auto] gap-2 rounded-md border border-amber-800/60 bg-amber-400/5 p-2">
+                      <select aria-label="Impersonation mode" value={impMode} onChange={(e) => setImpMode(e.target.value)} className="rounded-md border border-slate-700 bg-[#090b10] px-2 py-2 text-sm">
+                        <option value="read_only">Read-only (safe)</option>
+                        <option value="full">Full access</option>
+                      </select>
+                      <button onClick={impersonate} className="flex items-center gap-1.5 rounded border border-amber-700 px-3 py-2 text-sm text-amber-300 hover:bg-amber-400/10"><Eye size={15} />Login as clinic · 15m</button>
+                      <div className="col-span-2 text-[11px] text-slate-500">Reason above is required. Audit-logged, auto-expires, banner shows in clinic app. Credentials/payment/team blocked.</div>
+                    </div>
                     <div className="grid grid-cols-2 gap-2">
                       <button onClick={() => clinicAction("plan", { plan: "basic", days: 30 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Basic ₹699/mo</button>
                       <button onClick={() => clinicAction("plan", { plan: "pro", days: 30 })} className="rounded border border-slate-700 py-2 text-sm hover:bg-slate-800">Pro ₹899/mo</button>
@@ -510,6 +616,75 @@ export default function PlatformAdmin() {
                 </Section>
               </div>
             </div>
+          )}
+
+          {tab === "health" && health && (
+            <>
+              <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <Metric label="Open alerts" value={health.summary.total} count={`${health.summary.clinics_at_risk} clinics/hospitals at risk`} onClick={() => {}} />
+                <Metric label="High severity" value={health.summary.high} count="act today" onClick={() => {}} />
+                <Metric label="No login / no patient" value={`${health.summary.by_type.no_login} / ${health.summary.by_type.no_patient}`} count="activation risk" onClick={() => {}} />
+                <Metric label="Payment failed / trial ending" value={`${health.summary.by_type.payment_failed} / ${health.summary.by_type.trial_ending}`} count="revenue risk" onClick={() => {}} />
+              </div>
+              <div className="mb-4 flex justify-end"><button onClick={healthDigest} className="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800">Email me digest</button></div>
+              <Section title="Health alerts">
+                {health.items.map((a) => (
+                  <Row key={a.alert_id} title={`${a.clinic_name} · ${a.type.replaceAll("_", " ")}`} subtitle={`${a.account_type} · ${a.plan} · ${a.detail} · ${a.suggested_action} · ${a.contact_email || ""} ${a.contact_phone || ""}`}>
+                    <Status value={a.severity === "high" ? "failed" : "pending"} />
+                    <button onClick={() => openClinic(a.clinic_id)} className="text-sm text-blue-400">Open</button>
+                    <button onClick={() => ackAlert(a)} className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300">Snooze 7d</button>
+                  </Row>
+                ))}
+                {!health.items.length && <div className="p-6 text-sm text-slate-500">No open health alerts. Clinics are logging in, adding patients and paying.</div>}
+              </Section>
+            </>
+          )}
+
+          {tab === "broadcasts" && (
+            <>
+              <Section title="New broadcast — draft, preview, confirm, then send in batches">
+                <div className="grid gap-3 p-4 md:grid-cols-2">
+                  <input value={bcast.title} onChange={(e) => setBcast({ ...bcast, title: e.target.value })} placeholder="Title (internal)" className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select aria-label="Segment" value={bcast.segment} onChange={(e) => { setBcast({ ...bcast, segment: e.target.value }); setBcastPreview(null); }} className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm">
+                      <option value="trial_expiring">Trials expiring 7d</option>
+                      <option value="trial">All trials</option>
+                      <option value="paid">Paid clinics/hospitals</option>
+                      <option value="hospitals">Hospitals</option>
+                      <option value="clinics">Clinics</option>
+                      <option value="expired">Expired</option>
+                      <option value="all_active">All active</option>
+                    </select>
+                    <select aria-label="Channel" value={bcast.channel} onChange={(e) => { setBcast({ ...bcast, channel: e.target.value }); setBcastPreview(null); }} className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm">
+                      <option value="email">Email</option>
+                      <option value="whatsapp">WhatsApp</option>
+                      <option value="both">Email + WhatsApp</option>
+                    </select>
+                  </div>
+                  <input value={bcast.subject} onChange={(e) => setBcast({ ...bcast, subject: e.target.value })} placeholder="Email subject (required for email)" className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm md:col-span-2" />
+                  <textarea value={bcast.message} onChange={(e) => setBcast({ ...bcast, message: e.target.value })} placeholder={"Message. Personalise with {clinic_name}, {owner_name}, {days_left}, {plan}. Unsubscribe link is added automatically."} className="min-h-28 rounded-md border border-slate-700 bg-[#090b10] px-3 py-2 text-sm md:col-span-2" />
+                  <div className="flex flex-wrap items-center gap-2 md:col-span-2">
+                    <button onClick={previewBroadcast} className="rounded border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800">1 · Preview recipients</button>
+                    <button onClick={createBroadcast} className="rounded border border-blue-800 px-3 py-2 text-sm text-blue-300 hover:bg-blue-400/10">2 · Save draft</button>
+                    {bcastPreview && <span className="text-xs text-slate-400">{bcastPreview.eligible} eligible ({bcastPreview.by_channel.email} email / {bcastPreview.by_channel.whatsapp} WhatsApp) · {bcastPreview.segment_clinics} in segment · {bcastPreview.opted_out} opted out · {bcastPreview.no_contact} no contact · cap {bcastPreview.cap}</span>}
+                  </div>
+                  {bcastPreview?.sample?.length > 0 && <div className="text-xs text-slate-500 md:col-span-2">Sample: {bcastPreview.sample.map((s) => `${s.clinic_name} (${s.channel} ${s.to})`).join(" · ")}</div>}
+                </div>
+              </Section>
+              <div className="mt-5">
+                <Section title="Broadcasts">
+                  {broadcasts.map((b) => (
+                    <Row key={b.broadcast_id} title={`${b.title} · ${b.segment} · ${b.channel}`} subtitle={`${fmtDate(b.created_at)} by ${b.created_by || ""} · queued ${b.counts?.queued || 0} · sent ${b.counts?.sent || 0} · failed ${b.counts?.failed || 0} · cancelled ${b.counts?.cancelled || 0}`}>
+                      <Status value={b.status} />
+                      {b.status === "draft" && <button onClick={() => confirmBroadcast(b)} className="rounded border border-amber-700 px-2 py-1 text-xs text-amber-300">3 · Confirm & queue</button>}
+                      {["queued", "sending", "partially_sent", "failed"].includes(b.status) && (b.counts?.queued || 0) > 0 && <button onClick={() => sendBroadcast(b)} className="rounded border border-emerald-700 px-2 py-1 text-xs text-emerald-300">4 · Send batch 25</button>}
+                      {!["sent", "cancelled"].includes(b.status) && <button onClick={() => cancelBroadcast(b)} className="rounded border border-red-800 px-2 py-1 text-xs text-red-300">Cancel</button>}
+                    </Row>
+                  ))}
+                  {!broadcasts.length && <div className="p-6 text-sm text-slate-500">No broadcasts yet. Drafts never send until you confirm and press send.</div>}
+                </Section>
+              </div>
+            </>
           )}
 
           {tab === "referrals" && referrals && (
