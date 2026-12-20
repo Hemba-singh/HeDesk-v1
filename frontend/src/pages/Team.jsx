@@ -37,6 +37,10 @@ const ROLE_LABELS = {
   admin: "Admin",
   doctor: "Doctor",
   receptionist: "Receptionist",
+  nurse: "Nurse",
+  pharmacist: "Pharmacist",
+  lab_tech: "Lab Technician",
+  accountant: "Accountant",
   super_admin: "Super Admin",
 };
 
@@ -44,6 +48,10 @@ const ROLE_COLORS = {
   admin: "bg-violet-50 text-violet-700 border-violet-200",
   doctor: "bg-blue-50 text-blue-700 border-blue-200",
   receptionist: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  nurse: "bg-pink-50 text-pink-700 border-pink-200",
+  pharmacist: "bg-teal-50 text-teal-700 border-teal-200",
+  lab_tech: "bg-cyan-50 text-cyan-700 border-cyan-200",
+  accountant: "bg-orange-50 text-orange-700 border-orange-200",
   super_admin: "bg-amber-50 text-amber-700 border-amber-200",
 };
 
@@ -281,6 +289,10 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved }) {
                 <SelectItem value="admin">Admin · Full access</SelectItem>
                 <SelectItem value="doctor">Doctor · Clinical + billing</SelectItem>
                 <SelectItem value="receptionist">Receptionist · Patients & appointments</SelectItem>
+                <SelectItem value="nurse">Nurse · IPD, nursing, emergency (Hospital)</SelectItem>
+                <SelectItem value="pharmacist">Pharmacist · Pharmacy & inventory (Hospital)</SelectItem>
+                <SelectItem value="lab_tech">Lab Technician · Lab & radiology (Hospital)</SelectItem>
+                <SelectItem value="accountant">Accountant · Billing, insurance, MIS (Hospital)</SelectItem>
               </SelectContent>
             </Select>
           </div>

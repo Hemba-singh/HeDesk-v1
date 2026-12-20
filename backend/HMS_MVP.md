@@ -1,0 +1,51 @@
+# HeDesk HMS — MVP modules (10–50 bed hospitals / nursing homes)
+
+Hospital accounts (`account_type=hospital`, Hospital plan ₹1,399/mo or
+₹13,990/yr, or pilot `features.hospital_enabled`) get a separate hospital
+platform. One permanent **UHID** (`UHID-000001`, sequential per hospital)
+flows from registration → OPD → diagnostics → IPD → billing → discharge.
+Clinic accounts and pricing are unchanged.
+
+## Modules shipped (MVP)
+
+| Area | What works |
+|---|---|
+| Front office | Registration with UHID, duplicate-profile prevention (phone+name / ABHA → 409 with existing UHID), attendant + emergency contact, ABHA id stored, walk-in/appointment/emergency, department token queue with wait time, UHID backfill for old patients |
+| OPD & EMR | Nurse vitals (BP/pulse/temp/SpO2/weight/BMI), doctor consultation with diagnosis + ICD code, one-click lab/radiology orders, e-prescription into pharmacy queue, longitudinal EMR timeline per UHID (visits, Rx, admissions, lab, radiology, vitals, nursing, invoices) |
+| IPD & ADT | Wards/beds/bed board (available/occupied/cleaning/maintenance), admit/transfer/discharge, discharge summary, daily bed-charge posting in bill |
+| Nursing | Notes + vitals, MAR (scheduled/given/missed), shift handover, fluid intake/output with balance, doctor round notes |
+| Emergency | Triage red/yellow/green, MLC flag, unknown-patient fast-track registration, stabilise/admit/discharge/refer workflow, one-click admit to bed |
+| OT | Surgery scheduling, surgeon/anesthetist/team, pre-op checklist, anesthesia + intra-op notes, implants/consumables |
+| Lab (LIS-lite) | Order worklist, sample collected → processing → result, parameter entry with normal-range abnormal flagging, sign-off, WhatsApp report-ready |
+| Radiology (RIS-lite) | Modality orders (X-ray/CT/MRI/USG), schedule → done → reported, sign-off, WhatsApp report-ready |
+| Pharmacy | Existing module: catalogue, batches/expiry FEFO dispensing, suppliers/purchases, returns, low-stock alerts, GST billing |
+| Inventory | Central store items, batch/expiry stock, FEFO issue to department/ward/OT, indents, purchase orders, GRN receiving, low-stock + expiring alerts |
+| Billing | Consolidated IPD bill (bed + department items), tariff master + surgical packages, GST per item, advance deposits, split payments (cash/UPI/card/bank/insurance), approval-based discounts (>10% needs admin/doctor), refunds, finalize to GST invoice with share token |
+| Insurance/TPA | Pre-auth → approved/query/denied → submitted → settled, approved/settled amounts, TPA + package fields |
+| MIS | Collections by mode/day, department revenue, doctor admissions, bed occupancy %, ALOS, lab TAT, payer mix, pending dues, OPD/token/emergency counts |
+| RBAC & audit | Roles: admin, doctor, receptionist, nurse, pharmacist, lab_tech, accountant — module-scoped write access, `/hospital/permissions`, full audit log of hospital actions (`/hospital/audit`) |
+| WhatsApp | Token/report-ready/bill-due/discharge/appointment hooks via WaSender; queued + logged when not configured, never silently lost |
+
+Appointments, queue, schedules, patients, billing and reports from the clinic
+platform remain available to hospital accounts under the hospital sidebar.
+
+## V2 gaps (not in MVP — do not sell as live)
+
+- ABDM/ABHA creation + verification and consent flows (M1–M3); ABHA id is stored only
+- Lab analyzer interfacing, barcoded sample tracking; PACS viewer integration
+- Blood bank, diet/kitchen, dialysis/ICU/maternity/physio specialty modules
+- HRMS/payroll, biometric attendance, doctor payout/commission, Tally sync
+- Full accounts ledger, receivables/payables
+- NABH quality indicators/incident reporting; DPDP audit suite
+- Patient portal, telemedicine/video consults, doctor mobile app, waiting-room TV/audio calling
+- Govt scheme (PMJAY etc.) package/claim integrations; eligibility verification API
+- Multi-location hospitals, AI voice scribe
+
+## Deploy notes
+
+- Emergent does not auto-pull GitHub into the existing job: bring the changed
+  files into the Emergent workspace, then re-publish.
+- After publish: create hospital account → Front Office register patient
+  (check UHID) → token → OPD vitals/consultation → admit → bill/deposit/
+  split payment → finalize → discharge; check MIS + audit tabs.
+- WhatsApp hooks need `WASENDER_API_KEY`; without it notifications queue.

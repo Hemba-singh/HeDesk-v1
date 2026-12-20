@@ -1,5 +1,5 @@
 import React from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { api } from "../lib/api";
 import { Button } from "./ui/button";
@@ -21,6 +21,16 @@ import {
   ChevronUp,
   Pill,
   Building2,
+  UserPlus,
+  Stethoscope,
+  BedDouble,
+  HeartPulse,
+  Siren,
+  Scissors,
+  FlaskConical,
+  Scan,
+  Boxes,
+  ScrollText,
   HelpCircle,
   PlayCircle,
   Mail,
@@ -33,25 +43,54 @@ import ProductTour from "./ProductTour";
 const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
   { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist"] },
-  { to: "/queue", label: "Queue", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist"] },
-  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/queue", label: "Queue", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
   { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor"] },
   { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor"] },
-  { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor", "receptionist"] },
-  { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
   { to: "/hospital", label: "Hospital", icon: Building2, testid: "nav-hospital", roles: ["admin", "doctor", "receptionist"] },
 ];
 
 // Account-level links, shown inside the expandable profile menu at the bottom of the sidebar
 const PROFILE_NAV = [
   { to: "/team", label: "Team", icon: UsersRound, testid: "nav-team", roles: ["admin", "doctor"] },
-  { to: "/billing/upgrade", label: "Subscription", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor"] },
+  { to: "/billing/upgrade", label: "Subscription", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor", "accountant"] },
   { to: "/settings", label: "Settings", icon: SettingsIcon, testid: "nav-settings", roles: ["admin", "doctor"] },
+];
+
+// Hospital accounts get a separate HMS platform: every module is a tab of
+// /hospital (except Pharmacy, which is its own page), plus the shared
+// appointments/queue/patients/schedules/team/settings screens.
+// Clinic accounts keep ALL_NAV exactly as before.
+const HOSPITAL_ROLES = ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"];
+const HOSPITAL_NAV = [
+  { to: "/hospital?tab=dashboard", label: "Hospital Dashboard", icon: LayoutDashboard, testid: "nav-hospital-dashboard", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=front-office", label: "Front Office & UHID", icon: UserPlus, testid: "nav-hospital-front-office", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=opd", label: "OPD", icon: Stethoscope, testid: "nav-hospital-opd", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=ipd", label: "IPD & Beds", icon: BedDouble, testid: "nav-hospital-ipd", roles: ["admin", "doctor", "receptionist", "nurse", "accountant"] },
+  { to: "/hospital?tab=nursing", label: "Nursing", icon: HeartPulse, testid: "nav-hospital-nursing", roles: ["admin", "doctor", "nurse"] },
+  { to: "/hospital?tab=emergency", label: "Emergency", icon: Siren, testid: "nav-hospital-emergency", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=ot", label: "OT", icon: Scissors, testid: "nav-hospital-ot", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=lab", label: "Laboratory", icon: FlaskConical, testid: "nav-hospital-lab", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
+  { to: "/hospital?tab=radiology", label: "Radiology", icon: Scan, testid: "nav-hospital-radiology", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
+  { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
+  { to: "/hospital?tab=inventory", label: "Inventory", icon: Boxes, testid: "nav-hospital-inventory", roles: ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"] },
+  { to: "/hospital?tab=billing", label: "Billing & Insurance", icon: Receipt, testid: "nav-hospital-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/hospital?tab=mis", label: "MIS Reports", icon: BarChart3, testid: "nav-hospital-mis", roles: ["admin", "doctor", "accountant"] },
+  { to: "/hospital?tab=audit", label: "Audit", icon: ScrollText, testid: "nav-hospital-audit", roles: ["admin", "doctor", "accountant"] },
+  { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/queue", label: "Queue", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
+  { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor", "nurse", "lab_tech"] },
+  { to: "/team", label: "Team", icon: UsersRound, testid: "nav-hospital-team", roles: ["admin", "doctor"] },
+  { to: "/settings", label: "Settings", icon: SettingsIcon, testid: "nav-hospital-settings", roles: ["admin", "doctor"] },
 ];
 
 export default function AppLayout({ children }) {
   const { user, logout, setUser } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -84,16 +123,29 @@ export default function AppLayout({ children }) {
   };
 
   const isHospital = user?.account_type === "hospital";
-  // Hospital accounts get a hospital-first platform: beds/admissions is
-  // the home screen, clinic OPD screens stay available under OPD labels.
+  // Hospital accounts get the separate HMS platform (HOSPITAL_NAV).
   // Clinic accounts keep the exact existing nav (Hospital = upsell).
-  const orderedNav = isHospital
-    ? [
-        { ...ALL_NAV.find((n) => n.to === "/hospital"), label: "Hospital Dashboard" },
-        { ...ALL_NAV.find((n) => n.to === "/dashboard"), label: "OPD Overview" },
-        ...ALL_NAV.filter((n) => !["/hospital", "/dashboard"].includes(n.to)),
-      ]
-    : ALL_NAV;
+  const orderedNav = isHospital ? HOSPITAL_NAV : ALL_NAV;
+
+  // NavLink's built-in active check ignores the query string, so every
+  // /hospital?tab=... link would highlight at once. Compare the tab param
+  // explicitly (no tab param on /hospital means the dashboard tab).
+  const isNavActive = (item) => {
+    const [path, query] = item.to.split("?");
+    if (query) {
+      if (location.pathname !== path) return false;
+      const want = new URLSearchParams(query).get("tab");
+      const current = new URLSearchParams(location.search).get("tab") || "dashboard";
+      return want === current;
+    }
+    return location.pathname === path || location.pathname.startsWith(`${path}/`);
+  };
+  const navClass = (item) =>
+    `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
+      isNavActive(item)
+        ? "bg-blue-50 text-blue-700"
+        : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+    }`;
   const navItems = orderedNav.filter((n) =>
     (!user?.role || n.roles.includes(user.role)) &&
     !(n.to === "/pharmacy" && user?.features?.pharmacy === false)
@@ -158,17 +210,12 @@ export default function AppLayout({ children }) {
         </button>
         {navItems.map((item) => (
           <NavLink
-            key={item.to}
+            key={item.testid}
             to={item.to}
             data-testid={item.testid}
+            aria-current={isNavActive(item) ? "page" : undefined}
             onClick={() => setMobileOpen(false)}
-            className={({ isActive }) =>
-              `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
-                isActive
-                  ? "bg-blue-50 text-blue-700"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              }`
-            }
+            className={navClass(item)}
           >
             <item.icon className="w-5 h-5" strokeWidth={1.75} />
             {item.label}
@@ -202,20 +249,15 @@ export default function AppLayout({ children }) {
           <div className="mb-2 space-y-1 max-h-[45vh] overflow-y-auto" data-testid="profile-menu">
             {profileItems.map((item) => (
               <NavLink
-                key={item.to}
+                key={item.testid}
                 to={item.to}
                 data-testid={item.testid}
+                aria-current={isNavActive(item) ? "page" : undefined}
                 onClick={() => {
                   setMobileOpen(false);
                   setProfileOpen(false);
                 }}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all ${
-                    isActive
-                      ? "bg-blue-50 text-blue-700"
-                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                  }`
-                }
+                className={navClass(item)}
               >
                 <item.icon className="w-5 h-5" strokeWidth={1.75} />
                 {item.label}

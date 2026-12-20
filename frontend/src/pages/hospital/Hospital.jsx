@@ -1,59 +1,2168 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, formatINR, formatApiErrorDetail } from "../../lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Badge } from "../../components/ui/badge";
-import { Building2, BedDouble, Loader2 } from "lucide-react";
+import {
+  Activity, AlertTriangle, BarChart3, BedDouble, Boxes, Building2, CheckCircle2,
+  ClipboardList, Droplets, FlaskConical, HeartPulse, IndianRupee, LayoutDashboard,
+  Loader2, MessageCircle, Pill, Receipt, RefreshCw, Scan, Scissors, ScrollText,
+  Search, ShieldCheck, Siren, Stethoscope, Syringe, UserPlus, Users,
+} from "lucide-react";
 import { toast } from "sonner";
 
-export default function Hospital() {
-  const [board, setBoard] = useState({ wards: [], beds: [], summary: {} });
-  const [admissions, setAdmissions] = useState([]);
-  const [locked, setLocked] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [wardName, setWardName] = useState("");
-  const [bedLabel, setBedLabel] = useState("");
-  const [bedRate, setBedRate] = useState("");
-  const [admit, setAdmit] = useState({ patient_id: "", bed_id: "", diagnosis: "", deposit: "" });
-  const [wardId, setWardId] = useState("");
-  const [patientQ, setPatientQ] = useState("");
-  const [patients, setPatients] = useState([]);
-  const [bill, setBill] = useState(null); // {admission_id, ...bill}
-  const [item, setItem] = useState({ description: "", quantity: "1", unit_price: "" });
-  const [depositAmt, setDepositAmt] = useState("");
-  const [summary, setSummary] = useState("");
+/* ------------------------------------------------------------------ helpers */
 
-  const load = useCallback(async () => {
+const errMsg = (e, fallback = "Something went wrong") =>
+  formatApiErrorDetail(e?.response?.data?.detail) || fallback;
+const itemsOf = (data) =>
+  Array.isArray(data) ? data : data?.items || data?.patients || data?.results || [];
+const idOf = (o, ...keys) => {
+  for (const k of keys) if (o?.[k]) return o[k];
+  return o?.id || "";
+};
+const opt = (v) => (v === "" || v == null ? undefined : v);
+const num = (v) => (v === "" || v == null ? undefined : Number(v));
+const parseList = (s) =>
+  String(s || "").split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+const fmtDT = (v) => (v ? new Date(v).toLocaleString("en-IN") : "—");
+const fmtD = (v) => (v ? new Date(v).toLocaleDateString("en-IN") : "—");
+const title = (s) => String(s || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+async function settled(promises) {
+  const r = await Promise.allSettled(promises);
+  const bad = r.find((x) => x.status === "rejected" && x.reason?.response?.status !== 402);
+  if (bad) toast.error(errMsg(bad.reason, "Some hospital data could not load"));
+  return r.map((x) => (x.status === "fulfilled" ? x.value : null));
+}
+const getItems = async (url, params) => itemsOf((await api.get(url, { params })).data);
+const getData = async (url, params) => (await api.get(url, { params })).data;
+
+async function mutate(method, url, body, msg, reload) {
+  try {
+    const { data } = await api[method](url, body);
+    toast.success(msg);
+    if (reload) await reload();
+    return data;
+  } catch (e) {
+    toast.error(errMsg(e, "Failed"));
+    return null;
+  }
+}
+const post = (url, body, msg, reload) => mutate("post", url, body, msg, reload);
+const patch = (url, body, msg, reload) => mutate("patch", url, body, msg, reload);
+
+function useLoad(loader, deps = []) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const reload = useCallback(async () => {
+    setLoading(true);
     try {
-      const [b, a] = await Promise.all([api.get("/hospital/bed-board"), api.get("/hospital/admissions", { params: { status: "admitted" } })]);
-      setBoard(b.data); setAdmissions(a.data.items || []); setLocked(false);
+      const d = await loader();
+      setData(d);
+      return d;
     } catch (e) {
-      if (e?.response?.status === 402) setLocked(true);
-      else toast.error(formatApiErrorDetail(e?.response?.data?.detail) || "Could not load hospital");
-    } finally { setLoading(false); }
-  }, []);
-  useEffect(() => { load(); }, [load]);
+      if (e?.response?.status !== 402) toast.error(errMsg(e, "Could not load"));
+      return null;
+    } finally {
+      setLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  useEffect(() => { reload(); }, [reload]);
+  return { data, loading, reload, setData };
+}
+
+function useFormState(init) {
+  const [form, setForm] = useState(init);
+  const set = (k) => (v) => setForm((f) => ({ ...f, [k]: v }));
+  return [form, set, setForm];
+}
+
+function Field({ label, children, className = "" }) {
+  return (
+    <label className={`block ${className}`}>
+      {label && <span className="block text-xs font-medium text-slate-500 mb-1">{label}</span>}
+      {children}
+    </label>
+  );
+}
+function F({ label, value, onChange, type = "text", placeholder, className, step }) {
+  return (
+    <Field label={label} className={className}>
+      <Input type={type} step={step} placeholder={placeholder || label} value={value ?? ""}
+        onChange={(e) => onChange(e.target.value)} />
+    </Field>
+  );
+}
+function Sel({ label, value, onChange, options = [], placeholder = "Select", className }) {
+  return (
+    <Field label={label} className={className}>
+      <select className="w-full border rounded-md h-10 px-2 bg-white text-sm" value={value ?? ""}
+        onChange={(e) => onChange(e.target.value)}>
+        <option value="">{placeholder}</option>
+        {options.map((o) => {
+          const v = typeof o === "object" ? o.value : o;
+          const l = typeof o === "object" ? o.label : title(o);
+          return <option key={String(v)} value={v}>{l}</option>;
+        })}
+      </select>
+    </Field>
+  );
+}
+function Area({ label, value, onChange, placeholder, rows = 3, className }) {
+  return (
+    <Field label={label} className={className}>
+      <textarea className="w-full border rounded-md px-3 py-2 text-sm" rows={rows}
+        placeholder={placeholder || label} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />
+    </Field>
+  );
+}
+function Check({ label, checked, onChange }) {
+  return (
+    <label className="flex items-center gap-2 text-sm text-slate-700 py-1">
+      <input type="checkbox" className="h-4 w-4" checked={!!checked} onChange={(e) => onChange(e.target.checked)} />
+      {label}
+    </label>
+  );
+}
+function Panel({ title: t, icon: Icon, children, action, testid, className = "" }) {
+  return (
+    <Card className={className} data-testid={testid}>
+      <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
+        <CardTitle className="text-base flex items-center gap-2">
+          {Icon && <Icon className="w-4 h-4 text-blue-600" />}{t}
+        </CardTitle>
+        {action}
+      </CardHeader>
+      <CardContent className="space-y-3">{children}</CardContent>
+    </Card>
+  );
+}
+const Empty = ({ text = "Nothing here yet." }) => <p className="text-sm text-slate-500 py-2">{text}</p>;
+const Spinner = () => (
+  <div className="flex justify-center py-10"><Loader2 className="w-7 h-7 animate-spin text-blue-600" /></div>
+);
+
+const STATUS_CLS = {
+  red: "bg-red-50 border-red-300 text-red-700", critical: "bg-red-50 border-red-300 text-red-700",
+  denied: "bg-red-50 border-red-300 text-red-700", cancelled: "bg-slate-50 border-slate-300 text-slate-500",
+  yellow: "bg-amber-50 border-amber-300 text-amber-700", waiting: "bg-amber-50 border-amber-300 text-amber-700",
+  query: "bg-amber-50 border-amber-300 text-amber-700", missed: "bg-amber-50 border-amber-300 text-amber-700",
+  green: "bg-emerald-50 border-emerald-300 text-emerald-700", completed: "bg-emerald-50 border-emerald-300 text-emerald-700",
+  given: "bg-emerald-50 border-emerald-300 text-emerald-700", settled: "bg-emerald-50 border-emerald-300 text-emerald-700",
+  reported: "bg-emerald-50 border-emerald-300 text-emerald-700", available: "bg-emerald-50 border-emerald-300 text-emerald-700",
+  occupied: "bg-blue-50 border-blue-300 text-blue-700", admitted: "bg-blue-50 border-blue-300 text-blue-700",
+  in_progress: "bg-blue-50 border-blue-300 text-blue-700", in_consultation: "bg-blue-50 border-blue-300 text-blue-700",
+};
+const StatusBadge = ({ status }) =>
+  status ? (
+    <Badge variant="outline" className={STATUS_CLS[status] || "bg-slate-50 border-slate-200 text-slate-600"}>
+      {title(status)}
+    </Badge>
+  ) : null;
+
+function Row({ title: t, sub, right, children }) {
+  return (
+    <div className="border rounded-lg p-3 flex flex-wrap items-start justify-between gap-3">
+      <div className="min-w-0">
+        <div className="font-medium text-sm text-slate-900">{t}</div>
+        {sub && <div className="text-xs text-slate-500 mt-0.5">{sub}</div>}
+        {children}
+      </div>
+      {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
+    </div>
+  );
+}
+
+function Kpi({ label, value, sub, icon: Icon }) {
+  return (
+    <Card><CardContent className="p-4">
+      <div className="flex items-center justify-between">
+        <div className="text-xs uppercase tracking-wide text-slate-500">{label}</div>
+        {Icon && <Icon className="w-4 h-4 text-blue-600" />}
+      </div>
+      <div className="text-2xl font-bold text-slate-900 mt-1">{value}</div>
+      {sub && <div className="text-xs text-slate-500 mt-0.5">{sub}</div>}
+    </CardContent></Card>
+  );
+}
+
+/** Revenue-style collections: accepts {name: amount} maps or [{name,total}] arrays. */
+function amountEntries(value) {
+  if (!value) return [];
+  if (Array.isArray(value))
+    return value.map((x) => ({
+      label: x.name || x.label || x.department || x.doctor_name || x.doctor || x.mode || x.payer || x.date || x.day || "—",
+      amount: Number(x.amount ?? x.total ?? x.revenue ?? x.collections ?? x.value ?? 0),
+    }));
+  if (typeof value === "object")
+    return Object.entries(value).map(([label, amount]) => ({
+      label, amount: Number(typeof amount === "object" ? amount?.total ?? amount?.amount ?? 0 : amount),
+    }));
+  return [];
+}
+function AmountList({ value, empty = "No data yet." }) {
+  const rows = amountEntries(value).sort((a, b) => b.amount - a.amount);
+  if (!rows.length) return <Empty text={empty} />;
+  const max = Math.max(...rows.map((r) => r.amount), 1);
+  return (
+    <div className="space-y-2">
+      {rows.map((r) => (
+        <div key={r.label}>
+          <div className="flex justify-between text-sm"><span>{title(r.label)}</span><strong>{formatINR(r.amount)}</strong></div>
+          <div className="h-1.5 bg-slate-100 rounded mt-1">
+            <div className="h-1.5 bg-blue-600 rounded" style={{ width: `${Math.round((r.amount / max) * 100)}%` }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PatientPicker({ label = "Patient", value, onChange, placeholder = "Search by name, phone, UHID or ABHA" }) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState([]);
+  const [selected, setSelected] = useState(null);
   useEffect(() => {
-    if (patientQ.trim().length < 2) { setPatients([]); return; }
+    if (q.trim().length < 2) { setResults([]); return; }
     const h = setTimeout(() => {
-      api.get("/patients", { params: { q: patientQ.trim(), limit: 20 } })
-        .then(({ data }) => setPatients(data.items || data.patients || (Array.isArray(data) ? data : [])))
-        .catch(() => setPatients([]));
+      api.get("/patients", { params: { q: q.trim(), limit: 20 } })
+        .then(({ data }) => setResults(itemsOf(data)))
+        .catch(() => setResults([]));
     }, 300);
     return () => clearTimeout(h);
-  }, [patientQ]);
-  const viewBill = async (admission_id) => {
-    try { const { data } = await api.get(`/hospital/admissions/${admission_id}/bill`); setBill(data); }
-    catch (e) { toast.error(formatApiErrorDetail(e?.response?.data?.detail) || "Could not load bill"); }
+  }, [q]);
+  return (
+    <Field label={label}>
+      <div className="relative">
+        <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+        <Input className="pl-9" placeholder={placeholder} value={q} onChange={(e) => setQ(e.target.value)} />
+      </div>
+      {selected && value === selected.patient_id && (
+        <div className="mt-1.5 text-xs text-emerald-700 flex items-center gap-2">
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          {selected.name}{selected.uhid ? ` · UHID ${selected.uhid}` : ""}{selected.phone ? ` · ${selected.phone}` : ""}
+          <button type="button" className="text-slate-400 underline" onClick={() => { setSelected(null); onChange("", null); }}>clear</button>
+        </div>
+      )}
+      {results.length > 0 && (
+        <div className="mt-1 border rounded-md divide-y max-h-48 overflow-y-auto bg-white">
+          {results.map((pt) => (
+            <button type="button" key={pt.patient_id}
+              className="w-full text-left px-3 py-2 text-sm hover:bg-blue-50"
+              onClick={() => { setSelected(pt); setResults([]); setQ(""); onChange(pt.patient_id, pt); }}>
+              {pt.name}
+              <span className="text-xs text-slate-500">
+                {pt.uhid ? ` · UHID ${pt.uhid}` : ""}{pt.abha_id ? ` · ABHA ${pt.abha_id}` : ""}{pt.phone ? ` · ${pt.phone}` : ""}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {q.trim().length >= 2 && !results.length && (
+        <p className="text-xs text-slate-500 mt-1">No patient found.</p>
+      )}
+    </Field>
+  );
+}
+
+function AdmissionPicker({ label = "Admitted patient", value, onChange, status = "admitted" }) {
+  const { data } = useLoad(
+    () => getItems("/hospital/admissions", status ? { status } : {}),
+    [status]
+  );
+  const admissions = data || [];
+  return (
+    <Sel label={label} value={value} onChange={onChange} placeholder="Select admission"
+      options={admissions.map((a) => ({
+        value: a.admission_id,
+        label: `${a.patient_name || "Patient"}${a.diagnosis ? ` · ${a.diagnosis}` : ""}${a.bed_label ? ` · Bed ${a.bed_label}` : ""}`,
+      }))} />
+  );
+}
+
+const notifyWhatsApp = (patient_id, template) =>
+  post("/hospital/whatsapp/notify", { patient_id, template }, "WhatsApp notification sent");
+
+/* ---------------------------------------------------------------- dashboard */
+
+function DashboardTab({ go }) {
+  const { data, loading, reload } = useLoad(async () => {
+    const [status, mis, board, tokens, emergency, alerts] = await settled([
+      getData("/hospital/status"),
+      getData("/hospital/mis", { days: 30 }),
+      getData("/hospital/bed-board"),
+      getItems("/hospital/tokens", { status: "waiting" }),
+      getItems("/hospital/emergency"),
+      getData("/hospital/inventory/alerts"),
+    ]);
+    return { status, mis, board, tokens: tokens || [], emergency: emergency || [], alerts };
+  });
+  if (loading && !data) return <Spinner />;
+  const mis = data?.mis || {};
+  const board = data?.board || { beds: [], summary: {} };
+  const occ = mis.bed_occupancy || {};
+  const occupied = occ.occupied ?? board.summary?.occupied ?? 0;
+  const totalBeds = occ.total ?? board.beds?.length ?? 0;
+  const emergencies = (data?.emergency || []).filter((e) => !["discharged", "referred", "deceased"].includes(e.status));
+  const lowStock = data?.alerts?.low_stock?.length || 0;
+  return (
+    <div className="space-y-4" data-testid="hospital-dashboard-tab">
+      <div className="flex justify-end">
+        <Button variant="outline" size="sm" onClick={reload}><RefreshCw className="w-4 h-4 mr-1" /> Refresh</Button>
+      </div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Kpi label="Beds occupied" icon={BedDouble} value={`${occupied} / ${totalBeds}`}
+          sub={occ.rate_pct != null ? `${occ.rate_pct}% occupancy` : `${board.summary?.available || 0} available`} />
+        <Kpi label="Collections (30d)" icon={IndianRupee} value={formatINR(mis.collections?.total || 0)}
+          sub={`Dues ${formatINR(mis.dues_total || 0)}`} />
+        <Kpi label="OPD visits (30d)" icon={Stethoscope} value={mis.opd_visits ?? 0}
+          sub={`${mis.tokens_today ?? data?.tokens?.length ?? 0} tokens today · ${data?.tokens?.length || 0} waiting`} />
+        <Kpi label="Admissions / discharges" icon={Users}
+          value={`${mis.admissions ?? 0} / ${mis.discharges ?? 0}`}
+          sub={`Avg stay ${mis.alos_days ?? "—"} days · Lab TAT ${mis.lab_tat_hours ?? "—"} hrs`} />
+        <Kpi label="Emergency waiting" icon={Siren} value={mis.emergency_waiting ?? emergencies.length}
+          sub={`${emergencies.filter((e) => e.triage === "red").length} red triage`} />
+        <Kpi label="Low-stock items" icon={Boxes} value={lowStock}
+          sub={`${data?.alerts?.expiring?.length || 0} expiring soon`} />
+      </div>
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Collections by mode (30 days)" icon={Receipt}>
+          <AmountList value={mis.collections?.by_mode} empty="No collections recorded yet." />
+        </Panel>
+        <Panel title="Department revenue (30 days)" icon={BarChart3}>
+          <AmountList value={mis.department_revenue} empty="No department revenue yet." />
+        </Panel>
+      </div>
+      <Panel title="Quick actions" icon={LayoutDashboard}>
+        <div className="flex flex-wrap gap-2">
+          {[["front-office", "Register patient"], ["opd", "OPD consultation"], ["ipd", "Admit / beds"],
+            ["emergency", "Emergency triage"], ["lab", "Order lab test"], ["billing", "Billing"],
+            ["mis", "MIS reports"]].map(([tab, label]) => (
+            <Button key={tab} variant="outline" size="sm" onClick={() => go(tab)}>{label}</Button>
+          ))}
+        </div>
+      </Panel>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------- front office */
+
+function FrontOfficeTab() {
+  const [form, set, setForm] = useFormState({
+    patient_id: "", name: "", age: "", gender: "", phone: "", abha_id: "",
+    attendant_name: "", attendant_phone: "", emergency_contact: "",
+    registration_type: "walk_in", department: "", doctor_name: "", notify_whatsapp: true,
+  });
+  const [dept, setDept] = useFormState({ name: "", code: "" });
+  const [tokenStatus, setTokenStatus] = useState("");
+  const [result, setResult] = useState(null);
+  const [emr, setEmr] = useState(null);
+  const [emrLoading, setEmrLoading] = useState(false);
+
+  const { data, loading, reload } = useLoad(async () => {
+    const [tokens, departments] = await settled([
+      getItems("/hospital/tokens", tokenStatus ? { status: tokenStatus } : {}),
+      getItems("/hospital/departments"),
+    ]);
+    return { tokens: tokens || [], departments: departments || [] };
+  }, [tokenStatus]);
+
+  const register = async () => {
+    const body = {
+      patient_id: opt(form.patient_id),
+      name: opt(form.name), age: num(form.age), gender: opt(form.gender), phone: opt(form.phone),
+      abha_id: opt(form.abha_id), attendant_name: opt(form.attendant_name),
+      attendant_phone: opt(form.attendant_phone), emergency_contact: opt(form.emergency_contact),
+      registration_type: form.registration_type, department: opt(form.department),
+      doctor_name: opt(form.doctor_name), notify_whatsapp: !!form.notify_whatsapp,
+    };
+    const data2 = await post("/hospital/registrations", body, "Patient registered", reload);
+    if (data2) {
+      setResult(data2);
+      setForm((f) => ({ ...f, patient_id: "", name: "", phone: "", abha_id: "" }));
+    }
+  };
+  const openEmr = async (patient_id) => {
+    if (!patient_id) return;
+    setEmrLoading(true);
+    try {
+      setEmr(await getData(`/hospital/patients/${patient_id}/emr`));
+    } catch (e) {
+      toast.error(errMsg(e, "Could not load patient record"));
+    } finally { setEmrLoading(false); }
+  };
+  const tokenAction = (t, status) =>
+    patch(`/hospital/tokens/${idOf(t, "token_id")}`, { status }, `Token ${title(status)}`, reload);
+
+  return (
+    <div className="space-y-4" data-testid="hospital-front-office-tab">
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Register patient & issue token" icon={UserPlus}>
+          <PatientPicker label="Existing patient (optional — leave blank for new)"
+            value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+          {!form.patient_id && (
+            <div className="grid grid-cols-2 gap-2">
+              <F label="Full name *" value={form.name} onChange={set("name")} />
+              <F label="Phone" value={form.phone} onChange={set("phone")} />
+              <F label="Age" type="number" value={form.age} onChange={set("age")} />
+              <Sel label="Gender" value={form.gender} onChange={set("gender")}
+                options={["male", "female", "other"]} />
+              <F label="ABHA ID" value={form.abha_id} onChange={set("abha_id")} className="col-span-2" />
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <F label="Attendant name" value={form.attendant_name} onChange={set("attendant_name")} />
+            <F label="Attendant phone" value={form.attendant_phone} onChange={set("attendant_phone")} />
+            <F label="Emergency contact" value={form.emergency_contact} onChange={set("emergency_contact")} />
+            <Sel label="Registration type" value={form.registration_type} onChange={set("registration_type")}
+              options={["walk_in", "appointment", "emergency"]} />
+            {(data?.departments || []).length ? (
+              <Sel label="Department" value={form.department} onChange={set("department")}
+                options={(data.departments).map((d) => ({ value: d.name, label: d.code ? `${d.name} (${d.code})` : d.name }))} />
+            ) : (
+              <F label="Department" value={form.department} onChange={set("department")} />
+            )}
+            <F label="Doctor" value={form.doctor_name} onChange={set("doctor_name")} />
+          </div>
+          <Check label="Send token on WhatsApp" checked={form.notify_whatsapp} onChange={set("notify_whatsapp")} />
+          <Button className="w-full" disabled={!form.patient_id && !form.name.trim()} onClick={register}>
+            Register &amp; issue token
+          </Button>
+          {result && (
+            <div className="border border-emerald-200 bg-emerald-50 rounded-lg p-3 text-sm" data-testid="registration-result">
+              <div className="font-semibold">{result.patient?.name || "Patient registered"}</div>
+              <div className="text-slate-600">
+                {result.patient?.uhid ? `UHID ${result.patient.uhid} · ` : ""}
+                Token {result.token?.token_number ?? result.token?.token ?? result.token_number ?? "issued"}
+                {result.token?.department ? ` · ${result.token.department}` : ""}
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2 pt-1">
+            <Button variant="outline" size="sm"
+              onClick={() => post("/hospital/patients/backfill-uhid", {}, "UHIDs generated for existing patients", reload)}>
+              Generate UHIDs for old patients
+            </Button>
+          </div>
+        </Panel>
+
+        <Panel title="Token queue" icon={ClipboardList}
+          action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+          <Sel label="Filter by status" value={tokenStatus} onChange={setTokenStatus} placeholder="All statuses"
+            options={["waiting", "called", "in_consultation", "completed", "skipped", "cancelled"]} />
+          {loading && !data ? <Spinner /> : !(data?.tokens || []).length ? (
+            <Empty text="No tokens in queue. Register a patient to issue the first token." />
+          ) : (
+            <div className="space-y-2 max-h-[520px] overflow-y-auto">
+              {data.tokens.map((t) => (
+                <Row key={idOf(t, "token_id")}
+                  title={`Token ${t.token_number ?? t.token ?? ""} · ${t.patient_name || t.name || "Patient"}`}
+                  sub={[t.uhid && `UHID ${t.uhid}`, t.department, t.doctor_name, fmtDT(t.created_at)].filter(Boolean).join(" · ")}
+                  right={<>
+                    <StatusBadge status={t.status} />
+                    {t.status === "waiting" && <Button size="sm" onClick={() => tokenAction(t, "called")}>Call</Button>}
+                    {t.status === "called" && <Button size="sm" onClick={() => tokenAction(t, "in_consultation")}>Start consult</Button>}
+                    {t.status === "in_consultation" && <Button size="sm" onClick={() => tokenAction(t, "completed")}>Complete</Button>}
+                    {["waiting", "called"].includes(t.status) && (
+                      <Button size="sm" variant="outline" onClick={() => tokenAction(t, "skipped")}>Skip</Button>
+                    )}
+                    {t.patient_id && (
+                      <Button size="sm" variant="ghost" title="WhatsApp token"
+                        onClick={() => notifyWhatsApp(t.patient_id, "token")}>
+                        <MessageCircle className="w-4 h-4" />
+                      </Button>
+                    )}
+                  </>} />
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Patient record (EMR)" icon={ClipboardList}>
+          <PatientPicker label="Search patient" value={emr?.patient?.patient_id || ""}
+            onChange={(id) => openEmr(id)} />
+          {emrLoading && <Spinner />}
+          {emr?.patient && (
+            <div className="space-y-3 text-sm">
+              <div className="font-semibold">
+                {emr.patient.name}
+                <span className="text-slate-500 font-normal">
+                  {emr.patient.uhid ? ` · UHID ${emr.patient.uhid}` : ""}
+                  {emr.patient.abha_id ? ` · ABHA ${emr.patient.abha_id}` : ""}
+                  {emr.patient.phone ? ` · ${emr.patient.phone}` : ""}
+                </span>
+              </div>
+              {[["Visits", emr.visits, (v) => v.diagnosis || v.chief_complaints || v.department],
+                ["Prescriptions", emr.prescriptions, (v) => v.diagnosis || (v.items || []).map((i) => i.name).join(", ")],
+                ["Admissions", emr.admissions, (v) => v.diagnosis || v.status],
+                ["Lab orders", emr.lab_orders, (v) => `${v.test_name || "Test"} · ${title(v.status)}`],
+                ["Radiology", emr.radiology_orders, (v) => `${v.modality || ""} ${v.test_name || ""} · ${title(v.status)}`],
+                ["Invoices", emr.invoices, (v) => formatINR(v.total ?? v.amount ?? 0)],
+              ].map(([label, list, describe]) => (
+                <div key={label}>
+                  <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    {label} ({(list || []).length})
+                  </div>
+                  {(list || []).slice(0, 5).map((v, i) => (
+                    <div key={i} className="flex justify-between border-t py-1.5">
+                      <span>{describe(v) || "—"}</span>
+                      <span className="text-xs text-slate-400">{fmtD(v.created_at || v.admitted_at || v.date)}</span>
+                    </div>
+                  ))}
+                  {!(list || []).length && <div className="text-xs text-slate-400 py-1">None</div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+
+        <Panel title="Departments" icon={Building2}>
+          <div className="flex gap-2">
+            <F label="Department name" value={dept.name} onChange={setDept("name")} className="flex-1" />
+            <F label="Code" value={dept.code} onChange={setDept("code")} className="w-28" />
+            <div className="pt-5">
+              <Button disabled={!dept.name.trim()}
+                onClick={async () => {
+                  const r = await post("/hospital/departments", { name: dept.name, code: opt(dept.code) }, "Department added", reload);
+                  if (r) setDept("name")("");
+                }}>Add</Button>
+            </div>
+          </div>
+          {(data?.departments || []).length ? (
+            <div className="flex flex-wrap gap-2">
+              {data.departments.map((d) => (
+                <Badge key={idOf(d, "department_id")} variant="outline">
+                  {d.name}{d.code ? ` · ${d.code}` : ""}
+                </Badge>
+              ))}
+            </div>
+          ) : <Empty text="No departments yet — add OPD, Emergency, ICU etc." />}
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- OPD */
+
+function OpdTab() {
+  const [patientId, setPatientId] = useState("");
+  const [vitals, setVitals] = useFormState({
+    bp_systolic: "", bp_diastolic: "", pulse: "", temperature_f: "", spo2: "",
+    weight_kg: "", height_cm: "", respiratory_rate: "", notes: "",
+  });
+  const [consult, setConsult, setConsultForm] = useFormState({
+    department: "", chief_complaints: "", diagnosis: "", diagnosis_code: "", notes: "",
+    lab_tests: "", radiology_tests: "", medicines: "", follow_up_date: "",
+  });
+  const { data, loading, reload } = useLoad(async () => {
+    const [v, c, departments] = await settled([
+      getItems("/hospital/opd/vitals", patientId ? { patient_id: patientId } : {}),
+      getItems("/hospital/opd/consultations", patientId ? { patient_id: patientId } : {}),
+      getItems("/hospital/departments"),
+    ]);
+    return { vitals: v || [], consultations: c || [], departments: departments || [] };
+  }, [patientId]);
+
+  const bmi = vitals.weight_kg && vitals.height_cm
+    ? (Number(vitals.weight_kg) / Math.pow(Number(vitals.height_cm) / 100, 2)).toFixed(1) : null;
+
+  const saveVitals = async () => {
+    const body = { patient_id: patientId, notes: opt(vitals.notes) };
+    ["bp_systolic", "bp_diastolic", "pulse", "temperature_f", "spo2", "weight_kg", "height_cm", "respiratory_rate"]
+      .forEach((k) => { body[k] = num(vitals[k]); });
+    await post("/hospital/opd/vitals", body, "Vitals recorded", reload);
+  };
+  const saveConsult = async () => {
+    const medicines = String(consult.medicines || "").split("\n").map((l) => l.trim()).filter(Boolean)
+      .map((line) => {
+        const [name, dosage, frequency, duration] = line.split("|").map((x) => (x || "").trim());
+        return { name, dosage: opt(dosage), frequency: opt(frequency), duration: opt(duration) };
+      });
+    const r = await post("/hospital/opd/consultations", {
+      patient_id: patientId, department: opt(consult.department),
+      chief_complaints: opt(consult.chief_complaints), diagnosis: opt(consult.diagnosis),
+      diagnosis_code: opt(consult.diagnosis_code), notes: opt(consult.notes),
+      lab_tests: parseList(consult.lab_tests), radiology_tests: parseList(consult.radiology_tests),
+      medicines, follow_up_date: opt(consult.follow_up_date),
+    }, "Consultation saved — lab/radiology orders & e-prescription created", reload);
+    if (r) setConsultForm((f) => ({ ...f, chief_complaints: "", diagnosis: "", notes: "", lab_tests: "", radiology_tests: "", medicines: "" }));
   };
 
-  const post = async (url, body, msg) => {
-    try { await api.post(url, body); toast.success(msg); load(); }
-    catch (e) { toast.error(formatApiErrorDetail(e?.response?.data?.detail) || "Failed"); }
+  return (
+    <div className="space-y-4" data-testid="hospital-opd-tab">
+      <Panel title="OPD patient" icon={Stethoscope}>
+        <PatientPicker value={patientId} onChange={(id) => setPatientId(id)} />
+        {!patientId && <p className="text-xs text-slate-500">Pick a patient (register at Front Office first if new), then record vitals and consultation.</p>}
+      </Panel>
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Vitals" icon={Activity}>
+          <div className="grid grid-cols-3 gap-2">
+            <F label="BP systolic" type="number" value={vitals.bp_systolic} onChange={setVitals("bp_systolic")} />
+            <F label="BP diastolic" type="number" value={vitals.bp_diastolic} onChange={setVitals("bp_diastolic")} />
+            <F label="Pulse /min" type="number" value={vitals.pulse} onChange={setVitals("pulse")} />
+            <F label="Temp °F" type="number" step="0.1" value={vitals.temperature_f} onChange={setVitals("temperature_f")} />
+            <F label="SpO2 %" type="number" value={vitals.spo2} onChange={setVitals("spo2")} />
+            <F label="Resp. rate" type="number" value={vitals.respiratory_rate} onChange={setVitals("respiratory_rate")} />
+            <F label="Weight kg" type="number" step="0.1" value={vitals.weight_kg} onChange={setVitals("weight_kg")} />
+            <F label="Height cm" type="number" value={vitals.height_cm} onChange={setVitals("height_cm")} />
+            <Field label="BMI"><div className="h-10 flex items-center font-semibold">{bmi || "—"}</div></Field>
+          </div>
+          <F label="Notes" value={vitals.notes} onChange={setVitals("notes")} />
+          <Button disabled={!patientId} onClick={saveVitals}>Record vitals</Button>
+          {loading && !data ? <Spinner /> : (data?.vitals || []).slice(0, 5).map((v, i) => (
+            <Row key={idOf(v, "vitals_id") || i}
+              title={v.patient_name || "Vitals"}
+              sub={[v.bp_systolic && `BP ${v.bp_systolic}/${v.bp_diastolic || "—"}`,
+                v.pulse && `Pulse ${v.pulse}`, v.temperature_f && `${v.temperature_f}°F`,
+                v.spo2 && `SpO2 ${v.spo2}%`, fmtDT(v.created_at)].filter(Boolean).join(" · ")} />
+          ))}
+          {data && !data.vitals.length && <Empty text="No vitals recorded yet." />}
+        </Panel>
+
+        <Panel title="Consultation" icon={ClipboardList}>
+          {(data?.departments || []).length ? (
+            <Sel label="Department" value={consult.department} onChange={setConsult("department")}
+              options={data.departments.map((d) => ({ value: d.name, label: d.name }))} />
+          ) : <F label="Department" value={consult.department} onChange={setConsult("department")} />}
+          <Area label="Chief complaints" rows={2} value={consult.chief_complaints} onChange={setConsult("chief_complaints")} />
+          <div className="grid grid-cols-3 gap-2">
+            <F label="Diagnosis" value={consult.diagnosis} onChange={setConsult("diagnosis")} className="col-span-2" />
+            <F label="ICD code" value={consult.diagnosis_code} onChange={setConsult("diagnosis_code")} />
+          </div>
+          <Area label="Clinical notes" rows={2} value={consult.notes} onChange={setConsult("notes")} />
+          <div className="grid grid-cols-2 gap-2">
+            <F label="Lab tests (comma separated)" value={consult.lab_tests} onChange={setConsult("lab_tests")} placeholder="CBC, LFT" />
+            <F label="Radiology (comma separated)" value={consult.radiology_tests} onChange={setConsult("radiology_tests")} placeholder="Chest X-ray" />
+          </div>
+          <Area label="Medicines — one per line: name | dosage | frequency | duration" rows={3}
+            value={consult.medicines} onChange={setConsult("medicines")}
+            placeholder={"Paracetamol 500mg | 1 tab | BD | 5 days"} />
+          <F label="Follow-up date" type="date" value={consult.follow_up_date} onChange={setConsult("follow_up_date")} />
+          <Button className="w-full" disabled={!patientId} onClick={saveConsult}>
+            Save consultation &amp; create orders
+          </Button>
+        </Panel>
+      </div>
+      <Panel title="Recent consultations" icon={Stethoscope}>
+        {loading && !data ? <Spinner /> : !(data?.consultations || []).length ? (
+          <Empty text="No consultations yet." />
+        ) : data.consultations.slice(0, 15).map((c, i) => (
+          <Row key={idOf(c, "consultation_id") || i}
+            title={`${c.patient_name || "Patient"}${c.diagnosis ? ` · ${c.diagnosis}` : ""}`}
+            sub={[c.department, c.chief_complaints, c.follow_up_date && `Follow-up ${fmtD(c.follow_up_date)}`,
+              fmtDT(c.created_at)].filter(Boolean).join(" · ")} />
+        ))}
+      </Panel>
+    </div>
+  );
+}
+
+/* --------------------------------------------------------- IPD bill (shared) */
+
+function BillPanel({ admissionId, patientId, onChanged }) {
+  const [bill, setBill] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [item, setItem, setItemForm] = useFormState({
+    description: "", category: "", quantity: "1", unit_price: "", gst_pct: "", tariff_id: "",
+  });
+  const [deposit, setDeposit] = useFormState({ amount: "", mode: "cash" });
+  const [payRows, setPayRows] = useState([{ mode: "cash", amount: "", ref: "" }]);
+  const [discount, setDiscount] = useFormState({ amount: "", percent: "", reason: "" });
+  const [refund, setRefund] = useFormState({ amount: "", mode: "cash", reason: "" });
+  const { data: tariffs } = useLoad(() => getItems("/hospital/tariffs"));
+
+  const loadBill = useCallback(async () => {
+    if (!admissionId) { setBill(null); return; }
+    setLoading(true);
+    try {
+      const data = await getData(`/hospital/admissions/${admissionId}/bill`);
+      setBill({ ...data, admission_id: data.admission_id || admissionId });
+    } catch (e) {
+      toast.error(errMsg(e, "Could not load bill"));
+    } finally { setLoading(false); }
+  }, [admissionId]);
+  useEffect(() => { loadBill(); }, [loadBill]);
+  const refresh = async () => { await loadBill(); if (onChanged) onChanged(); };
+
+  if (!admissionId) return <Empty text="Select an admission to view its IPD bill." />;
+  if (loading && !bill) return <Spinner />;
+  if (!bill) return <Empty text="Bill unavailable." />;
+
+  const pickTariff = (tariff_id) => {
+    const t = (tariffs || []).find((x) => idOf(x, "tariff_id") === tariff_id);
+    setItemForm((f) => ({
+      ...f, tariff_id,
+      description: t?.name || f.description,
+      unit_price: t?.price ?? f.unit_price,
+      gst_pct: t?.gst_pct ?? f.gst_pct,
+      category: t?.category || f.category,
+    }));
+  };
+  const payTotal = payRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+
+  return (
+    <div className="space-y-4" data-testid="ipd-bill-panel">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+        {[["Days", bill.days ?? "—"], ["Bed charge", formatINR(bill.bed_charge)],
+          ["Items", formatINR(bill.items_total)], ["GST", formatINR(bill.gst_total)],
+          ["Discount", formatINR(bill.discount)], ["Total", formatINR(bill.total)],
+          ["Paid (deposits + payments)", formatINR(bill.paid)],
+          ["Refunds", formatINR(Array.isArray(bill.refunds)
+            ? bill.refunds.reduce((s, r) => s + Number(r.amount || 0), 0) : bill.refunds || 0)],
+        ].map(([label, value]) => (
+          <div key={label}><div className="text-xs text-slate-500">{label}</div><strong>{value}</strong></div>
+        ))}
+        <div>
+          <div className="text-xs text-slate-500">Balance due</div>
+          <strong className={bill.balance > 0 ? "text-red-600" : "text-emerald-700"}>{formatINR(bill.balance)}</strong>
+        </div>
+      </div>
+
+      {(bill.items || []).map((i, idx) => (
+        <div key={i.item_id || idx} className="flex justify-between text-sm border-t pt-2">
+          <span>{i.description} × {i.quantity}{i.gst_pct ? ` · GST ${i.gst_pct}%` : ""}</span>
+          <span>{formatINR(Number(i.quantity || 1) * Number(i.unit_price || 0))}</span>
+        </div>
+      ))}
+      {[...(bill.deposits || []).map((d) => ({ ...d, kind: "Deposit" })),
+        ...(bill.payments || []).map((p) => ({ ...p, kind: "Payment" })),
+        ...(Array.isArray(bill.refunds) ? bill.refunds.map((r) => ({ ...r, kind: "Refund" })) : []),
+      ].map((p, idx) => (
+        <div key={idx} className="flex justify-between text-xs text-slate-500 border-t pt-1.5">
+          <span>{p.kind} · {title(p.mode || "cash")}{p.ref ? ` · ${p.ref}` : ""} · {fmtDT(p.created_at)}</span>
+          <span>{formatINR(p.amount)}</span>
+        </div>
+      ))}
+
+      <div className="border-t pt-3 space-y-2">
+        <div className="text-sm font-semibold">Add charge</div>
+        {(tariffs || []).length > 0 && (
+          <Sel label="From tariff (optional)" value={item.tariff_id} onChange={pickTariff}
+            placeholder="Select tariff item"
+            options={tariffs.map((t) => ({
+              value: idOf(t, "tariff_id"),
+              label: `${t.name} · ${formatINR(t.price)}${t.category ? ` · ${t.category}` : ""}`,
+            }))} />
+        )}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <F label="Description" value={item.description} onChange={setItem("description")} className="sm:col-span-2" />
+          <F label="Category" value={item.category} onChange={setItem("category")} />
+          <F label="Qty" type="number" value={item.quantity} onChange={setItem("quantity")} />
+          <F label="₹ price" type="number" value={item.unit_price} onChange={setItem("unit_price")} />
+          <F label="GST %" type="number" value={item.gst_pct} onChange={setItem("gst_pct")} />
+        </div>
+        <Button size="sm" disabled={!item.description.trim()}
+          onClick={async () => {
+            const r = await post(`/hospital/admissions/${admissionId}/bill-items`, {
+              description: item.description, category: opt(item.category),
+              quantity: Number(item.quantity || 1), unit_price: Number(item.unit_price || 0),
+              gst_pct: num(item.gst_pct), tariff_id: opt(item.tariff_id),
+            }, "Item added", refresh);
+            if (r) setItemForm({ description: "", category: "", quantity: "1", unit_price: "", gst_pct: "", tariff_id: "" });
+          }}>Add item</Button>
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-4 border-t pt-3">
+        <div className="space-y-2">
+          <div className="text-sm font-semibold">Deposit</div>
+          <div className="flex gap-2">
+            <F label="Amount ₹" type="number" value={deposit.amount} onChange={setDeposit("amount")} className="flex-1" />
+            <Sel label="Mode" value={deposit.mode} onChange={setDeposit("mode")}
+              options={["cash", "upi", "card", "bank_transfer"]} className="w-36" />
+          </div>
+          <Button size="sm" variant="outline" disabled={!Number(deposit.amount)}
+            onClick={() => post(`/hospital/admissions/${admissionId}/deposits`,
+              { amount: Number(deposit.amount), mode: deposit.mode }, "Deposit recorded", refresh)}>
+            Record deposit
+          </Button>
+        </div>
+        <div className="space-y-2">
+          <div className="text-sm font-semibold">Collect payment (split allowed)</div>
+          {payRows.map((row, i) => (
+            <div key={i} className="flex gap-2">
+              <Sel label={i === 0 ? "Mode" : ""} value={row.mode} className="w-36"
+                onChange={(v) => setPayRows((rows) => rows.map((r, j) => (j === i ? { ...r, mode: v } : r)))}
+                options={["cash", "upi", "card", "bank_transfer", "insurance"]} />
+              <F label={i === 0 ? "Amount ₹" : ""} type="number" value={row.amount} className="flex-1"
+                onChange={(v) => setPayRows((rows) => rows.map((r, j) => (j === i ? { ...r, amount: v } : r)))} />
+              <F label={i === 0 ? "Ref" : ""} value={row.ref} className="w-28"
+                onChange={(v) => setPayRows((rows) => rows.map((r, j) => (j === i ? { ...r, ref: v } : r)))} />
+            </div>
+          ))}
+          <div className="flex gap-2">
+            <Button size="sm" variant="ghost"
+              onClick={() => setPayRows((rows) => [...rows, { mode: "upi", amount: "", ref: "" }])}>
+              + Split row
+            </Button>
+            <Button size="sm" disabled={!payTotal}
+              onClick={() => post(`/hospital/admissions/${admissionId}/payments`, {
+                payments: payRows.filter((r) => Number(r.amount) > 0)
+                  .map((r) => ({ mode: r.mode, amount: Number(r.amount), ref: opt(r.ref) })),
+              }, `Payment of ${formatINR(payTotal)} recorded`, refresh)}>
+              Collect {payTotal ? formatINR(payTotal) : ""}
+            </Button>
+          </div>
+        </div>
+        <div className="space-y-2">
+          <div className="text-sm font-semibold">Discount</div>
+          <div className="flex gap-2">
+            <F label="Amount ₹" type="number" value={discount.amount} onChange={setDiscount("amount")} />
+            <F label="or %" type="number" value={discount.percent} onChange={setDiscount("percent")} />
+            <F label="Reason" value={discount.reason} onChange={setDiscount("reason")} className="flex-1" />
+          </div>
+          <Button size="sm" variant="outline" disabled={!Number(discount.amount) && !Number(discount.percent)}
+            onClick={() => post(`/hospital/admissions/${admissionId}/discount`, {
+              amount: num(discount.amount), percent: num(discount.percent), reason: opt(discount.reason),
+            }, "Discount applied", refresh)}>Apply discount</Button>
+        </div>
+        <div className="space-y-2">
+          <div className="text-sm font-semibold">Refund</div>
+          <div className="flex gap-2">
+            <F label="Amount ₹" type="number" value={refund.amount} onChange={setRefund("amount")} />
+            <Sel label="Mode" value={refund.mode} onChange={setRefund("mode")}
+              options={["cash", "upi", "card", "bank_transfer"]} className="w-36" />
+            <F label="Reason" value={refund.reason} onChange={setRefund("reason")} className="flex-1" />
+          </div>
+          <Button size="sm" variant="outline" disabled={!Number(refund.amount)}
+            onClick={() => post(`/hospital/admissions/${admissionId}/refunds`, {
+              amount: Number(refund.amount), mode: refund.mode, reason: opt(refund.reason),
+            }, "Refund recorded", refresh)}>Record refund</Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap gap-2 border-t pt-3">
+        <Button size="sm" onClick={async () => {
+          const r = await post(`/hospital/admissions/${admissionId}/finalize-bill`, {}, "Bill finalised", refresh);
+          const inv = r?.invoice;
+          if (inv) toast.success(`Invoice ${inv.invoice_number || inv.number || inv.invoice_id || ""} generated`.trim());
+        }}>
+          Finalise bill
+        </Button>
+        {(patientId || bill.patient_id) && (
+          <Button size="sm" variant="outline"
+            onClick={() => notifyWhatsApp(patientId || bill.patient_id, "bill_due")}>
+            <MessageCircle className="w-4 h-4 mr-1" /> WhatsApp bill due
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" onClick={loadBill}><RefreshCw className="w-4 h-4 mr-1" /> Reload bill</Button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- IPD */
+
+function IpdTab() {
+  const [wardName, setWardName] = useState("");
+  const [bed, setBed] = useFormState({ ward_id: "", label: "", daily_rate: "" });
+  const [admit, setAdmit, setAdmitForm] = useFormState({
+    patient_id: "", bed_id: "", diagnosis: "", department: "", consultant: "", deposit: "",
+  });
+  const [billFor, setBillFor] = useState(null); // admission object
+  const [summary, setSummary] = useState("");
+  const [dischargeType, setDischargeType] = useState("discharge");
+
+  const { data, loading, reload } = useLoad(async () => {
+    const [board, admissions] = await settled([
+      getData("/hospital/bed-board"),
+      getItems("/hospital/admissions", { status: "admitted" }),
+    ]);
+    return {
+      board: board || { wards: [], beds: [], summary: {} },
+      admissions: admissions || [],
+    };
+  });
+  if (loading && !data) return <Spinner />;
+  const board = data?.board || { wards: [], beds: [], summary: {} };
+  const admissions = data?.admissions || [];
+  const available = board.beds.filter((b) => b.status === "available");
+  const wardNameOf = (id) => board.wards.find((w) => w.ward_id === id)?.name;
+
+  const steps = [
+    { label: "Add your first ward", done: board.wards.length > 0 },
+    { label: "Add beds with daily rate", done: board.beds.length > 0 },
+    { label: "Admit your first patient", done: admissions.length > 0 },
+    { label: "Take a deposit / open IPD bill", done: !!billFor },
+    { label: "Discharge with summary", done: false },
+  ];
+  const doneCount = steps.filter((x) => x.done).length;
+
+  return (
+    <div className="space-y-4" data-testid="hospital-ipd-tab">
+      <p className="text-sm text-slate-500">
+        {board.summary.available || 0} available · {board.summary.occupied || 0} occupied · {admissions.length} admitted
+      </p>
+      {doneCount < 3 && (
+        <Card className="border-blue-200" data-testid="hospital-onboarding-checklist">
+          <CardHeader className="pb-2"><CardTitle className="text-base">Hospital setup · {doneCount}/{steps.length} done</CardTitle></CardHeader>
+          <CardContent className="space-y-1.5">
+            {steps.map((x) => (
+              <div key={x.label} className="flex items-center gap-2 text-sm">
+                <span className={x.done ? "text-emerald-600" : "text-slate-400"}>{x.done ? "✓" : "○"}</span>
+                <span className={x.done ? "line-through text-slate-400" : "text-slate-700"}>{x.label}</span>
+              </div>
+            ))}
+            <Button variant="outline" size="sm" className="mt-2" data-testid="hospital-replay-tour"
+              onClick={() => window.dispatchEvent(new CustomEvent("hedesk:start-tour"))}>
+              Take the 1-minute tour
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      <div className="grid md:grid-cols-3 gap-4">
+        <div data-tour="tour-ward">
+          <Panel title="Add ward" icon={Building2}>
+            <div className="flex gap-2">
+              <Input placeholder="Ward name" value={wardName} onChange={(e) => setWardName(e.target.value)} />
+              <Button disabled={!wardName.trim()}
+                onClick={async () => {
+                  const r = await post("/hospital/wards", { name: wardName }, "Ward added", reload);
+                  if (r) setWardName("");
+                }}>Add</Button>
+            </div>
+          </Panel>
+        </div>
+        <div data-tour="tour-bed">
+          <Panel title="Add bed" icon={BedDouble}>
+            <Sel label="Ward" value={bed.ward_id} onChange={setBed("ward_id")} placeholder="Select ward"
+              options={board.wards.map((w) => ({ value: w.ward_id, label: w.name }))} />
+            <div className="flex gap-2">
+              <F label="Bed label" value={bed.label} onChange={setBed("label")} className="flex-1" />
+              <F label="₹/day" type="number" value={bed.daily_rate} onChange={setBed("daily_rate")} className="w-28" />
+            </div>
+            <Button disabled={!bed.ward_id || !bed.label.trim()}
+              onClick={() => post("/hospital/beds",
+                { ward_id: bed.ward_id, label: bed.label, daily_rate: Number(bed.daily_rate || 0) },
+                "Bed added", reload)}>Add bed</Button>
+          </Panel>
+        </div>
+        <div data-tour="tour-admit">
+          <Panel title="Admit patient" icon={UserPlus}>
+            <PatientPicker value={admit.patient_id} onChange={(id) => setAdmit("patient_id")(id)} />
+            <Sel label="Available bed" value={admit.bed_id} onChange={setAdmit("bed_id")}
+              placeholder="Select available bed"
+              options={available.map((b) => ({
+                value: b.bed_id,
+                label: `${b.label}${wardNameOf(b.ward_id) ? ` · ${wardNameOf(b.ward_id)}` : ""} · ${formatINR(b.daily_rate)}/day`,
+              }))} />
+            <div className="grid grid-cols-2 gap-2">
+              <F label="Diagnosis" value={admit.diagnosis} onChange={setAdmit("diagnosis")} />
+              <F label="Department" value={admit.department} onChange={setAdmit("department")} />
+              <F label="Consultant" value={admit.consultant} onChange={setAdmit("consultant")} />
+              <F label="Deposit ₹" type="number" value={admit.deposit} onChange={setAdmit("deposit")} />
+            </div>
+            <Button className="w-full" disabled={!admit.patient_id || !admit.bed_id}
+              onClick={async () => {
+                const r = await post("/hospital/admissions", {
+                  patient_id: admit.patient_id, bed_id: admit.bed_id,
+                  diagnosis: opt(admit.diagnosis), department: opt(admit.department),
+                  consultant: opt(admit.consultant), deposit: Number(admit.deposit || 0),
+                }, "Patient admitted", reload);
+                if (r) setAdmitForm({ patient_id: "", bed_id: "", diagnosis: "", department: "", consultant: "", deposit: "" });
+              }}>Admit</Button>
+          </Panel>
+        </div>
+      </div>
+
+      <Panel title="Bed board" icon={BedDouble}>
+        {board.beds.length ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
+            {board.beds.map((b) => (
+              <div key={b.bed_id}
+                className={`border rounded-lg p-3 ${b.status === "available" ? "border-emerald-200" : b.status === "occupied" ? "border-blue-300" : "border-amber-200"}`}>
+                <div className="font-semibold text-sm">{b.label}</div>
+                <div className="text-xs text-slate-500">
+                  {[wardNameOf(b.ward_id), b.bed_type, `${formatINR(b.daily_rate)}/day`].filter(Boolean).join(" · ")}
+                </div>
+                {b.patient_name && <div className="text-xs mt-1">{b.patient_name}</div>}
+                <div className="mt-2"><StatusBadge status={b.status} /></div>
+              </div>
+            ))}
+          </div>
+        ) : <Empty text="No beds yet — add a ward, then beds." />}
+      </Panel>
+
+      <Panel title="Currently admitted" icon={Users}>
+        <div data-tour="tour-admissions" className="space-y-2">
+          {admissions.map((a) => (
+            <Row key={a.admission_id}
+              title={a.patient_name || "Patient"}
+              sub={[a.diagnosis, a.department, a.consultant && `Dr ${a.consultant}`,
+                a.bed_label && `Bed ${a.bed_label}`, `admitted ${fmtDT(a.admitted_at)}`].filter(Boolean).join(" · ")}
+              right={<>
+                <Button size="sm" variant="outline" onClick={() => setBillFor(a)}>IPD bill</Button>
+                <select className="border rounded-md h-9 px-2 text-sm bg-white" defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value)
+                      post(`/hospital/admissions/${a.admission_id}/transfer`, { bed_id: e.target.value }, "Transferred", reload);
+                  }}>
+                  <option value="">Transfer to…</option>
+                  {available.map((b) => <option key={b.bed_id} value={b.bed_id}>{b.label}</option>)}
+                </select>
+                <Button size="sm" variant="outline"
+                  onClick={async () => {
+                    const r = await post(`/hospital/admissions/${a.admission_id}/discharge`,
+                      { discharge_type: dischargeType, summary }, "Discharged", reload);
+                    if (r && a.patient_id) notifyWhatsApp(a.patient_id, "discharge");
+                  }}>Discharge</Button>
+              </>} />
+          ))}
+          {!admissions.length && <Empty text="No active admissions." />}
+        </div>
+        {admissions.length > 0 && (
+          <div className="grid sm:grid-cols-3 gap-2">
+            <Sel label="Discharge type" value={dischargeType} onChange={setDischargeType}
+              options={["discharge", "lama", "referral", "death"]} />
+            <F label="Discharge summary (used when you tap Discharge)" value={summary}
+              onChange={setSummary} className="sm:col-span-2" />
+          </div>
+        )}
+      </Panel>
+
+      {billFor && (
+        <Panel title={`IPD bill · ${billFor.patient_name || ""}`} icon={Receipt}
+          action={<Button variant="ghost" size="sm" onClick={() => setBillFor(null)}>Close</Button>}>
+          <BillPanel admissionId={billFor.admission_id} patientId={billFor.patient_id} onChanged={reload} />
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ nursing */
+
+function NursingTab() {
+  const [admissionId, setAdmissionId] = useState("");
+  const [note, setNote] = useFormState({ note: "", bp: "", pulse: "", spo2: "", temperature_f: "" });
+  const [mar, setMar] = useFormState({ medicine: "", dose: "", route: "oral", scheduled_at: "", notes: "" });
+  const [fluid, setFluid] = useFormState({ intake_ml: "", output_ml: "", notes: "" });
+  const [round, setRound] = useFormState({ doctor_name: "", notes: "", plan: "" });
+  const [handover, setHandover] = useFormState({ ward_id: "", shift: "morning", patient_count: "", notes: "" });
+
+  const { data, loading, reload } = useLoad(async () => {
+    const [notes, mars, handovers, fluids, rounds, board] = await settled([
+      getItems("/hospital/nursing/notes"), getItems("/hospital/nursing/mar"),
+      getItems("/hospital/nursing/handovers"), getItems("/hospital/nursing/fluid"),
+      getItems("/hospital/nursing/rounds"), getData("/hospital/bed-board"),
+    ]);
+    return {
+      notes: notes || [], mar: mars || [], handovers: handovers || [],
+      fluid: fluids || [], rounds: rounds || [], wards: board?.wards || [],
+    };
+  });
+  const mine = (list) => (admissionId ? list.filter((x) => !x.admission_id || x.admission_id === admissionId) : list);
+  const needAdmission = !admissionId;
+
+  return (
+    <div className="space-y-4" data-testid="hospital-nursing-tab">
+      <Panel title="Nursing station" icon={HeartPulse}>
+        <AdmissionPicker value={admissionId} onChange={setAdmissionId} />
+        {needAdmission && <p className="text-xs text-slate-500">Select an admitted patient for notes, MAR, fluids and rounds. Shift handover works without one.</p>}
+      </Panel>
+      {loading && !data ? <Spinner /> : (
+        <div className="grid lg:grid-cols-2 gap-4">
+          <Panel title="Nursing notes & vitals" icon={ClipboardList}>
+            <Area label="Note" rows={2} value={note.note} onChange={setNote("note")} />
+            <div className="grid grid-cols-4 gap-2">
+              <F label="BP" value={note.bp} onChange={setNote("bp")} placeholder="120/80" />
+              <F label="Pulse" type="number" value={note.pulse} onChange={setNote("pulse")} />
+              <F label="SpO2 %" type="number" value={note.spo2} onChange={setNote("spo2")} />
+              <F label="Temp °F" type="number" step="0.1" value={note.temperature_f} onChange={setNote("temperature_f")} />
+            </div>
+            <Button size="sm" disabled={needAdmission || !note.note.trim()}
+              onClick={() => post("/hospital/nursing/notes", {
+                admission_id: admissionId, note: note.note,
+                vitals: { bp: opt(note.bp), pulse: num(note.pulse), spo2: num(note.spo2), temperature_f: num(note.temperature_f) },
+              }, "Nursing note saved", reload)}>Save note</Button>
+            {mine(data?.notes || []).slice(0, 8).map((n, i) => (
+              <Row key={idOf(n, "note_id") || i} title={n.patient_name || n.note}
+                sub={[n.patient_name ? n.note : null,
+                  n.vitals && Object.entries(n.vitals).filter(([, v]) => v != null && v !== "")
+                    .map(([k, v]) => `${title(k)} ${v}`).join(" · "),
+                  fmtDT(n.created_at)].filter(Boolean).join(" · ")} />
+            ))}
+            {data && !mine(data.notes).length && <Empty text="No nursing notes yet." />}
+          </Panel>
+
+          <Panel title="Medication administration (MAR)" icon={Syringe}>
+            <div className="grid grid-cols-2 gap-2">
+              <F label="Medicine" value={mar.medicine} onChange={setMar("medicine")} />
+              <F label="Dose" value={mar.dose} onChange={setMar("dose")} placeholder="500mg" />
+              <Sel label="Route" value={mar.route} onChange={setMar("route")}
+                options={["oral", "iv", "im", "sc", "inhalation", "topical", "other"]} />
+              <F label="Scheduled at" type="datetime-local" value={mar.scheduled_at} onChange={setMar("scheduled_at")} />
+            </div>
+            <Button size="sm" disabled={needAdmission || !mar.medicine.trim()}
+              onClick={() => post("/hospital/nursing/mar", {
+                admission_id: admissionId, medicine: mar.medicine, dose: opt(mar.dose),
+                route: mar.route, scheduled_at: opt(mar.scheduled_at), status: "scheduled",
+                notes: opt(mar.notes),
+              }, "Medicine scheduled", reload)}>Schedule medicine</Button>
+            {mine(data?.mar || []).slice(0, 10).map((m, i) => (
+              <Row key={idOf(m, "mar_id") || i}
+                title={`${m.medicine}${m.dose ? ` ${m.dose}` : ""}${m.patient_name ? ` · ${m.patient_name}` : ""}`}
+                sub={[m.route && title(m.route), m.scheduled_at && fmtDT(m.scheduled_at)].filter(Boolean).join(" · ")}
+                right={<>
+                  <StatusBadge status={m.status} />
+                  {m.status === "scheduled" && <>
+                    <Button size="sm" onClick={() => patch(`/hospital/nursing/mar/${idOf(m, "mar_id")}`, { status: "given" }, "Marked given", reload)}>Given</Button>
+                    <Button size="sm" variant="outline" onClick={() => patch(`/hospital/nursing/mar/${idOf(m, "mar_id")}`, { status: "missed" }, "Marked missed", reload)}>Missed</Button>
+                  </>}
+                </>} />
+            ))}
+            {data && !mine(data.mar).length && <Empty text="No medicines scheduled." />}
+          </Panel>
+
+          <Panel title="Fluid balance" icon={Droplets}>
+            <div className="grid grid-cols-2 gap-2">
+              <F label="Intake ml" type="number" value={fluid.intake_ml} onChange={setFluid("intake_ml")} />
+              <F label="Output ml" type="number" value={fluid.output_ml} onChange={setFluid("output_ml")} />
+            </div>
+            <F label="Notes" value={fluid.notes} onChange={setFluid("notes")} />
+            <Button size="sm" disabled={needAdmission}
+              onClick={() => post("/hospital/nursing/fluid", {
+                admission_id: admissionId, intake_ml: num(fluid.intake_ml),
+                output_ml: num(fluid.output_ml), notes: opt(fluid.notes),
+              }, "Fluid chart updated", reload)}>Record fluids</Button>
+            {mine(data?.fluid || []).slice(0, 8).map((f, i) => (
+              <Row key={idOf(f, "fluid_id") || i}
+                title={`In ${f.intake_ml ?? 0} ml · Out ${f.output_ml ?? 0} ml · Balance ${Number(f.intake_ml || 0) - Number(f.output_ml || 0)} ml`}
+                sub={[f.patient_name, f.notes, fmtDT(f.created_at)].filter(Boolean).join(" · ")} />
+            ))}
+            {data && !mine(data.fluid).length && <Empty text="No fluid entries yet." />}
+          </Panel>
+
+          <Panel title="Doctor rounds" icon={Stethoscope}>
+            <F label="Doctor" value={round.doctor_name} onChange={setRound("doctor_name")} />
+            <Area label="Round notes" rows={2} value={round.notes} onChange={setRound("notes")} />
+            <F label="Plan" value={round.plan} onChange={setRound("plan")} />
+            <Button size="sm" disabled={needAdmission}
+              onClick={() => post("/hospital/nursing/rounds", {
+                admission_id: admissionId, doctor_name: opt(round.doctor_name),
+                notes: opt(round.notes), plan: opt(round.plan),
+              }, "Round recorded", reload)}>Record round</Button>
+            {mine(data?.rounds || []).slice(0, 8).map((r, i) => (
+              <Row key={idOf(r, "round_id") || i}
+                title={`${r.doctor_name ? `Dr ${r.doctor_name}` : "Round"}${r.patient_name ? ` · ${r.patient_name}` : ""}`}
+                sub={[r.notes, r.plan && `Plan: ${r.plan}`, fmtDT(r.created_at)].filter(Boolean).join(" · ")} />
+            ))}
+            {data && !mine(data.rounds).length && <Empty text="No rounds recorded." />}
+          </Panel>
+
+          <Panel title="Shift handover" icon={Users} className="lg:col-span-2">
+            <div className="grid sm:grid-cols-4 gap-2">
+              <Sel label="Ward" value={handover.ward_id} onChange={setHandover("ward_id")} placeholder="Select ward"
+                options={(data?.wards || []).map((w) => ({ value: w.ward_id, label: w.name }))} />
+              <Sel label="Shift" value={handover.shift} onChange={setHandover("shift")}
+                options={["morning", "evening", "night"]} />
+              <F label="Patient count" type="number" value={handover.patient_count} onChange={setHandover("patient_count")} />
+              <F label="Handover notes" value={handover.notes} onChange={setHandover("notes")} />
+            </div>
+            <Button size="sm"
+              onClick={() => post("/hospital/nursing/handovers", {
+                ward_id: opt(handover.ward_id), shift: handover.shift,
+                patient_count: num(handover.patient_count), notes: opt(handover.notes),
+              }, "Handover saved", reload)}>Save handover</Button>
+            {(data?.handovers || []).slice(0, 8).map((h, i) => (
+              <Row key={idOf(h, "handover_id") || i}
+                title={`${title(h.shift || "shift")} shift${h.ward_name ? ` · ${h.ward_name}` : ""}`}
+                sub={[h.patient_count != null && `${h.patient_count} patients`, h.notes, fmtDT(h.created_at)]
+                  .filter(Boolean).join(" · ")} />
+            ))}
+            {data && !data.handovers.length && <Empty text="No handovers yet." />}
+          </Panel>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- emergency */
+
+function EmergencyTab() {
+  const [form, set, setForm] = useFormState({
+    patient_name: "", phone: "", triage: "yellow", complaint: "", vitals: "",
+    mlc: false, unknown_patient: false,
+  });
+  const [admitFor, setAdmitFor] = useState(null);
+  const [admit, setAdmit] = useFormState({ bed_id: "", consultant: "", department: "", diagnosis: "", deposit: "" });
+
+  const { data, loading, reload } = useLoad(async () => {
+    const [cases, board] = await settled([getItems("/hospital/emergency"), getData("/hospital/bed-board")]);
+    return { cases: cases || [], beds: (board?.beds || []).filter((b) => b.status === "available") };
+  });
+
+  return (
+    <div className="space-y-4" data-testid="hospital-emergency-tab">
+      <div className="grid lg:grid-cols-5 gap-4">
+        <Panel title="Emergency triage" icon={Siren} className="lg:col-span-2">
+          <div className="grid grid-cols-3 gap-2">
+            {[["red", "Red · critical", "bg-red-600"], ["yellow", "Yellow · urgent", "bg-amber-500"],
+              ["green", "Green · stable", "bg-emerald-600"]].map(([v, label, cls]) => (
+              <button key={v} type="button" onClick={() => set("triage")(v)}
+                className={`rounded-lg py-2 text-sm font-semibold text-white ${cls} ${form.triage === v ? "ring-2 ring-offset-2 ring-slate-700" : "opacity-60"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <F label="Patient name" value={form.patient_name} onChange={set("patient_name")}
+            placeholder={form.unknown_patient ? "Unknown" : "Patient name"} />
+          <F label="Phone" value={form.phone} onChange={set("phone")} />
+          <Area label="Complaint" rows={2} value={form.complaint} onChange={set("complaint")} />
+          <F label="Vitals" value={form.vitals} onChange={set("vitals")} placeholder="BP, pulse, SpO2…" />
+          <div className="flex gap-4">
+            <Check label="MLC case" checked={form.mlc} onChange={set("mlc")} />
+            <Check label="Unknown patient" checked={form.unknown_patient} onChange={set("unknown_patient")} />
+          </div>
+          <Button className="w-full bg-red-600 hover:bg-red-700"
+            disabled={!form.unknown_patient && !form.patient_name.trim()}
+            onClick={async () => {
+              const r = await post("/hospital/emergency/triage", {
+                patient_name: form.unknown_patient ? opt(form.patient_name) || "Unknown" : form.patient_name,
+                phone: opt(form.phone), triage: form.triage, complaint: opt(form.complaint),
+                vitals: form.vitals.trim() ? { note: form.vitals.trim() } : undefined, mlc: !!form.mlc, unknown_patient: !!form.unknown_patient,
+              }, "Emergency case registered", reload);
+              if (r) setForm((f) => ({ ...f, patient_name: "", phone: "", complaint: "", vitals: "", mlc: false, unknown_patient: false }));
+            }}>Register emergency</Button>
+        </Panel>
+
+        <Panel title="Emergency cases" icon={Activity} className="lg:col-span-3"
+          action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+          {loading && !data ? <Spinner /> : !(data?.cases || []).length ? (
+            <Empty text="No emergency cases." />
+          ) : (
+            <div className="space-y-2 max-h-[640px] overflow-y-auto">
+              {data.cases.map((c) => {
+                const cid = idOf(c, "triage_id", "emergency_id", "case_id");
+                return (
+                  <div key={cid}>
+                    <Row title={`${c.patient_name || "Unknown"}${c.mlc ? " · MLC" : ""}`}
+                      sub={[c.complaint, c.phone, typeof c.vitals === "string" ? c.vitals : c.vitals?.note, fmtDT(c.created_at)]
+                        .filter(Boolean).join(" · ")}
+                      right={<>
+                        <StatusBadge status={c.triage} />
+                        <StatusBadge status={c.status || "waiting"} />
+                        <select className="border rounded-md h-9 px-2 text-sm bg-white" value=""
+                          onChange={(e) => {
+                            if (e.target.value)
+                              patch(`/hospital/emergency/${cid}`, { status: e.target.value }, "Case updated", reload);
+                          }}>
+                          <option value="">Update status…</option>
+                          {["waiting", "stabilising", "admitted", "discharged", "referred", "deceased"]
+                            .map((s) => <option key={s} value={s}>{title(s)}</option>)}
+                        </select>
+                        {!["admitted", "discharged", "referred", "deceased"].includes(c.status) && (
+                          <Button size="sm" variant="outline"
+                            onClick={() => setAdmitFor(admitFor === cid ? null : cid)}>Admit</Button>
+                        )}
+                      </>} />
+                    {admitFor === cid && (
+                      <div className="border border-blue-200 rounded-lg p-3 mt-1 space-y-2 bg-blue-50/40">
+                        <div className="grid sm:grid-cols-2 gap-2">
+                          <Sel label="Bed" value={admit.bed_id} onChange={setAdmit("bed_id")} placeholder="Select available bed"
+                            options={(data.beds || []).map((b) => ({ value: b.bed_id, label: `${b.label} · ${formatINR(b.daily_rate)}/day` }))} />
+                          <F label="Consultant" value={admit.consultant} onChange={setAdmit("consultant")} />
+                          <F label="Department" value={admit.department} onChange={setAdmit("department")} />
+                          <F label="Diagnosis" value={admit.diagnosis} onChange={setAdmit("diagnosis")} />
+                          <F label="Deposit ₹" type="number" value={admit.deposit} onChange={setAdmit("deposit")} />
+                        </div>
+                        <Button size="sm" disabled={!admit.bed_id}
+                          onClick={async () => {
+                            const r = await post(`/hospital/emergency/${cid}/admit`, {
+                              bed_id: admit.bed_id, consultant: opt(admit.consultant),
+                              department: opt(admit.department), diagnosis: opt(admit.diagnosis),
+                              deposit: Number(admit.deposit || 0),
+                            }, "Patient admitted from emergency", reload);
+                            if (r) setAdmitFor(null);
+                          }}>Admit to bed</Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------------- OT */
+
+function OtTab() {
+  const [form, set, setForm] = useFormState({
+    patient_name: "", admission_id: "", procedure: "", surgeon: "", anesthetist: "",
+    scheduled_at: "", ot_room: "", team: "",
+  });
+  const [selected, setSelected] = useState(null);
+  const [update, setUpdate] = useFormState({
+    status: "", anesthesia_notes: "", intraop_notes: "", implants: "", consumables: "",
+  });
+  const [checklist, setChecklist] = useState({ consent: false, site_marked: false, antibiotic: false, counts_correct: false });
+
+  const { data, loading, reload } = useLoad(() => getItems("/hospital/ot/bookings"));
+  const bookings = data || [];
+
+  const openUpdate = (b) => {
+    setSelected(b);
+    setUpdate("status")(b.status || "scheduled");
+    setChecklist({
+      consent: !!b.checklist?.consent, site_marked: !!b.checklist?.site_marked,
+      antibiotic: !!b.checklist?.antibiotic, counts_correct: !!b.checklist?.counts_correct,
+    });
   };
 
-  if (loading) return <div className="flex justify-center py-16"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div>;
+  return (
+    <div className="space-y-4" data-testid="hospital-ot-tab">
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Book operation theatre" icon={Scissors}>
+          <AdmissionPicker label="Admitted patient (optional)" value={form.admission_id}
+            onChange={set("admission_id")} />
+          <F label="Patient name" value={form.patient_name} onChange={set("patient_name")} />
+          <F label="Procedure" value={form.procedure} onChange={set("procedure")} placeholder="e.g. LSCS, Appendicectomy" />
+          <div className="grid grid-cols-2 gap-2">
+            <F label="Surgeon" value={form.surgeon} onChange={set("surgeon")} />
+            <F label="Anesthetist" value={form.anesthetist} onChange={set("anesthetist")} />
+            <F label="Scheduled at" type="datetime-local" value={form.scheduled_at} onChange={set("scheduled_at")} />
+            <F label="OT room" value={form.ot_room} onChange={set("ot_room")} placeholder="OT-1" />
+          </div>
+          <F label="Team (comma separated)" value={form.team} onChange={set("team")} />
+          <Button className="w-full" disabled={!form.procedure.trim() || (!form.patient_name.trim() && !form.admission_id)}
+            onClick={async () => {
+              const r = await post("/hospital/ot/bookings", {
+                patient_name: opt(form.patient_name), admission_id: opt(form.admission_id),
+                procedure: form.procedure, surgeon: opt(form.surgeon),
+                anesthetist: opt(form.anesthetist), scheduled_at: opt(form.scheduled_at),
+                ot_room: opt(form.ot_room), team: parseList(form.team),
+              }, "OT booked", reload);
+              if (r) setForm((f) => ({ ...f, patient_name: "", procedure: "", team: "" }));
+            }}>Book OT</Button>
+        </Panel>
+
+        <Panel title="OT schedule" icon={Scissors}
+          action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+          {loading && !data ? <Spinner /> : !bookings.length ? (
+            <Empty text="No OT bookings yet." />
+          ) : (
+            <div className="space-y-2 max-h-[560px] overflow-y-auto">
+              {bookings.map((b) => (
+                <Row key={idOf(b, "booking_id")}
+                  title={`${b.procedure || "Procedure"} · ${b.patient_name || "Patient"}`}
+                  sub={[b.surgeon && `Surgeon ${b.surgeon}`, b.anesthetist && `Anesthetist ${b.anesthetist}`,
+                    b.ot_room, b.scheduled_at && fmtDT(b.scheduled_at)].filter(Boolean).join(" · ")}
+                  right={<>
+                    <StatusBadge status={b.status || "scheduled"} />
+                    <Button size="sm" variant="outline" onClick={() => openUpdate(b)}>Update</Button>
+                  </>} />
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {selected && (
+        <Panel title={`OT record · ${selected.procedure || ""} · ${selected.patient_name || ""}`} icon={ClipboardList}
+          action={<Button variant="ghost" size="sm" onClick={() => setSelected(null)}>Close</Button>}>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <Sel label="Status" value={update.status} onChange={setUpdate("status")}
+              options={["scheduled", "in_progress", "completed", "cancelled"]} />
+            <div>
+              <div className="text-xs font-medium text-slate-500 mb-1">Safety checklist</div>
+              <div className="grid grid-cols-2">
+                {[["consent", "Consent taken"], ["site_marked", "Site marked"],
+                  ["antibiotic", "Antibiotic given"], ["counts_correct", "Counts correct"]].map(([k, label]) => (
+                  <Check key={k} label={label} checked={checklist[k]}
+                    onChange={(v) => setChecklist((c) => ({ ...c, [k]: v }))} />
+                ))}
+              </div>
+            </div>
+            <Area label="Anesthesia notes" rows={2} value={update.anesthesia_notes} onChange={setUpdate("anesthesia_notes")} />
+            <Area label="Intra-op notes" rows={2} value={update.intraop_notes} onChange={setUpdate("intraop_notes")} />
+            <F label="Implants (comma separated)" value={update.implants} onChange={setUpdate("implants")} />
+            <F label="Consumables (comma separated)" value={update.consumables} onChange={setUpdate("consumables")} />
+          </div>
+          <Button size="sm"
+            onClick={async () => {
+              const r = await patch(`/hospital/ot/bookings/${idOf(selected, "booking_id")}`, {
+                status: opt(update.status), anesthesia_notes: opt(update.anesthesia_notes),
+                intraop_notes: opt(update.intraop_notes),
+                implants: parseList(update.implants), consumables: parseList(update.consumables),
+                checklist,
+              }, "OT record updated", reload);
+              if (r) setSelected(null);
+            }}>Save OT record</Button>
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+/* --------------------------------------------------------- lab & radiology */
+
+function LabTab() {
+  const [form, set] = useFormState({ patient_id: "", admission_id: "", test_name: "", priority: "routine", notes: "" });
+  const [statusFilter, setStatusFilter] = useState("");
+  const [selected, setSelected] = useState(null);
+  const [result, setResult] = useFormState({ status: "completed", result: "", parameters: "", signed_off_by: "", notify_whatsapp: true });
+
+  const { data, loading, reload } = useLoad(
+    () => getItems("/hospital/lab/orders", statusFilter ? { status: statusFilter } : {}),
+    [statusFilter]
+  );
+  const orders = data || [];
+
+  return (
+    <div className="space-y-4" data-testid="hospital-lab-tab">
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Order lab test" icon={FlaskConical}>
+          <PatientPicker value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+          <AdmissionPicker label="Admission (if IPD, optional)" value={form.admission_id} onChange={set("admission_id")} />
+          <F label="Test name" value={form.test_name} onChange={set("test_name")} placeholder="e.g. CBC, HbA1c, LFT" />
+          <Sel label="Priority" value={form.priority} onChange={set("priority")} options={["routine", "urgent", "stat"]} />
+          <F label="Notes" value={form.notes} onChange={set("notes")} />
+          <Button className="w-full" disabled={!form.test_name.trim() || (!form.patient_id && !form.admission_id)}
+            onClick={() => post("/hospital/lab/orders", {
+              patient_id: opt(form.patient_id), admission_id: opt(form.admission_id),
+              test_name: form.test_name, priority: form.priority, notes: opt(form.notes),
+            }, "Lab test ordered", reload)}>Order test</Button>
+        </Panel>
+
+        <Panel title="Lab orders" icon={FlaskConical}
+          action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+          <Sel label="Filter by status" value={statusFilter} onChange={setStatusFilter} placeholder="All statuses"
+            options={["ordered", "sample_collected", "processing", "completed", "critical", "cancelled"]} />
+          {loading && !data ? <Spinner /> : !orders.length ? (
+            <Empty text="No lab orders." />
+          ) : (
+            <div className="space-y-2 max-h-[560px] overflow-y-auto">
+              {orders.map((o) => (
+                <Row key={idOf(o, "order_id", "lab_order_id")}
+                  title={`${o.test_name || "Test"} · ${o.patient_name || "Patient"}`}
+                  sub={[o.priority && title(o.priority), o.result, fmtDT(o.created_at)].filter(Boolean).join(" · ")}
+                  right={<>
+                    <StatusBadge status={o.status || "ordered"} />
+                    <Button size="sm" variant="outline" onClick={() => setSelected(o)}>Result</Button>
+                    {o.patient_id && ["completed", "critical"].includes(o.status) && (
+                      <Button size="sm" variant="ghost" title="WhatsApp report ready"
+                        onClick={() => notifyWhatsApp(o.patient_id, "report_ready")}>
+                        <MessageCircle className="w-4 h-4" />
+                      </Button>
+                    )}
+                  </>}>
+                  {(o.parameters || []).length > 0 && (
+                    <div className="mt-1.5 space-y-0.5">
+                      {o.parameters.map((p, i) => {
+                        const abnormal = (p.ref_low != null && Number(p.value) < Number(p.ref_low)) ||
+                          (p.ref_high != null && Number(p.value) > Number(p.ref_high));
+                        return (
+                          <div key={i} className={`text-xs ${abnormal ? "text-red-600 font-semibold" : "text-slate-600"}`}>
+                            {p.name}: {p.value} {p.unit || ""}
+                            {(p.ref_low != null || p.ref_high != null) && ` (ref ${p.ref_low ?? "—"}–${p.ref_high ?? "—"})`}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Row>
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {selected && (
+        <Panel title={`Lab result · ${selected.test_name || ""} · ${selected.patient_name || ""}`} icon={ClipboardList}
+          action={<Button variant="ghost" size="sm" onClick={() => setSelected(null)}>Close</Button>}>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <Sel label="Status" value={result.status} onChange={setResult("status")}
+              options={["ordered", "sample_collected", "processing", "completed", "critical", "cancelled"]} />
+            <F label="Signed off by" value={result.signed_off_by} onChange={setResult("signed_off_by")} />
+            <Area label="Result summary" rows={2} value={result.result} onChange={setResult("result")} />
+            <Area label="Parameters — one per line: name | value | unit | ref low | ref high" rows={3}
+              value={result.parameters} onChange={setResult("parameters")}
+              placeholder={"Hemoglobin | 11.2 | g/dL | 13 | 17"} />
+          </div>
+          <Check label="Notify patient on WhatsApp when report is ready"
+            checked={result.notify_whatsapp} onChange={setResult("notify_whatsapp")} />
+          <div className="flex flex-wrap gap-2">
+            {["sample_collected", "processing"].map((s) => (
+              <Button key={s} size="sm" variant="outline"
+                onClick={() => patch(`/hospital/lab/orders/${idOf(selected, "order_id", "lab_order_id")}`,
+                  { status: s }, `Marked ${title(s)}`, reload)}>{title(s)}</Button>
+            ))}
+            <Button size="sm"
+              onClick={async () => {
+                const parameters = String(result.parameters || "").split("\n").map((l) => l.trim()).filter(Boolean)
+                  .map((line) => {
+                    const [name, value, unit, ref_low, ref_high] = line.split("|").map((x) => (x || "").trim());
+                    return { name, value: opt(value), unit: opt(unit), ref_low: num(ref_low), ref_high: num(ref_high) };
+                  });
+                const r = await patch(`/hospital/lab/orders/${idOf(selected, "order_id", "lab_order_id")}`, {
+                  status: result.status, result: opt(result.result), parameters,
+                  signed_off_by: opt(result.signed_off_by), notify_whatsapp: !!result.notify_whatsapp,
+                }, "Lab result saved", reload);
+                if (r) setSelected(null);
+              }}>Save result</Button>
+          </div>
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+function RadiologyTab() {
+  const [form, set] = useFormState({
+    patient_id: "", admission_id: "", modality: "X-ray", test_name: "", priority: "routine", notes: "",
+  });
+  const [statusFilter, setStatusFilter] = useState("");
+  const [selected, setSelected] = useState(null);
+  const [report, setReport] = useFormState({ status: "reported", report: "", signed_off_by: "", notify_whatsapp: true });
+
+  const { data, loading, reload } = useLoad(
+    () => getItems("/hospital/radiology/orders", statusFilter ? { status: statusFilter } : {}),
+    [statusFilter]
+  );
+  const orders = data || [];
+
+  return (
+    <div className="space-y-4" data-testid="hospital-radiology-tab">
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Order imaging" icon={Scan}>
+          <PatientPicker value={form.patient_id} onChange={(id) => set("patient_id")(id)} />
+          <AdmissionPicker label="Admission (if IPD, optional)" value={form.admission_id} onChange={set("admission_id")} />
+          <div className="grid grid-cols-2 gap-2">
+            <Sel label="Modality" value={form.modality} onChange={set("modality")}
+              options={["X-ray", "CT", "MRI", "Ultrasound", "Other"]} />
+            <Sel label="Priority" value={form.priority} onChange={set("priority")} options={["routine", "urgent", "stat"]} />
+          </div>
+          <F label="Study / test name" value={form.test_name} onChange={set("test_name")} placeholder="e.g. Chest PA, CT Head" />
+          <F label="Notes" value={form.notes} onChange={set("notes")} />
+          <Button className="w-full" disabled={!form.test_name.trim() || (!form.patient_id && !form.admission_id)}
+            onClick={() => post("/hospital/radiology/orders", {
+              patient_id: opt(form.patient_id), admission_id: opt(form.admission_id),
+              modality: form.modality, test_name: form.test_name,
+              priority: form.priority, notes: opt(form.notes),
+            }, "Imaging ordered", reload)}>Order imaging</Button>
+        </Panel>
+
+        <Panel title="Radiology orders" icon={Scan}
+          action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+          <Sel label="Filter by status" value={statusFilter} onChange={setStatusFilter} placeholder="All statuses"
+            options={["scheduled", "done", "reported", "cancelled"]} />
+          {loading && !data ? <Spinner /> : !orders.length ? (
+            <Empty text="No radiology orders." />
+          ) : (
+            <div className="space-y-2 max-h-[560px] overflow-y-auto">
+              {orders.map((o) => (
+                <Row key={idOf(o, "order_id", "radiology_order_id")}
+                  title={`${o.modality || ""} ${o.test_name || ""} · ${o.patient_name || "Patient"}`}
+                  sub={[o.report, fmtDT(o.created_at)].filter(Boolean).join(" · ")}
+                  right={<>
+                    <StatusBadge status={o.status || "scheduled"} />
+                    <Button size="sm" variant="outline" onClick={() => setSelected(o)}>Report</Button>
+                    {o.patient_id && o.status === "reported" && (
+                      <Button size="sm" variant="ghost" title="WhatsApp report ready"
+                        onClick={() => notifyWhatsApp(o.patient_id, "report_ready")}>
+                        <MessageCircle className="w-4 h-4" />
+                      </Button>
+                    )}
+                  </>} />
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {selected && (
+        <Panel title={`Report · ${selected.modality || ""} ${selected.test_name || ""}`} icon={ClipboardList}
+          action={<Button variant="ghost" size="sm" onClick={() => setSelected(null)}>Close</Button>}>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <Sel label="Status" value={report.status} onChange={setReport("status")}
+              options={["scheduled", "done", "reported", "cancelled"]} />
+            <F label="Signed off by (radiologist)" value={report.signed_off_by} onChange={setReport("signed_off_by")} />
+          </div>
+          <Area label="Report" rows={4} value={report.report} onChange={setReport("report")} />
+          <Check label="Notify patient on WhatsApp when report is ready"
+            checked={report.notify_whatsapp} onChange={setReport("notify_whatsapp")} />
+          <Button size="sm"
+            onClick={async () => {
+              const r = await patch(`/hospital/radiology/orders/${idOf(selected, "order_id", "radiology_order_id")}`, {
+                status: report.status, report: opt(report.report),
+                signed_off_by: opt(report.signed_off_by), notify_whatsapp: !!report.notify_whatsapp,
+              }, "Radiology report saved", reload);
+              if (r) setSelected(null);
+            }}>Save report</Button>
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+/* ----------------------------------------------------------------- pharmacy */
+
+function PharmacyTab() {
+  const { data, loading, reload } = useLoad(() =>
+    getItems("/pharmacy/prescriptions/pending", { days: 3 }));
+  const pending = data || [];
+  return (
+    <div className="space-y-4" data-testid="hospital-pharmacy-tab">
+      <Panel title="Pharmacy" icon={Pill}
+        action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+        <p className="text-sm text-slate-600">
+          {pending.length} prescription{pending.length === 1 ? "" : "s"} waiting to be dispensed.
+          Stock, dispensing and pharmacy billing live in the Pharmacy module.
+        </p>
+        <Link to="/pharmacy">
+          <Button><Pill className="w-4 h-4 mr-1" /> Open Pharmacy</Button>
+        </Link>
+      </Panel>
+      <Panel title="Pending prescriptions" icon={ClipboardList}>
+        {loading && !data ? <Spinner /> : !pending.length ? (
+          <Empty text="No prescriptions waiting — OPD e-prescriptions appear here." />
+        ) : pending.map((rx, i) => (
+          <Row key={rx.prescription_id || i}
+            title={rx.patient_name || "Patient"}
+            sub={[rx.doctor_name, rx.date, rx.diagnosis].filter(Boolean).join(" · ")}
+            right={<Link to="/pharmacy"><Button size="sm" variant="outline">Dispense</Button></Link>}>
+            <div className="flex flex-wrap gap-1.5 mt-1.5">
+              {(rx.items || []).map((it, idx) => (
+                <Badge key={idx} variant="outline">
+                  {it.name}{it.requested_quantity ? ` ×${it.requested_quantity}` : ""}
+                </Badge>
+              ))}
+            </div>
+          </Row>
+        ))}
+      </Panel>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- inventory */
+
+function InventoryTab() {
+  const [item, setItem] = useFormState({ name: "", category: "", unit: "units", reorder_level: "" });
+  const [stock, setStock] = useFormState({ item_id: "", batch: "", expiry_date: "", quantity: "", store: "main" });
+  const [issue, setIssue] = useFormState({ item_id: "", quantity: "", department: "", store: "main" });
+  const [indent, setIndent] = useFormState({ department: "", item_id: "", quantity: "", status: "pending" });
+  const [po, setPo] = useFormState({ supplier: "", status: "ordered" });
+  const [poRows, setPoRows] = useState([{ item_id: "", quantity: "", unit_price: "" }]);
+  const [grn, setGrn] = useFormState({ po_id: "", item_id: "", batch: "", expiry_date: "", quantity: "", store: "main" });
+
+  const { data, loading, reload } = useLoad(async () => {
+    const [items, stockRows, indents, pos, alerts] = await settled([
+      getItems("/hospital/inventory/items"), getItems("/hospital/inventory/stock"),
+      getItems("/hospital/inventory/indents"), getItems("/hospital/inventory/purchase-orders"),
+      getData("/hospital/inventory/alerts"),
+    ]);
+    return {
+      items: items || [], stock: stockRows || [], indents: indents || [],
+      pos: pos || [], alerts: alerts || { low_stock: [], expiring: [] },
+    };
+  });
+  const items = data?.items || [];
+  const itemOptions = items.map((i) => ({ value: idOf(i, "item_id"), label: i.name }));
+  const itemName = (id) => items.find((i) => idOf(i, "item_id") === id)?.name || "";
+
+  return (
+    <div className="space-y-4" data-testid="hospital-inventory-tab">
+      {((data?.alerts?.low_stock || []).length > 0 || (data?.alerts?.expiring || []).length > 0) && (
+        <Card className="border-amber-200 bg-amber-50/50">
+          <CardContent className="p-4 space-y-1 text-sm">
+            <div className="font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600" /> Inventory alerts
+            </div>
+            {(data.alerts.low_stock || []).map((a, i) => (
+              <div key={`low-${i}`}>Low stock: {a.name || a.item_name} — {a.quantity ?? a.total_stock ?? 0} left
+                {a.reorder_level != null ? ` (reorder at ${a.reorder_level})` : ""}</div>
+            ))}
+            {(data.alerts.expiring || []).map((a, i) => (
+              <div key={`exp-${i}`}>Expiring: {a.name || a.item_name} batch {a.batch || "—"} on {fmtD(a.expiry_date)}</div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+      {loading && !data ? <Spinner /> : (
+        <div className="grid lg:grid-cols-2 gap-4">
+          <Panel title="Items" icon={Boxes}>
+            <div className="grid grid-cols-2 gap-2">
+              <F label="Item name" value={item.name} onChange={setItem("name")} />
+              <F label="Category" value={item.category} onChange={setItem("category")} placeholder="Consumable / Drug / Linen" />
+              <F label="Unit" value={item.unit} onChange={setItem("unit")} />
+              <F label="Reorder level" type="number" value={item.reorder_level} onChange={setItem("reorder_level")} />
+            </div>
+            <Button size="sm" disabled={!item.name.trim()}
+              onClick={() => post("/hospital/inventory/items", {
+                name: item.name, category: opt(item.category), unit: opt(item.unit),
+                reorder_level: num(item.reorder_level),
+              }, "Item added", reload)}>Add item</Button>
+            {!items.length ? <Empty text="No inventory items yet." /> : items.slice(0, 20).map((i) => (
+              <Row key={idOf(i, "item_id")} title={i.name}
+                sub={[i.category, i.unit, i.reorder_level != null && `reorder at ${i.reorder_level}`]
+                  .filter(Boolean).join(" · ")}
+                right={(i.total_stock ?? i.stock ?? i.quantity) != null
+                  ? <Badge variant="outline">{i.total_stock ?? i.stock ?? i.quantity} in stock</Badge> : null} />
+            ))}
+          </Panel>
+
+          <Panel title="Stock (batch & expiry)" icon={Boxes}>
+            <Sel label="Item" value={stock.item_id} onChange={setStock("item_id")} options={itemOptions} placeholder="Select item" />
+            <div className="grid grid-cols-2 gap-2">
+              <F label="Batch" value={stock.batch} onChange={setStock("batch")} />
+              <F label="Expiry date" type="date" value={stock.expiry_date} onChange={setStock("expiry_date")} />
+              <F label="Quantity" type="number" value={stock.quantity} onChange={setStock("quantity")} />
+              <F label="Store" value={stock.store} onChange={setStock("store")} />
+            </div>
+            <Button size="sm" disabled={!stock.item_id || !Number(stock.quantity)}
+              onClick={() => post("/hospital/inventory/stock", {
+                item_id: stock.item_id, batch: opt(stock.batch), expiry_date: opt(stock.expiry_date),
+                quantity: Number(stock.quantity), store: opt(stock.store),
+              }, "Stock added", reload)}>Add stock</Button>
+            {!(data?.stock || []).length ? <Empty text="No stock entries." /> :
+              data.stock.slice(0, 15).map((s, i) => (
+                <Row key={idOf(s, "stock_id") || i}
+                  title={`${s.item_name || s.name || itemName(s.item_id) || "Item"} · ${s.quantity ?? 0}`}
+                  sub={[s.batch && `Batch ${s.batch}`, s.expiry_date && `expires ${fmtD(s.expiry_date)}`, s.store]
+                    .filter(Boolean).join(" · ")} />
+              ))}
+          </Panel>
+
+          <Panel title="Issue to department" icon={ClipboardList}>
+            <Sel label="Item" value={issue.item_id} onChange={setIssue("item_id")} options={itemOptions} placeholder="Select item" />
+            <div className="grid grid-cols-3 gap-2">
+              <F label="Quantity" type="number" value={issue.quantity} onChange={setIssue("quantity")} />
+              <F label="Department" value={issue.department} onChange={setIssue("department")} />
+              <F label="Store" value={issue.store} onChange={setIssue("store")} />
+            </div>
+            <Button size="sm" disabled={!issue.item_id || !Number(issue.quantity)}
+              onClick={() => post("/hospital/inventory/issue", {
+                item_id: issue.item_id, quantity: Number(issue.quantity),
+                department: opt(issue.department), store: opt(issue.store),
+              }, "Stock issued", reload)}>Issue stock</Button>
+            <div className="border-t pt-3 space-y-2">
+              <div className="text-sm font-semibold">Indent request</div>
+              <Sel label="Item" value={indent.item_id} onChange={setIndent("item_id")} options={itemOptions} placeholder="Select item" />
+              <div className="grid grid-cols-3 gap-2">
+                <F label="Department" value={indent.department} onChange={setIndent("department")} />
+                <F label="Quantity" type="number" value={indent.quantity} onChange={setIndent("quantity")} />
+                <Sel label="Status" value={indent.status} onChange={setIndent("status")}
+                  options={["pending", "approved", "issued", "rejected"]} />
+              </div>
+              <Button size="sm" variant="outline" disabled={!indent.item_id || !Number(indent.quantity)}
+                onClick={() => post("/hospital/inventory/indents", {
+                  department: opt(indent.department), item_id: indent.item_id,
+                  quantity: Number(indent.quantity), status: indent.status,
+                }, "Indent raised", reload)}>Raise indent</Button>
+              {(data?.indents || []).slice(0, 8).map((x, i) => (
+                <Row key={idOf(x, "indent_id") || i}
+                  title={`${x.item_name || itemName(x.item_id) || "Item"} × ${x.quantity ?? ""}`}
+                  sub={x.department}
+                  right={<StatusBadge status={x.status} />} />
+              ))}
+            </div>
+          </Panel>
+
+          <Panel title="Purchase orders & GRN" icon={Receipt}>
+            <F label="Supplier" value={po.supplier} onChange={setPo("supplier")} />
+            {poRows.map((row, i) => (
+              <div key={i} className="grid grid-cols-3 gap-2">
+                <Sel label={i === 0 ? "Item" : ""} value={row.item_id} options={itemOptions} placeholder="Select item"
+                  onChange={(v) => setPoRows((rows) => rows.map((r, j) => (j === i ? { ...r, item_id: v } : r)))} />
+                <F label={i === 0 ? "Qty" : ""} type="number" value={row.quantity}
+                  onChange={(v) => setPoRows((rows) => rows.map((r, j) => (j === i ? { ...r, quantity: v } : r)))} />
+                <F label={i === 0 ? "₹ unit price" : ""} type="number" value={row.unit_price}
+                  onChange={(v) => setPoRows((rows) => rows.map((r, j) => (j === i ? { ...r, unit_price: v } : r)))} />
+              </div>
+            ))}
+            <div className="flex gap-2">
+              <Button size="sm" variant="ghost"
+                onClick={() => setPoRows((rows) => [...rows, { item_id: "", quantity: "", unit_price: "" }])}>
+                + Item row
+              </Button>
+              <Button size="sm" disabled={!po.supplier.trim() || !poRows.some((r) => r.item_id)}
+                onClick={() => post("/hospital/inventory/purchase-orders", {
+                  supplier: po.supplier, status: po.status,
+                  items: poRows.filter((r) => r.item_id).map((r) => ({
+                    item_id: r.item_id, quantity: Number(r.quantity || 0), unit_price: Number(r.unit_price || 0),
+                  })),
+                }, "Purchase order created", reload)}>Create PO</Button>
+            </div>
+            {(data?.pos || []).slice(0, 10).map((p, i) => (
+              <Row key={idOf(p, "po_id", "purchase_order_id") || i}
+                title={p.supplier || "Supplier"}
+                sub={[(p.items || []).map((x) => `${x.item_name || itemName(x.item_id) || "Item"} ×${x.quantity}`).join(", "),
+                  fmtD(p.created_at)].filter(Boolean).join(" · ")}
+                right={<StatusBadge status={p.status} />} />
+            ))}
+            {data && !data.pos.length && <Empty text="No purchase orders yet." />}
+            <div className="border-t pt-3 space-y-2">
+              <div className="text-sm font-semibold">Receive goods (GRN)</div>
+              <Sel label="Purchase order" value={grn.po_id} onChange={setGrn("po_id")} placeholder="Select PO"
+                options={(data?.pos || []).map((p) => ({
+                  value: idOf(p, "po_id", "purchase_order_id"),
+                  label: `${p.supplier || "Supplier"} · ${fmtD(p.created_at)}`,
+                }))} />
+              <Sel label="Item received" value={grn.item_id} onChange={setGrn("item_id")} options={itemOptions} placeholder="Select item" />
+              <div className="grid grid-cols-2 gap-2">
+                <F label="Batch" value={grn.batch} onChange={setGrn("batch")} />
+                <F label="Expiry date" type="date" value={grn.expiry_date} onChange={setGrn("expiry_date")} />
+                <F label="Quantity" type="number" value={grn.quantity} onChange={setGrn("quantity")} />
+                <F label="Store" value={grn.store} onChange={setGrn("store")} />
+              </div>
+              <Button size="sm" variant="outline" disabled={!grn.po_id || !grn.item_id || !Number(grn.quantity)}
+                onClick={() => post(`/hospital/inventory/purchase-orders/${grn.po_id}/grn`, {
+                  received: [{
+                    item_id: grn.item_id, batch: opt(grn.batch), expiry_date: opt(grn.expiry_date),
+                    quantity: Number(grn.quantity), store: opt(grn.store),
+                  }],
+                }, "Goods received into stock", reload)}>Record GRN</Button>
+            </div>
+          </Panel>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------- billing & insurance */
+
+function BillingTab({ go }) {
+  const [admissionId, setAdmissionId] = useState("");
+  const [tariff, setTariff] = useFormState({ name: "", category: "", price: "", gst_pct: "", department: "" });
+  const [pkg, setPkg] = useFormState({ name: "", price: "", gst_pct: "", items: "" });
+  const { data, loading, reload } = useLoad(async () => {
+    const [tariffs, packages, mis] = await settled([
+      getItems("/hospital/tariffs"), getItems("/hospital/packages"),
+      getData("/hospital/mis", { days: 30 }),
+    ]);
+    return { tariffs: tariffs || [], packages: packages || [], mis };
+  });
+
+  return (
+    <div className="space-y-4" data-testid="hospital-billing-tab">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Kpi label="Collections (30d)" icon={IndianRupee} value={formatINR(data?.mis?.collections?.total || 0)} />
+        <Kpi label="Outstanding dues" icon={Receipt} value={formatINR(data?.mis?.dues_total || 0)} />
+        <Kpi label="Tariff items" icon={ClipboardList} value={(data?.tariffs || []).length} />
+        <Kpi label="Packages" icon={Boxes} value={(data?.packages || []).length} />
+      </div>
+      <Panel title="IPD bill — deposits, payments, discount, refund, finalise" icon={Receipt}
+        action={<Button size="sm" variant="outline" onClick={() => go("insurance")}>
+          <ShieldCheck className="w-4 h-4 mr-1" /> Insurance claims
+        </Button>}>
+        <AdmissionPicker label="Admission (admitted or discharged)" value={admissionId}
+          onChange={setAdmissionId} status="" />
+        <BillPanel admissionId={admissionId} />
+      </Panel>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Tariff master" icon={ClipboardList}>
+          <div className="grid grid-cols-2 gap-2">
+            <F label="Service / item name" value={tariff.name} onChange={setTariff("name")} />
+            <F label="Category" value={tariff.category} onChange={setTariff("category")} placeholder="Room / OT / Lab…" />
+            <F label="Price ₹" type="number" value={tariff.price} onChange={setTariff("price")} />
+            <F label="GST %" type="number" value={tariff.gst_pct} onChange={setTariff("gst_pct")} />
+            <F label="Department" value={tariff.department} onChange={setTariff("department")} />
+          </div>
+          <Button size="sm" disabled={!tariff.name.trim() || tariff.price === ""}
+            onClick={() => post("/hospital/tariffs", {
+              name: tariff.name, category: opt(tariff.category), price: Number(tariff.price),
+              gst_pct: num(tariff.gst_pct), department: opt(tariff.department),
+            }, "Tariff added", reload)}>Add tariff</Button>
+          {loading && !data ? <Spinner /> : !(data?.tariffs || []).length ? (
+            <Empty text="No tariffs yet — add room, OT, lab and procedure charges." />
+          ) : (
+            <div className="max-h-80 overflow-y-auto space-y-2">
+              {data.tariffs.map((t) => (
+                <Row key={idOf(t, "tariff_id")} title={t.name}
+                  sub={[t.category, t.department, t.gst_pct ? `GST ${t.gst_pct}%` : null].filter(Boolean).join(" · ")}
+                  right={<strong className="text-sm">{formatINR(t.price)}</strong>} />
+              ))}
+            </div>
+          )}
+        </Panel>
+
+        <Panel title="Packages" icon={Boxes}>
+          <div className="grid grid-cols-2 gap-2">
+            <F label="Package name" value={pkg.name} onChange={setPkg("name")} placeholder="e.g. Normal delivery package" />
+            <F label="Price ₹" type="number" value={pkg.price} onChange={setPkg("price")} />
+            <F label="GST %" type="number" value={pkg.gst_pct} onChange={setPkg("gst_pct")} />
+          </div>
+          <Area label="Included items (comma separated)" rows={2} value={pkg.items} onChange={setPkg("items")}
+            placeholder="Room 2 days, OT, anesthesia, medicines" />
+          <Button size="sm" disabled={!pkg.name.trim() || pkg.price === ""}
+            onClick={() => post("/hospital/packages", {
+              name: pkg.name, price: Number(pkg.price), gst_pct: num(pkg.gst_pct),
+              items: parseList(pkg.items),
+            }, "Package added", reload)}>Add package</Button>
+          {loading && !data ? <Spinner /> : !(data?.packages || []).length ? (
+            <Empty text="No packages yet." />
+          ) : data.packages.map((p) => (
+            <Row key={idOf(p, "package_id")} title={p.name}
+              sub={(p.items || []).map((i) => (typeof i === "string" ? i : i.name || i.description)).filter(Boolean).join(", ")}
+              right={<strong className="text-sm">{formatINR(p.price)}</strong>} />
+          ))}
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+function InsuranceTab() {
+  const [form, set] = useFormState({
+    admission_id: "", insurer: "", policy_number: "", preauth_amount: "", status: "preauth_requested",
+  });
+  const [selected, setSelected] = useState(null);
+  const [update, setUpdate] = useFormState({ status: "", approved_amount: "", settled_amount: "", notes: "" });
+
+  const { data, loading, reload } = useLoad(async () => {
+    const [claims, mis] = await settled([
+      getItems("/hospital/insurance/claims"), getData("/hospital/mis", { days: 30 }),
+    ]);
+    return { claims: claims || [], mis };
+  });
+  const claims = data?.claims || [];
+
+  return (
+    <div className="space-y-4" data-testid="hospital-insurance-tab">
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="New insurance / TPA claim" icon={ShieldCheck}>
+          <AdmissionPicker label="Admission" value={form.admission_id} onChange={set("admission_id")} status="" />
+          <F label="Insurer / TPA" value={form.insurer} onChange={set("insurer")} />
+          <F label="Policy number" value={form.policy_number} onChange={set("policy_number")} />
+          <div className="grid grid-cols-2 gap-2">
+            <F label="Pre-auth amount ₹" type="number" value={form.preauth_amount} onChange={set("preauth_amount")} />
+            <Sel label="Status" value={form.status} onChange={set("status")}
+              options={["preauth_requested", "preauth_approved", "query", "denied", "submitted", "settled"]} />
+          </div>
+          <Button className="w-full" disabled={!form.admission_id || !form.insurer.trim()}
+            onClick={() => post("/hospital/insurance/claims", {
+              admission_id: form.admission_id, insurer: form.insurer,
+              policy_number: opt(form.policy_number), preauth_amount: num(form.preauth_amount),
+              status: form.status,
+            }, "Claim created", reload)}>Create claim</Button>
+          <div className="border-t pt-3">
+            <div className="text-sm font-semibold mb-2">Payer mix (30 days)</div>
+            <AmountList value={data?.mis?.payer_mix} empty="No payer data yet." />
+          </div>
+        </Panel>
+
+        <Panel title="Claims" icon={ShieldCheck}
+          action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+          {loading && !data ? <Spinner /> : !claims.length ? (
+            <Empty text="No insurance claims yet." />
+          ) : (
+            <div className="space-y-2 max-h-[560px] overflow-y-auto">
+              {claims.map((c) => (
+                <Row key={idOf(c, "claim_id")}
+                  title={`${c.insurer || "Insurer"}${c.patient_name ? ` · ${c.patient_name}` : ""}`}
+                  sub={[c.policy_number && `Policy ${c.policy_number}`,
+                    c.preauth_amount != null && `Pre-auth ${formatINR(c.preauth_amount)}`,
+                    c.approved_amount != null && `Approved ${formatINR(c.approved_amount)}`,
+                    c.settled_amount != null && `Settled ${formatINR(c.settled_amount)}`,
+                    fmtD(c.created_at)].filter(Boolean).join(" · ")}
+                  right={<>
+                    <StatusBadge status={c.status} />
+                    <Button size="sm" variant="outline"
+                      onClick={() => { setSelected(c); setUpdate("status")(c.status || ""); }}>Update</Button>
+                  </>} />
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {selected && (
+        <Panel title={`Claim · ${selected.insurer || ""}`} icon={ClipboardList}
+          action={<Button variant="ghost" size="sm" onClick={() => setSelected(null)}>Close</Button>}>
+          <div className="grid sm:grid-cols-4 gap-2">
+            <Sel label="Status" value={update.status} onChange={setUpdate("status")}
+              options={["preauth_requested", "preauth_approved", "query", "denied", "submitted", "settled"]} />
+            <F label="Approved ₹" type="number" value={update.approved_amount} onChange={setUpdate("approved_amount")} />
+            <F label="Settled ₹" type="number" value={update.settled_amount} onChange={setUpdate("settled_amount")} />
+            <F label="Notes" value={update.notes} onChange={setUpdate("notes")} />
+          </div>
+          <Button size="sm"
+            onClick={async () => {
+              const r = await patch(`/hospital/insurance/claims/${idOf(selected, "claim_id")}`, {
+                status: opt(update.status), approved_amount: num(update.approved_amount),
+                settled_amount: num(update.settled_amount), notes: opt(update.notes),
+              }, "Claim updated", reload);
+              if (r) setSelected(null);
+            }}>Save claim update</Button>
+        </Panel>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- MIS */
+
+function MisTab() {
+  const [days, setDays] = useState("30");
+  const { data: mis, loading, reload } = useLoad(
+    () => getData("/hospital/mis", { days: Number(days) }), [days]);
+  if (loading && !mis) return <Spinner />;
+  const m = mis || {};
+  const occ = m.bed_occupancy || {};
+  return (
+    <div className="space-y-4" data-testid="hospital-mis-tab">
+      <div className="flex flex-wrap items-end gap-2">
+        <Sel label="Period" value={days} onChange={setDays} className="w-40"
+          options={[{ value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" },
+            { value: "90", label: "Last 90 days" }]} />
+        <Button variant="outline" size="sm" onClick={reload}><RefreshCw className="w-4 h-4 mr-1" /> Refresh</Button>
+      </div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Kpi label="Collections" icon={IndianRupee} value={formatINR(m.collections?.total || 0)}
+          sub={`Dues ${formatINR(m.dues_total || 0)}`} />
+        <Kpi label="Bed occupancy" icon={BedDouble}
+          value={occ.rate_pct != null ? `${occ.rate_pct}%` : `${occ.occupied ?? 0}/${occ.total ?? 0}`}
+          sub={`${occ.occupied ?? 0} of ${occ.total ?? 0} beds`} />
+        <Kpi label="Avg length of stay" icon={Users} value={m.alos_days != null ? `${m.alos_days} days` : "—"}
+          sub={`${m.admissions ?? 0} admissions · ${m.discharges ?? 0} discharges`} />
+        <Kpi label="Lab turnaround" icon={FlaskConical}
+          value={m.lab_tat_hours != null ? `${m.lab_tat_hours} hrs` : "—"}
+          sub={`${m.opd_visits ?? 0} OPD visits · ${m.tokens_today ?? 0} tokens today`} />
+        <Kpi label="Emergency waiting" icon={Siren} value={m.emergency_waiting ?? 0} />
+      </div>
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Collections by mode" icon={Receipt}>
+          <AmountList value={m.collections?.by_mode} />
+        </Panel>
+        <Panel title="Collections by day" icon={BarChart3}>
+          <AmountList value={m.collections?.by_day} />
+        </Panel>
+        <Panel title="Department revenue" icon={Building2}>
+          <AmountList value={m.department_revenue} />
+        </Panel>
+        <Panel title="Doctor admissions" icon={Stethoscope}>
+          {amountEntries(m.doctor_admissions).length ? (
+            <div className="space-y-1.5">
+              {amountEntries(m.doctor_admissions).sort((a, b) => b.amount - a.amount).map((r) => (
+                <div key={r.label} className="flex justify-between text-sm border-t pt-1.5">
+                  <span>{r.label}</span><strong>{r.amount} admissions</strong>
+                </div>
+              ))}
+            </div>
+          ) : <Empty text="No doctor admissions in this period." />}
+        </Panel>
+        <Panel title="Payer mix" icon={ShieldCheck}>
+          <AmountList value={m.payer_mix} />
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------- audit */
+
+function AuditTab() {
+  const { data, loading, reload } = useLoad(async () => {
+    const [audit, permissions] = await settled([
+      getItems("/hospital/audit"), getData("/hospital/permissions"),
+    ]);
+    return { audit: audit || [], permissions };
+  });
+  const permRows = useMemo(() => {
+    const p = data?.permissions;
+    if (!p) return [];
+    const list = itemsOf(p).length ? itemsOf(p) : p.permissions || p.roles || null;
+    if (Array.isArray(list))
+      return list.map((x) => ({
+        role: x.role || x.name || "—",
+        perms: Array.isArray(x.permissions) ? x.permissions.join(", ") : x.permissions || x.access || "",
+      }));
+    if (typeof p === "object")
+      return Object.entries(p).map(([role, perms]) => ({
+        role, perms: Array.isArray(perms) ? perms.join(", ") : String(perms),
+      }));
+    return [];
+  }, [data]);
+
+  return (
+    <div className="space-y-4" data-testid="hospital-audit-tab">
+      <div className="grid lg:grid-cols-3 gap-4">
+        <Panel title="Audit trail" icon={ScrollText} className="lg:col-span-2"
+          action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
+          {loading && !data ? <Spinner /> : !(data?.audit || []).length ? (
+            <Empty text="No audit entries yet." />
+          ) : (
+            <div className="space-y-2 max-h-[640px] overflow-y-auto">
+              {data.audit.map((a, i) => (
+                <Row key={idOf(a, "audit_id", "log_id") || i}
+                  title={title(a.action || a.event || "Activity")}
+                  sub={[a.user_name || a.actor || a.email || a.role,
+                    a.entity || a.resource || a.entity_type,
+                    a.details && typeof a.details === "string" ? a.details : null,
+                    fmtDT(a.created_at || a.timestamp)].filter(Boolean).join(" · ")} />
+              ))}
+            </div>
+          )}
+        </Panel>
+        <Panel title="Role permissions" icon={ShieldCheck}>
+          {!permRows.length ? <Empty text="Permission matrix unavailable." /> : permRows.map((r) => (
+            <Row key={r.role} title={title(r.role)} sub={r.perms} />
+          ))}
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+/* --------------------------------------------------------------------- main */
+
+const TABS = [
+  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "front-office", label: "Front Office & UHID", icon: UserPlus },
+  { id: "opd", label: "OPD", icon: Stethoscope },
+  { id: "ipd", label: "IPD & Beds", icon: BedDouble },
+  { id: "nursing", label: "Nursing", icon: HeartPulse },
+  { id: "emergency", label: "Emergency", icon: Siren },
+  { id: "ot", label: "OT", icon: Scissors },
+  { id: "lab", label: "Laboratory", icon: FlaskConical },
+  { id: "radiology", label: "Radiology", icon: Scan },
+  { id: "pharmacy", label: "Pharmacy", icon: Pill },
+  { id: "inventory", label: "Inventory", icon: Boxes },
+  { id: "billing", label: "Billing", icon: Receipt },
+  { id: "insurance", label: "Insurance", icon: ShieldCheck },
+  { id: "mis", label: "MIS Reports", icon: BarChart3 },
+  { id: "audit", label: "Audit", icon: ScrollText },
+];
+
+export default function Hospital() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get("tab") || "dashboard";
+  const tab = TABS.some((t) => t.id === tabParam) ? tabParam : "dashboard";
+  const [locked, setLocked] = useState(false);
+  const [checking, setChecking] = useState(true);
+
+  const go = useCallback((id) => setSearchParams({ tab: id }), [setSearchParams]);
+
+  useEffect(() => {
+    let alive = true;
+    api.get("/hospital/status")
+      .then(() => { if (alive) setLocked(false); })
+      .catch((e) => {
+        // 402 = hospital plan not active -> upsell. Other errors: still show
+        // the hub; each tab surfaces its own load error.
+        if (alive && e?.response?.status === 402) setLocked(true);
+      })
+      .finally(() => { if (alive) setChecking(false); });
+    return () => { alive = false; };
+  }, []);
+
+  if (checking) return <Spinner />;
   if (locked) return (
     <div className="p-6 lg:p-10 max-w-3xl mx-auto" data-testid="hospital-locked">
       <h1 className="text-3xl font-bold mb-3">Hospital management</h1>
@@ -66,134 +2175,42 @@ export default function Hospital() {
     </div>
   );
 
-  const available = board.beds.filter((b) => b.status === "available");
+  const active = TABS.find((t) => t.id === tab);
   return (
     <div className="p-4 sm:p-6 lg:p-10 max-w-7xl mx-auto fade-in" data-testid="hospital-page">
-      <div className="mb-6">
-        <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2 flex items-center gap-2"><Building2 className="w-3.5 h-3.5" /> Hospital</div>
-        <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>Beds & admissions</h1>
-        <p className="text-sm text-slate-500 mt-1">{board.summary.available || 0} available · {board.summary.occupied || 0} occupied · {admissions.length} admitted</p>
+      <div className="mb-5">
+        <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2 flex items-center gap-2">
+          <Building2 className="w-3.5 h-3.5" /> Hospital
+        </div>
+        <h1 className="text-3xl lg:text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>
+          {active?.label || "Hospital"}
+        </h1>
       </div>
-
-      {(() => {
-        const steps = [
-          { label: "Add your first ward", done: board.wards.length > 0 },
-          { label: "Add beds with daily rate", done: board.beds.length > 0 },
-          { label: "Admit your first patient", done: admissions.length > 0 },
-          { label: "Take a deposit / open IPD bill", done: !!bill },
-          { label: "Discharge with summary", done: false },
-        ];
-        const doneCount = steps.filter((x) => x.done).length;
-        if (doneCount >= 3) return null;
-        return (
-          <Card className="mb-6 border-blue-200" data-testid="hospital-onboarding-checklist">
-            <CardHeader className="pb-2"><CardTitle className="text-base">Hospital setup · {doneCount}/{steps.length} done</CardTitle></CardHeader>
-            <CardContent className="space-y-1.5">
-              {steps.map((x) => (
-                <div key={x.label} className="flex items-center gap-2 text-sm">
-                  <span className={x.done ? "text-emerald-600" : "text-slate-400"}>{x.done ? "✓" : "○"}</span>
-                  <span className={x.done ? "line-through text-slate-400" : "text-slate-700"}>{x.label}</span>
-                </div>
-              ))}
-              <Button variant="outline" size="sm" className="mt-2" data-testid="hospital-replay-tour"
-                onClick={() => window.dispatchEvent(new CustomEvent("hedesk:start-tour"))}>
-                Take the 1-minute tour
-              </Button>
-            </CardContent>
-          </Card>
-        );
-      })()}
-
-      <div className="grid md:grid-cols-3 gap-4 mb-6">
-        <Card data-tour="tour-ward"><CardHeader><CardTitle className="text-base">Add ward</CardTitle></CardHeader><CardContent className="flex gap-2">
-          <Input placeholder="Ward name" value={wardName} onChange={(e) => setWardName(e.target.value)} />
-          <Button onClick={() => post("/hospital/wards", { name: wardName }, "Ward added")}>Add</Button>
-        </CardContent></Card>
-        <Card data-tour="tour-bed"><CardHeader><CardTitle className="text-base">Add bed</CardTitle></CardHeader><CardContent className="space-y-2">
-          <select className="w-full border rounded-md h-10 px-2" value={wardId} onChange={(e) => setWardId(e.target.value)}>
-            <option value="">Select ward</option>
-            {board.wards.map((w) => <option key={w.ward_id} value={w.ward_id}>{w.name}</option>)}
-          </select><div className="flex gap-2">
-          <Input placeholder="Bed label" value={bedLabel} onChange={(e) => setBedLabel(e.target.value)} />
-          <Input placeholder="₹/day" type="number" value={bedRate} onChange={(e) => setBedRate(e.target.value)} />
-          <Button disabled={!wardId || !bedLabel} onClick={() => post("/hospital/beds", { ward_id: wardId, label: bedLabel, daily_rate: Number(bedRate || 0) }, "Bed added")}>Add</Button>
-          </div></CardContent></Card>
-        <Card data-tour="tour-admit"><CardHeader><CardTitle className="text-base">Admit patient</CardTitle></CardHeader><CardContent className="space-y-2">
-          <Input placeholder="Search patient by name or phone" value={patientQ} onChange={(e) => setPatientQ(e.target.value)} />
-          {patients.length > 0 && (
-            <select className="w-full border rounded-md h-10 px-2" value={admit.patient_id} onChange={(e) => setAdmit({ ...admit, patient_id: e.target.value })}>
-              <option value="">Select patient</option>
-              {patients.map((pt) => <option key={pt.patient_id} value={pt.patient_id}>{pt.name}{pt.phone ? ` · ${pt.phone}` : ""}</option>)}
-            </select>
-          )}
-          {patientQ.trim().length >= 2 && !patients.length && <p className="text-xs text-slate-500">No patient found — add them in Patients first, then admit.</p>}
-          <select className="w-full border rounded-md h-10 px-2" value={admit.bed_id} onChange={(e) => setAdmit({ ...admit, bed_id: e.target.value })}>
-            <option value="">Select available bed</option>
-            {available.map((b) => <option key={b.bed_id} value={b.bed_id}>{b.label} · {formatINR(b.daily_rate)}/day</option>)}
-          </select>
-          <Input placeholder="Diagnosis" value={admit.diagnosis} onChange={(e) => setAdmit({ ...admit, diagnosis: e.target.value })} />
-          <Input placeholder="Admission deposit ₹ (optional)" type="number" value={admit.deposit} onChange={(e) => setAdmit({ ...admit, deposit: e.target.value })} />
-          <Button className="w-full" disabled={!admit.patient_id || !admit.bed_id} onClick={() => post("/hospital/admissions", { ...admit, deposit: Number(admit.deposit || 0) }, "Patient admitted")}>Admit</Button>
-        </CardContent></Card>
-      </div>
-
-      <h2 className="font-semibold mb-3 flex items-center gap-2"><BedDouble className="w-4 h-4" /> Bed board</h2>
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 mb-8">
-        {board.beds.map((b) => (
-          <Card key={b.bed_id} className={b.status === "available" ? "border-emerald-200" : b.status === "occupied" ? "border-blue-300" : "border-amber-200"}>
-            <CardContent className="p-4"><div className="font-semibold">{b.label}</div>
-              <div className="text-xs text-slate-500">{b.bed_type} · {formatINR(b.daily_rate)}/day</div>
-              <Badge variant="outline" className="mt-2">{b.status}</Badge></CardContent>
-          </Card>
+      <div className="flex gap-1.5 overflow-x-auto pb-2 mb-5" data-testid="hospital-tabs">
+        {TABS.map((t) => (
+          <button key={t.id} type="button" onClick={() => go(t.id)} data-testid={`hospital-tab-${t.id}`}
+            className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+              tab === t.id ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+            }`}>
+            <t.icon className="w-4 h-4" /> {t.label}
+          </button>
         ))}
-        {!board.beds.length && <p className="text-sm text-slate-500">No beds yet — add a ward, then beds.</p>}
       </div>
-
-      <h2 className="font-semibold mb-3" data-tour="tour-admissions">Currently admitted</h2>
-      <div className="space-y-2">
-        {admissions.map((a) => (
-          <Card key={a.admission_id}><CardContent className="p-4 flex flex-wrap items-center justify-between gap-3">
-            <div><div className="font-semibold">{a.patient_name}</div>
-              <div className="text-xs text-slate-500">{a.diagnosis || "—"} · {a.department || ""} · admitted {new Date(a.admitted_at).toLocaleString()}</div></div>
-            <div className="flex flex-wrap gap-2 items-center">
-              <Button variant="outline" onClick={() => viewBill(a.admission_id)}>IPD bill</Button>
-              <select className="border rounded-md h-9 px-2 text-sm" defaultValue="" onChange={(e) => { if (e.target.value) post(`/hospital/admissions/${a.admission_id}/transfer`, { bed_id: e.target.value }, "Transferred"); }}>
-                <option value="">Transfer to…</option>
-                {available.map((b) => <option key={b.bed_id} value={b.bed_id}>{b.label}</option>)}
-              </select>
-              <Button variant="outline" onClick={() => post(`/hospital/admissions/${a.admission_id}/discharge`, { discharge_type: "discharge", summary }, "Discharged")}>Discharge</Button>
-            </div>
-          </CardContent></Card>
-        ))}
-        {!admissions.length && <p className="text-sm text-slate-500">No active admissions.</p>}
-      </div>
-      {admissions.length > 0 && (
-        <div className="mt-4"><Input placeholder="Discharge summary (used when you tap Discharge)" value={summary} onChange={(e) => setSummary(e.target.value)} /></div>
-      )}
-      {bill && (
-        <Card className="mt-6" data-testid="ipd-bill-panel"><CardHeader><CardTitle className="text-base">IPD bill</CardTitle></CardHeader><CardContent className="space-y-3">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
-            <div>Days<br /><strong>{bill.days}</strong></div>
-            <div>Bed charge<br /><strong>{formatINR(bill.bed_charge)}</strong></div>
-            <div>Items<br /><strong>{formatINR(bill.items_total)}</strong></div>
-            <div>Total<br /><strong>{formatINR(bill.total)}</strong></div>
-            <div>Deposits paid<br /><strong>{formatINR(bill.paid)}</strong></div>
-            <div>Balance due<br /><strong className={bill.balance > 0 ? "text-red-600" : "text-emerald-700"}>{formatINR(bill.balance)}</strong></div>
-          </div>
-          {(bill.items || []).map((i) => <div key={i.item_id} className="flex justify-between text-sm border-t pt-2"><span>{i.description} × {i.quantity}</span><span>{formatINR(i.quantity * i.unit_price)}</span></div>)}
-          <div className="flex flex-wrap gap-2">
-            <Input className="flex-1 min-w-[160px]" placeholder="Add item e.g. OT charges" value={item.description} onChange={(e) => setItem({ ...item, description: e.target.value })} />
-            <Input className="w-20" type="number" placeholder="Qty" value={item.quantity} onChange={(e) => setItem({ ...item, quantity: e.target.value })} />
-            <Input className="w-28" type="number" placeholder="₹ price" value={item.unit_price} onChange={(e) => setItem({ ...item, unit_price: e.target.value })} />
-            <Button disabled={!item.description} onClick={async () => { await post(`/hospital/admissions/${bill.admission_id}/bill-items`, { description: item.description, quantity: Number(item.quantity || 1), unit_price: Number(item.unit_price || 0) }, "Item added"); viewBill(bill.admission_id); }}>Add item</Button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Input className="w-40" type="number" placeholder="Deposit ₹" value={depositAmt} onChange={(e) => setDepositAmt(e.target.value)} />
-            <Button variant="outline" disabled={!Number(depositAmt)} onClick={async () => { await post(`/hospital/admissions/${bill.admission_id}/deposits`, { amount: Number(depositAmt), mode: "cash" }, "Deposit recorded"); setDepositAmt(""); viewBill(bill.admission_id); }}>Record deposit</Button>
-            <Button variant="ghost" onClick={() => setBill(null)}>Close bill</Button>
-          </div>
-        </CardContent></Card>
-      )}
+      {tab === "dashboard" && <DashboardTab go={go} />}
+      {tab === "front-office" && <FrontOfficeTab />}
+      {tab === "opd" && <OpdTab />}
+      {tab === "ipd" && <IpdTab />}
+      {tab === "nursing" && <NursingTab />}
+      {tab === "emergency" && <EmergencyTab />}
+      {tab === "ot" && <OtTab />}
+      {tab === "lab" && <LabTab />}
+      {tab === "radiology" && <RadiologyTab />}
+      {tab === "pharmacy" && <PharmacyTab />}
+      {tab === "inventory" && <InventoryTab />}
+      {tab === "billing" && <BillingTab go={go} />}
+      {tab === "insurance" && <InsuranceTab />}
+      {tab === "mis" && <MisTab />}
+      {tab === "audit" && <AuditTab />}
     </div>
   );
 }
