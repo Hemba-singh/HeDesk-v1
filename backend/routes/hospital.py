@@ -18,6 +18,13 @@ from datetime import datetime, timezone, timedelta
 import uuid, re, secrets
 
 def _now(): return datetime.now(timezone.utc).isoformat()
+def _local_today(settings=None):
+    tz_name=((settings or {}).get("timings") or {}).get("timezone") or "Asia/Kolkata"
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo(tz_name)).date().isoformat()
+    except Exception:
+        return datetime.now(timezone.utc).date().isoformat()
 def _id(p): return f"{p}_{uuid.uuid4().hex[:12]}"
 
 HOSPITAL_ROLES = ("admin","doctor","receptionist","nurse","pharmacist","lab_tech","accountant","super_admin")
@@ -47,7 +54,7 @@ def require_module(module: str):
         # defaults; admin/super_admin always pass so nobody can lock the
         # hospital out of its own system.
         settings = await _hospital_settings(user["clinic_id"])
-        roles = (settings.get("roles") or {}).get("module_roles", {}).get(module) or MODULE_ROLES[module]
+        roles = (settings.get("roles") or {}).get("module_roles", {}).get(module, MODULE_ROLES[module])
         if user.get("role") not in tuple(roles) + ("admin", "super_admin"):
             raise HTTPException(403, f"Your role cannot access {module.replace('_',' ')}")
         return user
@@ -139,17 +146,25 @@ def _validate_settings(settings):
                            settings["tax"], settings["timings"])
     if not re.fullmatch(r"[A-Za-z0-9-]{1,12}", str(reg.get("uhid_prefix") or "")):
         raise HTTPException(400, "UHID prefix must be 1-12 letters/numbers/hyphens")
-    if not (4 <= int(reg.get("uhid_padding") or 0) <= 10):
+    try: uhid_padding=int(reg.get("uhid_padding"))
+    except (TypeError,ValueError): raise HTTPException(400, "UHID number length must be 4-10 digits")
+    if not (4 <= uhid_padding <= 10):
         raise HTTPException(400, "UHID number length must be 4-10 digits")
     if not re.fullmatch(r"[A-Za-z0-9/-]{1,12}", str(bill.get("invoice_prefix") or "")):
         raise HTTPException(400, "Invoice prefix must be 1-12 letters/numbers")
-    if not (4 <= int(bill.get("invoice_padding") or 0) <= 10):
+    try: invoice_padding=int(bill.get("invoice_padding"))
+    except (TypeError,ValueError): raise HTTPException(400, "Invoice number length must be 4-10 digits")
+    if not (4 <= invoice_padding <= 10):
         raise HTTPException(400, "Invoice number length must be 4-10 digits")
     for label, val in (("Default GST", bill.get("default_gst_pct")),
                        ("Pharmacy GST", settings["pharmacy"].get("default_gst_pct"))):
-        if val is not None and not (0 <= float(val) <= 28):
+        try: val_f=float(val) if val is not None else None
+        except (TypeError,ValueError): raise HTTPException(400, f"{label} must be between 0 and 28%")
+        if val_f is not None and not (0 <= val_f <= 28):
             raise HTTPException(400, f"{label} must be between 0 and 28%")
-    if not (0 <= float(bill.get("discount_approval_pct") or 0) <= 100):
+    try: discount_pct=float(bill.get("discount_approval_pct"))
+    except (TypeError,ValueError): raise HTTPException(400, "Discount approval threshold must be 0-100%")
+    if not (0 <= discount_pct <= 100):
         raise HTTPException(400, "Discount approval threshold must be 0-100%")
     gstin = str(tax.get("gstin") or "").strip().upper()
     if gstin and not re.fullmatch(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]", gstin):
@@ -159,7 +174,12 @@ def _validate_settings(settings):
         if tim.get(key) and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(tim[key])):
             raise HTTPException(400, f"{key.replace('_',' ')} must be HH:MM")
     valid_roles = set(HOSPITAL_ROLES)
-    for module, roles in ((settings.get("roles") or {}).get("module_roles") or {}).items():
+    module_roles=(settings.get("roles") or {}).get("module_roles") or {}
+    if not isinstance(module_roles, dict):
+        raise HTTPException(400, "Role settings must be an object")
+    for module, roles in module_roles.items():
+        if not isinstance(roles, list):
+            raise HTTPException(400, f"Roles for {module} must be a list")
         if module not in MODULE_ROLES:
             raise HTTPException(400, f"Unknown module in role settings: {module}")
         bad = [r for r in roles if r not in valid_roles]
@@ -181,27 +201,27 @@ class WardUpdate(BaseModel):
     name: Optional[str]=None; floor: Optional[str]=None; department: Optional[str]=None
     code: Optional[str]=None; is_active: Optional[bool]=None
 class BedIn(BaseModel):
-    ward_id: str; label: str; bed_type: str="general"; daily_rate: float=0
+    ward_id: str; label: str; bed_type: str="general"; daily_rate: float=Field(0, ge=0)
     is_active: bool=True
 class BedUpdate(BaseModel):
     ward_id: Optional[str]=None; label: Optional[str]=None; bed_type: Optional[str]=None
-    daily_rate: Optional[float]=None; is_active: Optional[bool]=None
+    daily_rate: Optional[float]=Field(None, ge=0); is_active: Optional[bool]=None
 class BedStatusIn(BaseModel):
     status: Literal["available","occupied","cleaning","maintenance","blocked"]
 class AdmissionIn(BaseModel):
     patient_id: str; bed_id: str; consultant: Optional[str]=""; department: Optional[str]=""
     admission_type: Literal["elective","emergency","transfer_in","direct"]="direct"
-    diagnosis: Optional[str]=""; deposit: float=0
+    diagnosis: Optional[str]=""; deposit: float=Field(0, ge=0)
 class TransferIn(BaseModel):
     bed_id: str; reason: Optional[str]=""
 class DischargeIn(BaseModel):
     discharge_type: Literal["discharge","death","lama","referral"]="discharge"
     summary: Optional[str]=""; follow_up: Optional[str]=""
 class BillItemIn(BaseModel):
-    description: str; category: str="service"; quantity: float=1; unit_price: float=0
-    gst_pct: Optional[float]=None; tariff_id: Optional[str]=None; department: Optional[str]=""
+    description: str; category: str="service"; quantity: float=Field(1, gt=0); unit_price: float=Field(0, ge=0)
+    gst_pct: Optional[float]=Field(None, ge=0, le=28); tariff_id: Optional[str]=None; department: Optional[str]=""
 class DepositIn(BaseModel):
-    amount: float; mode: str="cash"; note: Optional[str]=""
+    amount: float=Field(..., gt=0); mode: str="cash"; note: Optional[str]=""
 class NoteIn(BaseModel):
     admission_id: str; note: str; vitals: Optional[dict]=None
 class TriageIn(BaseModel):
@@ -222,7 +242,7 @@ class OrderResultIn(BaseModel):
     result: str; status: Literal["completed","critical","cancelled"]="completed"
 class ClaimIn(BaseModel):
     admission_id: str; insurer: str; policy_number: Optional[str]=""
-    preauth_amount: float=0; status: str="preauth_requested"
+    preauth_amount: float=Field(0, ge=0); status: str="preauth_requested"
     tpa_name: Optional[str]=""; package_name: Optional[str]=""
 
 async def _get(coll, key, val, clinic_id):
@@ -240,7 +260,7 @@ async def hospital_status(user: dict = Depends(require_hospital)):
             "beds_occupied":sum(b["status"]=="occupied" for b in beds),"admitted":adm}
 
 @api_router.post("/hospital/wards")
-async def create_ward(body: WardIn, user: dict = Depends(require_hospital_admin)):
+async def create_ward(body: WardIn, user: dict = Depends(require_module("settings"))):
     doc={"ward_id":_id("ward"),"clinic_id":user["clinic_id"],**body.dict(),"created_at":_now()}
     await db.hospital_wards.insert_one(dict(doc)); await log_audit(user,"hospital.ward","ward",doc["ward_id"],{"name":doc["name"]}); return doc
 
@@ -250,7 +270,7 @@ async def list_wards(user: dict = Depends(require_hospital)):
     return {"items":items}
 
 @api_router.post("/hospital/beds")
-async def create_bed(body: BedIn, user: dict = Depends(require_hospital_admin)):
+async def create_bed(body: BedIn, user: dict = Depends(require_module("settings"))):
     await _get("hospital_wards","ward_id",body.ward_id,user["clinic_id"])
     doc={"bed_id":_id("bed"),"clinic_id":user["clinic_id"],**body.dict(),
          "status":"available","current_admission_id":None,"created_at":_now()}
@@ -261,11 +281,17 @@ async def bed_board(user: dict = Depends(require_hospital)):
     cid=user["clinic_id"]
     wards=await db.hospital_wards.find({"clinic_id":cid},{"_id":0}).to_list(200)
     beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0}).to_list(1000)
+    admitted=await db.hospital_admissions.find(
+        {"clinic_id":cid,"status":"admitted"},{"_id":0,"admission_id":1,"patient_name":1}).to_list(1000)
+    by_adm={a["admission_id"]:a.get("patient_name") for a in admitted}
+    for b in beds:
+        b["patient_name"]=by_adm.get(b.get("current_admission_id"))
+    active=[b for b in beds if b.get("is_active") is not False]
     return {"wards":wards,"beds":beds,
-            "summary":{s:sum(b["status"]==s for b in beds) for s in ("available","occupied","cleaning","maintenance","blocked")}}
+            "summary":{s:sum(b["status"]==s for b in active) for s in ("available","occupied","cleaning","maintenance","blocked")}}
 
 @api_router.patch("/hospital/wards/{ward_id}")
-async def update_ward(ward_id:str, body:WardUpdate, user:dict=Depends(require_hospital_admin)):
+async def update_ward(ward_id:str, body:WardUpdate, user:dict=Depends(require_module("settings"))):
     await _get("hospital_wards","ward_id",ward_id,user["clinic_id"])
     updates={k:v for k,v in body.dict().items() if v is not None}; updates["updated_at"]=_now()
     if body.is_active is False:
@@ -277,7 +303,7 @@ async def update_ward(ward_id:str, body:WardUpdate, user:dict=Depends(require_ho
     return await _get("hospital_wards","ward_id",ward_id,user["clinic_id"])
 
 @api_router.patch("/hospital/beds/{bed_id}")
-async def update_bed(bed_id:str, body:BedUpdate, user:dict=Depends(require_hospital_admin)):
+async def update_bed(bed_id:str, body:BedUpdate, user:dict=Depends(require_module("settings"))):
     bed=await _get("hospital_beds","bed_id",bed_id,user["clinic_id"])
     if body.ward_id:
         await _get("hospital_wards","ward_id",body.ward_id,user["clinic_id"])
@@ -289,7 +315,7 @@ async def update_bed(bed_id:str, body:BedUpdate, user:dict=Depends(require_hospi
     return await _get("hospital_beds","bed_id",bed_id,user["clinic_id"])
 
 @api_router.patch("/hospital/beds/{bed_id}/status")
-async def bed_status(bed_id:str, body:BedStatusIn, user:dict=Depends(require_hospital)):
+async def bed_status(bed_id:str, body:BedStatusIn, user:dict=Depends(require_module("ipd"))):
     bed=await _get("hospital_beds","bed_id",bed_id,user["clinic_id"])
     if bed["status"]=="occupied" and body.status=="available" and bed.get("current_admission_id"):
         raise HTTPException(409,"Bed has an active admission; discharge or transfer first")
@@ -297,10 +323,12 @@ async def bed_status(bed_id:str, body:BedStatusIn, user:dict=Depends(require_hos
     return {"ok":True,"bed_id":bed_id,"status":body.status}
 
 @api_router.post("/hospital/admissions")
-async def admit(body:AdmissionIn, user:dict=Depends(require_hospital)):
+async def admit(body:AdmissionIn, user:dict=Depends(require_module("ipd"))):
     cid=user["clinic_id"]
     bed=await _get("hospital_beds","bed_id",body.bed_id,cid)
     if bed.get("is_active") is False: raise HTTPException(409,"Bed is deactivated in Hospital Settings")
+    ward=await db.hospital_wards.find_one({"ward_id":bed.get("ward_id"),"clinic_id":cid},{"_id":0,"is_active":1})
+    if ward and ward.get("is_active") is False: raise HTTPException(409,"Ward is deactivated in Hospital Settings")
     if bed["status"]!="available": raise HTTPException(409,f"Bed is {bed['status']}")
     patient=await db.patients.find_one({"patient_id":body.patient_id,"clinic_id":cid},{"_id":0,"name":1,"phone":1,"uhid":1})
     if not patient: raise HTTPException(404,"Patient not found")
@@ -319,13 +347,17 @@ async def list_admissions(status:Optional[str]=Query(None), user:dict=Depends(re
     q={"clinic_id":user["clinic_id"]}
     if status: q["status"]=status
     items=await db.hospital_admissions.find(q,{"_id":0}).sort("admitted_at",-1).to_list(500)
+    beds=await db.hospital_beds.find({"clinic_id":user["clinic_id"]},{"_id":0,"bed_id":1,"label":1}).to_list(1000)
+    labels={b["bed_id"]:b.get("label") for b in beds}
+    for a in items: a["bed_label"]=labels.get(a.get("bed_id"))
     return {"items":items}
 
 @api_router.post("/hospital/admissions/{admission_id}/transfer")
-async def transfer(admission_id:str, body:TransferIn, user:dict=Depends(require_hospital)):
+async def transfer(admission_id:str, body:TransferIn, user:dict=Depends(require_module("ipd"))):
     cid=user["clinic_id"]; adm=await _get("hospital_admissions","admission_id",admission_id,cid)
     if adm["status"]!="admitted": raise HTTPException(409,"Admission is not active")
     new=await _get("hospital_beds","bed_id",body.bed_id,cid)
+    if new.get("is_active") is False: raise HTTPException(409,"Bed is deactivated in Hospital Settings")
     if new["status"]!="available": raise HTTPException(409,f"Bed is {new['status']}")
     await db.hospital_beds.update_one({"bed_id":adm["bed_id"]},{"$set":{"status":"cleaning","current_admission_id":None}})
     await db.hospital_beds.update_one({"bed_id":body.bed_id},{"$set":{"status":"occupied","current_admission_id":admission_id}})
@@ -336,7 +368,7 @@ async def transfer(admission_id:str, body:TransferIn, user:dict=Depends(require_
     return {"ok":True,"admission_id":admission_id,"bed_id":body.bed_id}
 
 @api_router.post("/hospital/admissions/{admission_id}/discharge")
-async def discharge(admission_id:str, body:DischargeIn, user:dict=Depends(require_hospital_admin)):
+async def discharge(admission_id:str, body:DischargeIn, user:dict=Depends(require_module("ipd"))):
     cid=user["clinic_id"]; adm=await _get("hospital_admissions","admission_id",admission_id,cid)
     if adm["status"]!="admitted": raise HTTPException(409,"Admission is not active")
     summary={"summary_id":_id("dsum"),"clinic_id":cid,"admission_id":admission_id,
@@ -377,7 +409,7 @@ async def _bill(cid, admission_id):
     payments=await db.hospital_payments.find({"clinic_id":cid,"admission_id":admission_id},{"_id":0}).to_list(200)
     refunds=await db.hospital_refunds.find({"clinic_id":cid,"admission_id":admission_id},{"_id":0}).to_list(200)
     paid=round(sum(d["amount"] for d in deposits)+sum(x["amount"] for x in payments)-sum(r["amount"] for r in refunds),2)
-    return {"admission_id":admission_id,"patient_name":adm.get("patient_name"),"uhid":adm.get("uhid"),
+    return {"admission_id":admission_id,"patient_id":adm.get("patient_id"),"patient_name":adm.get("patient_name"),"uhid":adm.get("uhid"),"bed_label":bed.get("label"),
             "days":days,"bed_charge":bed_charge,"items":items,"items_total":items_total,
             "subtotal":subtotal,"gst_total":round(gst_total,2),"discount":discount,
             "discount_reason":adm.get("discount_reason"),"total":total,
@@ -417,13 +449,16 @@ async def add_deposit(admission_id:str, body:DepositIn, user:dict=Depends(requir
 # Phase 2/3 slices: nursing, emergency, OT, lab/radiology, insurance
 @api_router.post("/hospital/nursing/notes")
 async def nursing_note(body:NoteIn, user:dict=Depends(require_module("nursing"))):
-    await _get("hospital_admissions","admission_id",body.admission_id,user["clinic_id"])
-    doc={"note_id":_id("note"),"clinic_id":user["clinic_id"],**body.dict(),"created_by":user.get("user_id"),"created_at":_now()}
+    adm_doc=await _get("hospital_admissions","admission_id",body.admission_id,user["clinic_id"])
+    doc={"note_id":_id("note"),"clinic_id":user["clinic_id"],**body.dict(),
+         "patient_name":adm_doc.get("patient_name"),"created_by":user.get("user_id"),"created_at":_now()}
     await db.hospital_nursing_notes.insert_one(dict(doc)); await log_audit(user,"hospital.nursing_note","admission",body.admission_id,{}); return doc
 
 @api_router.get("/hospital/nursing/notes")
-async def list_notes(admission_id:str=Query(...), user:dict=Depends(require_hospital)):
-    items=await db.hospital_nursing_notes.find({"clinic_id":user["clinic_id"],"admission_id":admission_id},{"_id":0}).sort("created_at",-1).to_list(200)
+async def list_notes(admission_id:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+    q={"clinic_id":user["clinic_id"]}
+    if admission_id: q["admission_id"]=admission_id
+    items=await db.hospital_nursing_notes.find(q,{"_id":0}).sort("created_at",-1).to_list(200)
     return {"items":items}
 
 @api_router.post("/hospital/emergency/triage")
@@ -432,12 +467,14 @@ async def triage(body:TriageIn, user:dict=Depends(require_module("emergency"))):
     await db.hospital_emergency.insert_one(dict(doc)); await log_audit(user,"hospital.triage","emergency",doc["triage_id"],{"triage":body.triage,"mlc":body.mlc}); return doc
 
 @api_router.get("/hospital/emergency")
-async def list_er(user:dict=Depends(require_hospital)):
-    items=await db.hospital_emergency.find({"clinic_id":user["clinic_id"],"status":"waiting"},{"_id":0}).sort("created_at",1).to_list(200)
+async def list_er(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+    q={"clinic_id":user["clinic_id"],
+       "status":status if status else {"$in":["waiting","stabilising"]}}
+    items=await db.hospital_emergency.find(q,{"_id":0}).sort("created_at",1).to_list(200)
     return {"items":items}
 
 @api_router.post("/hospital/ot/bookings")
-async def ot_book(body:OTIn, user:dict=Depends(require_hospital_admin)):
+async def ot_book(body:OTIn, user:dict=Depends(require_module("ot"))):
     doc={"ot_id":_id("ot"),"clinic_id":user["clinic_id"],**body.dict(),"status":"scheduled","created_at":_now()}
     await db.hospital_ot_bookings.insert_one(dict(doc)); await log_audit(user,"hospital.ot_book","ot_booking",doc["ot_id"],{"procedure":body.procedure}); return doc
 
@@ -463,26 +500,39 @@ async def _order(coll,prefix,body,user):
                      "price":catalog.get("price",0),"gst_pct":catalog.get("gst_pct",0),
                      "department":data.get("department") or catalog.get("department",""),
                      "modality":data.get("modality") or catalog.get("modality","")})
-    doc={"order_id":_id(prefix),"clinic_id":user["clinic_id"],**data,"status":"ordered","result":None,"created_at":_now()}
+    patient_name=""
+    if data.get("patient_id"):
+        pat=await db.patients.find_one({"patient_id":data["patient_id"],"clinic_id":user["clinic_id"]},{"_id":0,"name":1})
+        patient_name=(pat or {}).get("name","")
+    elif data.get("admission_id"):
+        adm_doc=await db.hospital_admissions.find_one({"admission_id":data["admission_id"],"clinic_id":user["clinic_id"]},{"_id":0,"patient_name":1,"patient_id":1})
+        patient_name=(adm_doc or {}).get("patient_name","")
+        if adm_doc and not data.get("patient_id"): data["patient_id"]=adm_doc.get("patient_id")
+    doc={"order_id":_id(prefix),"clinic_id":user["clinic_id"],**data,"patient_name":patient_name,"status":"ordered","result":None,"created_at":_now()}
     await db[coll].insert_one(dict(doc)); await log_audit(user,"hospital.order",coll,doc["order_id"],{"test_name":body.test_name}); return doc
 
 @api_router.post("/hospital/lab/orders")
-async def lab_order(body:OrderIn, user:dict=Depends(require_hospital)):
+async def lab_order(body:OrderIn, user:dict=Depends(require_module("lab"))):
     return await _order("hospital_lab_orders","lab",body,user)
 @api_router.post("/hospital/radiology/orders")
-async def rad_order(body:OrderIn, user:dict=Depends(require_hospital)):
+async def rad_order(body:OrderIn, user:dict=Depends(require_module("radiology"))):
     return await _order("hospital_radiology_orders","rad",body,user)
 @api_router.get("/hospital/lab/orders")
-async def lab_list(user:dict=Depends(require_hospital)):
-    return {"items":await db.hospital_lab_orders.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("created_at",-1).to_list(200)}
+async def lab_list(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+    q={"clinic_id":user["clinic_id"]}
+    if status: q["status"]=status
+    return {"items":await db.hospital_lab_orders.find(q,{"_id":0}).sort("created_at",-1).to_list(200)}
 @api_router.get("/hospital/radiology/orders")
-async def rad_list(user:dict=Depends(require_hospital)):
-    return {"items":await db.hospital_radiology_orders.find({"clinic_id":user["clinic_id"]},{"_id":0}).sort("created_at",-1).to_list(200)}
+async def rad_list(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+    q={"clinic_id":user["clinic_id"]}
+    if status: q["status"]=status
+    return {"items":await db.hospital_radiology_orders.find(q,{"_id":0}).sort("created_at",-1).to_list(200)}
 
 @api_router.post("/hospital/insurance/claims")
 async def claim(body:ClaimIn, user:dict=Depends(require_module("insurance"))):
-    await _get("hospital_admissions","admission_id",body.admission_id,user["clinic_id"])
-    doc={"claim_id":_id("claim"),"clinic_id":user["clinic_id"],**body.dict(),"created_at":_now()}
+    adm_doc=await _get("hospital_admissions","admission_id",body.admission_id,user["clinic_id"])
+    doc={"claim_id":_id("claim"),"clinic_id":user["clinic_id"],**body.dict(),
+         "patient_id":adm_doc.get("patient_id"),"patient_name":adm_doc.get("patient_name"),"created_at":_now()}
     await db.hospital_insurance_claims.insert_one(dict(doc)); await log_audit(user,"hospital.claim","claim",doc["claim_id"],{"insurer":body.insurer}); return doc
 @api_router.get("/hospital/insurance/claims")
 async def claims(user:dict=Depends(require_hospital)):
@@ -515,9 +565,10 @@ async def _whatsapp_notify(user, patient, template, message=None, ref_id=None):
     name=(patient or {}).get("name") or ""
     uhid=(patient or {}).get("uhid") or ""
     # Templates configured in Hospital Settings support placeholders.
+    ctx=(patient or {}).get("_wa_context") or {}
     for key, val in (("{name}",name),("{uhid}",uhid),
                      ("{hospital}",settings["profile"].get("name") or "your hospital"),
-                     ("{token}",""),("{department}","")):
+                     ("{token}",ctx.get("token","")),("{department}",ctx.get("department",""))):
         text=str(text).replace(key,str(val))
     body=f"Hello {name},\n{text}" + (f"\nUHID: {uhid}" if uhid and "{uhid}" not in str(message or texts.get(template,"")) else "")
     doc={"notification_id":_id("wa"),"clinic_id":user["clinic_id"],
@@ -525,6 +576,8 @@ async def _whatsapp_notify(user, patient, template, message=None, ref_id=None):
          "template":template,"message":body,"ref_id":ref_id,"status":"queued","created_at":_now()}
     if wa.get("enabled") is False:
         doc["status"]="skipped_disabled"
+    elif wa.get("opt_in_required") and (patient or {}).get("whatsapp_opt_in") is False:
+        doc["status"]="skipped_no_opt_in"
     elif doc["phone"]:
         try:
             from routes.whatsapp import send_text
@@ -540,7 +593,7 @@ async def _whatsapp_notify(user, patient, template, message=None, ref_id=None):
 @api_router.get("/hospital/permissions")
 async def hospital_permissions(user:dict=Depends(require_hospital)):
     settings=await _hospital_settings(user["clinic_id"])
-    module_roles={m:list((settings["roles"]["module_roles"].get(m) or roles))
+    module_roles={m:list(settings["roles"]["module_roles"].get(m, roles))
                   for m,roles in MODULE_ROLES.items()}
     return {"role":user.get("role"),
             "modules":{m:(user.get("role") in tuple(roles)+("admin","super_admin"))
@@ -557,10 +610,12 @@ async def hospital_audit(limit:int=Query(100,ge=1,le=500), user:dict=Depends(req
 class NotifyIn(BaseModel):
     patient_id:str; template:Literal["token","report_ready","bill_due","discharge","appointment"]="appointment"
     message:Optional[str]=None; ref_id:Optional[str]=None
+    token:Optional[str]=None; department:Optional[str]=None
 
 @api_router.post("/hospital/whatsapp/notify")
 async def whatsapp_notify(body:NotifyIn, user:dict=Depends(require_module("front_office"))):
     patient=await _patient(user["clinic_id"],body.patient_id)
+    patient["_wa_context"]={"token":body.token or "","department":body.department or ""}
     return await _whatsapp_notify(user,patient,body.template,body.message,body.ref_id)
 
 @api_router.get("/hospital/whatsapp/notifications")
@@ -577,31 +632,31 @@ class DepartmentUpdate(BaseModel):
     description:Optional[str]=None; is_active:Optional[bool]=None
 class DoctorIn(BaseModel):
     name:str; department:Optional[str]=""; qualification:Optional[str]=""
-    registration_number:Optional[str]=""; consultation_fee:float=0
+    registration_number: Optional[str]=""; consultation_fee: float=Field(0, ge=0)
     phone:Optional[str]=""; email:Optional[str]=""; timings:Optional[str]=""
     user_id:Optional[str]=None; is_active:bool=True
 class DoctorUpdate(BaseModel):
     name:Optional[str]=None; department:Optional[str]=None; qualification:Optional[str]=None
-    registration_number:Optional[str]=None; consultation_fee:Optional[float]=None
+    registration_number:Optional[str]=None; consultation_fee: Optional[float]=Field(None, ge=0)
     phone:Optional[str]=None; email:Optional[str]=None; timings:Optional[str]=None
     user_id:Optional[str]=None; is_active:Optional[bool]=None
 class TariffIn(BaseModel):
-    name:str; category:str="service"; price:float=0; gst_pct:float=0
+    name: str; category: str="service"; price: float=Field(0, ge=0); gst_pct: float=Field(0, ge=0, le=28)
     department:Optional[str]=""; code:Optional[str]=""; is_active:bool=True
 class TariffUpdate(BaseModel):
     name:Optional[str]=None; category:Optional[str]=None; price:Optional[float]=None
     gst_pct:Optional[float]=None; department:Optional[str]=None
     code:Optional[str]=None; is_active:Optional[bool]=None
 class PackageIn(BaseModel):
-    name:str; price:float=0; gst_pct:float=0; items:List[str]=[]
+    name: str; price: float=Field(0, ge=0); gst_pct: float=Field(0, ge=0, le=28); items: List[str]=[]
     department:Optional[str]=""; code:Optional[str]=""; is_active:bool=True
 class PackageUpdate(BaseModel):
-    name:Optional[str]=None; price:Optional[float]=None; gst_pct:Optional[float]=None
+    name:Optional[str]=None; price: Optional[float]=Field(None, ge=0); gst_pct: Optional[float]=Field(None, ge=0, le=28)
     items:Optional[List[str]]=None; department:Optional[str]=None
     code:Optional[str]=None; is_active:Optional[bool]=None
 class LabTestIn(BaseModel):
-    name:str; code:Optional[str]=""; price:float=0; gst_pct:float=0
-    department:Optional[str]="Laboratory"; sample_type:Optional[str]=""
+    name: str; code: Optional[str]=""; price: float=Field(0, ge=0); gst_pct: float=Field(0, ge=0, le=28)
+    department: Optional[str]="Laboratory"; sample_type:Optional[str]=""
     normal_range:Optional[str]=""; turnaround_hours:Optional[float]=None; is_active:bool=True
 class LabTestUpdate(BaseModel):
     name:Optional[str]=None; code:Optional[str]=None; price:Optional[float]=None
@@ -609,11 +664,11 @@ class LabTestUpdate(BaseModel):
     sample_type:Optional[str]=None; normal_range:Optional[str]=None
     turnaround_hours:Optional[float]=None; is_active:Optional[bool]=None
 class RadiologyServiceIn(BaseModel):
-    name:str; code:Optional[str]=""; modality:str="X-ray"; price:float=0; gst_pct:float=0
+    name: str; code: Optional[str]=""; modality: str="X-ray"; price: float=Field(0, ge=0); gst_pct: float=Field(0, ge=0, le=28)
     department:Optional[str]="Radiology"; preparation:Optional[str]=""; is_active:bool=True
 class RadiologyServiceUpdate(BaseModel):
     name:Optional[str]=None; code:Optional[str]=None; modality:Optional[str]=None
-    price:Optional[float]=None; gst_pct:Optional[float]=None; department:Optional[str]=None
+    price: Optional[float]=Field(None, ge=0); gst_pct: Optional[float]=Field(None, ge=0, le=28); department:Optional[str]=None
     preparation:Optional[str]=None; is_active:Optional[bool]=None
 
 async def _master_create(coll,prefix,body,user,event):
@@ -639,23 +694,23 @@ async def _master_update(coll,prefix,item_id,body,user,event):
     return await _get(coll,f"{prefix}_id",item_id,user["clinic_id"])
 
 @api_router.post("/hospital/departments")
-async def create_department(body:DepartmentIn, user:dict=Depends(require_hospital_admin)):
+async def create_department(body:DepartmentIn, user:dict=Depends(require_module("settings"))):
     return await _master_create("hospital_departments","department",body,user,"hospital.department")
 @api_router.get("/hospital/departments")
 async def list_departments(active_only:bool=False, user:dict=Depends(require_hospital)):
     return await _master_list("hospital_departments",user,active_only,200)
 @api_router.patch("/hospital/departments/{department_id}")
-async def update_department(department_id:str, body:DepartmentUpdate, user:dict=Depends(require_hospital_admin)):
+async def update_department(department_id:str, body:DepartmentUpdate, user:dict=Depends(require_module("settings"))):
     return await _master_update("hospital_departments","department",department_id,body,user,"hospital.department_update")
 
 @api_router.post("/hospital/doctors")
-async def create_hospital_doctor(body:DoctorIn, user:dict=Depends(require_hospital_admin)):
+async def create_hospital_doctor(body:DoctorIn, user:dict=Depends(require_module("settings"))):
     return await _master_create("hospital_doctors","doctor",body,user,"hospital.doctor")
 @api_router.get("/hospital/doctors")
 async def list_hospital_doctors(active_only:bool=False, user:dict=Depends(require_hospital)):
     return await _master_list("hospital_doctors",user,active_only,500)
 @api_router.patch("/hospital/doctors/{doctor_id}")
-async def update_hospital_doctor(doctor_id:str, body:DoctorUpdate, user:dict=Depends(require_hospital_admin)):
+async def update_hospital_doctor(doctor_id:str, body:DoctorUpdate, user:dict=Depends(require_module("settings"))):
     return await _master_update("hospital_doctors","doctor",doctor_id,body,user,"hospital.doctor_update")
 
 @api_router.post("/hospital/tariffs")
@@ -742,7 +797,7 @@ async def get_hospital_settings(user:dict=Depends(require_hospital)):
             "roles":list(HOSPITAL_ROLES),"modules":list(MODULE_ROLES.keys())}
 
 @api_router.put("/hospital/settings")
-async def update_hospital_settings(body:HospitalSettingsUpdate, user:dict=Depends(require_hospital_admin)):
+async def update_hospital_settings(body:HospitalSettingsUpdate, user:dict=Depends(require_module("settings"))):
     cid=user["clinic_id"]
     current=await _hospital_settings(cid)
     incoming={k:v for k,v in body.dict().items() if v is not None}
@@ -751,19 +806,23 @@ async def update_hospital_settings(body:HospitalSettingsUpdate, user:dict=Depend
     updates={"hospital_settings":merged}
     # Mirror profile/tax/UPI onto the clinic doc (invoices + generic settings).
     profile=merged["profile"]
-    for key in ("name","address","phone","license_number","tagline","logo_file_id","primary_color"):
-        if profile.get(key): updates[key]=profile[key]
-    if merged["tax"].get("gstin"): updates["gstin"]=merged["tax"]["gstin"]
-    if merged["billing"].get("upi_vpa"):
-        updates["upi_vpa"]=merged["billing"]["upi_vpa"]
-        updates["upi_payee_name"]=merged["billing"].get("upi_payee_name","")
+    # Mirror submitted sections even when cleared, else stale clinic-doc
+    # values resurrect on next settings load via the fallback in
+    # _hospital_settings.
+    if "profile" in incoming:
+        for key in ("name","address","phone","license_number","tagline","logo_file_id","primary_color"):
+            updates[key]=profile.get(key) or ""
+    if "tax" in incoming: updates["gstin"]=merged["tax"].get("gstin") or ""
+    if "billing" in incoming:
+        updates["upi_vpa"]=merged["billing"].get("upi_vpa") or ""
+        updates["upi_payee_name"]=merged["billing"].get("upi_payee_name","") or ""
     await db.clinics.update_one({"clinic_id":cid},{"$set":updates})
     await log_audit(user,"hospital.settings_update","hospital_settings",cid,
                     {"sections":sorted(incoming.keys())})
     return {"settings":merged,"setup":await _setup_checklist(cid,merged)}
 
 @api_router.post("/hospital/settings/setup-defaults")
-async def hospital_setup_defaults(user:dict=Depends(require_hospital_admin)):
+async def hospital_setup_defaults(user:dict=Depends(require_module("settings"))):
     """One-click first-run setup: standard departments + lab/radiology
     catalogs. Idempotent (skips names that already exist); prices stay 0
     for the hospital to fill in — we never invent their charges."""
@@ -815,20 +874,38 @@ class RegistrationIn(BaseModel):
 @api_router.post("/hospital/registrations")
 async def register_patient(body:RegistrationIn, user:dict=Depends(require_module("front_office"))):
     cid=user["clinic_id"]
+    reg_settings=(await _hospital_settings(cid))["registration"]
     if body.patient_id:
         patient=await _patient(cid,body.patient_id)
+        updates={}
         if not patient.get("uhid"):
-            uhid=await _format_uhid(cid,await _next_counter(cid,"uhid"))
-            await db.patients.update_one({"patient_id":patient["patient_id"]},{"$set":{"uhid":uhid}})
-            patient["uhid"]=uhid
+            updates["uhid"]=await _format_uhid(cid,await _next_counter(cid,"uhid"))
+        for key in ("attendant_name","attendant_phone","emergency_contact","allergies","abha_id"):
+            if getattr(body,key): updates[key]=getattr(body,key)
+        if updates:
+            await db.patients.update_one({"patient_id":patient["patient_id"],"clinic_id":cid},{"$set":updates})
+            patient.update(updates)
     else:
-        if not body.name or not body.phone:
-            raise HTTPException(400,"Name and phone are required for a new registration")
-        existing=await db.patients.find_one(
-            {"clinic_id":cid,"phone":body.phone,
-             "name":{"$regex":f"^{re.escape(body.name.strip())}$","$options":"i"}},{"_id":0})
+        if not body.name:
+            raise HTTPException(400,"Name is required for a new registration")
+        if reg_settings.get("require_phone",True) and not body.phone:
+            raise HTTPException(400,"Phone is required (Hospital Settings > Registration)")
+        if reg_settings.get("require_abha") and not body.abha_id:
+            raise HTTPException(400,"ABHA ID is required (Hospital Settings > Registration)")
+        existing=None
+        if body.abha_id:
+            existing=await db.patients.find_one(
+                {"clinic_id":cid,"abha_id":body.abha_id},{"_id":0})
+        if not existing and body.phone:
+            existing=await db.patients.find_one(
+                {"clinic_id":cid,"phone":body.phone,
+                 "name":{"$regex":f"^{re.escape(body.name.strip())}$","$options":"i"}},{"_id":0})
         if existing:  # reuse the UHID profile, never duplicate
             patient=existing
+            if not patient.get("uhid"):
+                patient["uhid"]=await _format_uhid(cid,await _next_counter(cid,"uhid"))
+                await db.patients.update_one({"patient_id":patient["patient_id"],"clinic_id":cid},
+                                             {"$set":{"uhid":patient["uhid"]}})
         else:
             patient={"patient_id":_id("pat"),"uhid":await _format_uhid(cid,await _next_counter(cid,"uhid")),
                      "clinic_id":cid,"name":body.name,"age":body.age or 0,"gender":body.gender or "other",
@@ -838,8 +915,8 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
                      "created_at":_now()}
             await db.patients.insert_one(dict(patient))
             await log_audit(user,"patient.register","patient",patient["patient_id"],{"uhid":patient["uhid"],"via":"hospital_front_office"})
-    today=datetime.now(timezone.utc).date().isoformat()
-    dept=body.department or (await _hospital_settings(cid))["registration"].get("default_department") or "OPD"
+    today=_local_today(await _hospital_settings(cid))
+    dept=body.department or reg_settings.get("default_department") or "OPD"
     seq=await _next_counter(cid,"token",{"date":today,"department":dept})
     token={"token_id":_id("tok"),"clinic_id":cid,"patient_id":patient["patient_id"],
            "patient_name":patient.get("name"),"uhid":patient.get("uhid"),"token_number":seq,
@@ -855,7 +932,8 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
 
 @api_router.get("/hospital/tokens")
 async def list_tokens(status:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
-    q={"clinic_id":user["clinic_id"],"date":datetime.now(timezone.utc).date().isoformat()}
+    q={"clinic_id":user["clinic_id"],
+       "date":_local_today(await _hospital_settings(user["clinic_id"]))}
     if status: q["status"]=status
     items=await db.hospital_tokens.find(q,{"_id":0}).sort("token_number",1).to_list(500)
     now=datetime.now(timezone.utc)
@@ -878,7 +956,7 @@ async def update_token(token_id:str, body:TokenUpdate, user:dict=Depends(require
     return {"ok":True,"token_id":token_id,**updates}
 
 @api_router.post("/hospital/patients/backfill-uhid")
-async def backfill_uhid(user:dict=Depends(require_hospital_admin)):
+async def backfill_uhid(user:dict=Depends(require_module("settings"))):
     cid=user["clinic_id"]
     missing=await db.patients.find({"clinic_id":cid,"$or":[{"uhid":{"$exists":False}},{"uhid":None},{"uhid":""}]},
                                    {"_id":0,"patient_id":1}).sort("created_at",1).to_list(5000)
@@ -914,7 +992,7 @@ class VitalsIn(BaseModel):
 @api_router.post("/hospital/opd/vitals")
 async def record_vitals(body:VitalsIn, user:dict=Depends(require_module("opd"))):
     patient=await _patient(user["clinic_id"],body.patient_id)
-    doc={"vitals_id":_id("vit"),"clinic_id":user["clinic_id"],"uhid":patient.get("uhid"),
+    doc={"vitals_id":_id("vit"),"clinic_id":user["clinic_id"],"uhid":patient.get("uhid"),"patient_name":patient.get("name"),
          **body.dict(),"recorded_by":user.get("user_id"),"created_at":_now()}
     if body.weight_kg and body.height_cm:
         doc["bmi"]=round(body.weight_kg/((body.height_cm/100)**2),1)
@@ -923,9 +1001,10 @@ async def record_vitals(body:VitalsIn, user:dict=Depends(require_module("opd")))
     return doc
 
 @api_router.get("/hospital/opd/vitals")
-async def list_vitals(patient_id:str=Query(...), user:dict=Depends(require_hospital)):
-    return {"items":await db.hospital_vitals.find(
-        {"clinic_id":user["clinic_id"],"patient_id":patient_id},{"_id":0}).sort("created_at",-1).to_list(100)}
+async def list_vitals(patient_id:Optional[str]=Query(None), user:dict=Depends(require_hospital)):
+    q={"clinic_id":user["clinic_id"]}
+    if patient_id: q["patient_id"]=patient_id
+    return {"items":await db.hospital_vitals.find(q,{"_id":0}).sort("created_at",-1).to_list(100)}
 
 class MedicineIn(BaseModel):
     name:str; dosage:Optional[str]=""; frequency:Optional[str]=""; duration:Optional[str]=""; instructions:Optional[str]=""
@@ -951,7 +1030,7 @@ async def create_consultation(body:ConsultationIn, user:dict=Depends(require_mod
     for test in body.lab_tests:
         cat=await _catalog("hospital_lab_tests",test)
         o={"order_id":_id("lab"),"clinic_id":cid,"patient_id":body.patient_id,"admission_id":None,
-           "test_name":cat.get("name",test),"catalog_id":cat.get("lab_test_id"),
+           "test_name":cat.get("name",test),"catalog_id":cat.get("lab_test_id"),"patient_name":patient.get("name"),
            "price":cat.get("price",0),"gst_pct":cat.get("gst_pct",0),
            "priority":"routine","notes":"","modality":"",
            "department":body.department or cat.get("department","Laboratory"),
@@ -960,7 +1039,7 @@ async def create_consultation(body:ConsultationIn, user:dict=Depends(require_mod
     for test in body.radiology_tests:
         cat=await _catalog("hospital_radiology_services",test)
         o={"order_id":_id("rad"),"clinic_id":cid,"patient_id":body.patient_id,"admission_id":None,
-           "test_name":cat.get("name",test),"catalog_id":cat.get("radiology_service_id"),
+           "test_name":cat.get("name",test),"catalog_id":cat.get("radiology_service_id"),"patient_name":patient.get("name"),
            "price":cat.get("price",0),"gst_pct":cat.get("gst_pct",0),
            "priority":"routine","notes":"","modality":cat.get("modality",""),
            "department":body.department or cat.get("department","Radiology"),
@@ -999,9 +1078,11 @@ class RoundIn(BaseModel):
     admission_id:str; doctor_name:Optional[str]=""; notes:str; plan:Optional[str]=""
 
 async def _nursing_create(coll,prefix,body,user,event,check_admission=True):
+    patient_name=""
     if check_admission and getattr(body,"admission_id",None):
-        await _get("hospital_admissions","admission_id",body.admission_id,user["clinic_id"])
-    doc={f"{prefix}_id":_id(prefix),"clinic_id":user["clinic_id"],**body.dict(),
+        adm_doc=await _get("hospital_admissions","admission_id",body.admission_id,user["clinic_id"])
+        patient_name=adm_doc.get("patient_name","")
+    doc={f"{prefix}_id":_id(prefix),"clinic_id":user["clinic_id"],**body.dict(),"patient_name":patient_name,
          "created_by":user.get("user_id"),"created_at":_now()}
     await db[coll].insert_one(dict(doc))
     await log_audit(user,event,"admission",getattr(body,"admission_id","") or "",{})
@@ -1054,7 +1135,7 @@ class EmergencyUpdate(BaseModel):
     notes:Optional[str]=None
 class EmergencyAdmitIn(BaseModel):
     bed_id:str; consultant:Optional[str]=""; department:Optional[str]="Emergency"
-    diagnosis:Optional[str]=""; deposit:float=0
+    diagnosis: Optional[str]=""; deposit: float=Field(0, ge=0)
 
 @api_router.patch("/hospital/emergency/{triage_id}")
 async def update_emergency(triage_id:str, body:EmergencyUpdate, user:dict=Depends(require_module("emergency"))):
@@ -1162,17 +1243,17 @@ class InventoryItemIn(BaseModel):
     name:str; category:str="consumable"; unit:str="pcs"; reorder_level:float=0
 class StockIn(BaseModel):
     item_id:str; batch:Optional[str]=""; expiry_date:Optional[str]=None
-    quantity:float; store:str="central"
+    quantity: float=Field(..., gt=0); store: str="central"
 class IssueIn(BaseModel):
-    item_id:str; quantity:float; department:str; store:str="central"
+    item_id: str; quantity: float=Field(..., gt=0); department: str; store: str="central"
 class IndentIn(BaseModel):
-    department:str; item_id:str; quantity:float; status:str="requested"
+    department: str; item_id: str; quantity: float=Field(..., gt=0); status: str="requested"
 class POItem(BaseModel):
-    item_id:str; quantity:float; unit_price:float=0
+    item_id: str; quantity: float=Field(..., gt=0); unit_price: float=Field(0, ge=0)
 class PurchaseOrderIn(BaseModel):
     supplier:str; items:List[POItem]=[]; status:str="ordered"
 class GrnItem(BaseModel):
-    item_id:str; batch:Optional[str]=""; expiry_date:Optional[str]=None; quantity:float; store:str="central"
+    item_id:str; batch:Optional[str]=""; expiry_date: Optional[str]=None; quantity: float=Field(..., gt=0); store: str="central"
 class GrnIn(BaseModel):
     received:List[GrnItem]=[]
 
@@ -1252,6 +1333,7 @@ async def receive_grn(po_id:str, body:GrnIn, user:dict=Depends(require_module("i
     await _get("hospital_purchase_orders","po_id",po_id,cid)
     received=[]
     for r in body.received:
+        await _get("hospital_inventory_items","item_id",r.item_id,cid)
         doc={"stock_id":_id("stk"),"clinic_id":cid,**r.dict(),"po_id":po_id,"created_at":_now()}
         await db.hospital_stock.insert_one(dict(doc)); received.append(doc)
     await db.hospital_purchase_orders.update_one({"po_id":po_id},{"$set":{"status":"received","grn_at":_now()}})
@@ -1262,27 +1344,28 @@ async def receive_grn(po_id:str, body:GrnIn, user:dict=Depends(require_module("i
 async def inventory_alerts(user:dict=Depends(require_hospital)):
     cid=user["clinic_id"]
     items=(await list_inventory_items(user))["items"]
-    soon=(datetime.now(timezone.utc)+timedelta(days=90)).date().isoformat()
+    expiry_days=int((await _hospital_settings(cid))["pharmacy"].get("expiry_alert_days") or 90)
+    soon=(datetime.now(timezone.utc)+timedelta(days=expiry_days)).date().isoformat()
     stock=await db.hospital_stock.find({"clinic_id":cid,"quantity":{"$gt":0}},{"_id":0}).to_list(2000)
     expiring=[s for s in stock if s.get("expiry_date") and s["expiry_date"]<=soon]
     return {"low_stock":[i for i in items if i["low_stock"]],"expiring":expiring}
 
 # ---- Billing extras: split payments, discount approval, refunds, finalize ----
 class SplitPayment(BaseModel):
-    mode:Literal["cash","upi","card","bank_transfer","insurance"]; amount:float; ref:Optional[str]=""
+    mode: Literal["cash","upi","card","bank_transfer","insurance"]; amount: float=Field(..., gt=0); ref: Optional[str]=""
 class SplitPaymentsIn(BaseModel):
     payments:List[SplitPayment]
 class DiscountIn(BaseModel):
-    amount:Optional[float]=None; percent:Optional[float]=None; reason:str=""
+    amount: Optional[float]=Field(None, ge=0); percent: Optional[float]=Field(None, ge=0, le=100); reason: str=""
 class RefundIn(BaseModel):
-    amount:float; mode:str="cash"; reason:str=""
+    amount: float=Field(..., gt=0); mode: str="cash"; reason: str=""
 
 @api_router.post("/hospital/admissions/{admission_id}/payments")
 async def add_split_payments(admission_id:str, body:SplitPaymentsIn, user:dict=Depends(require_module("billing"))):
     await _get("hospital_admissions","admission_id",admission_id,user["clinic_id"])
+    if not body.payments: raise HTTPException(400,"At least one payment is required")
     docs=[]
     for p in body.payments:
-        if p.amount<=0: raise HTTPException(400,"Payment amount must be positive")
         doc={"payment_id":_id("pay"),"clinic_id":user["clinic_id"],"admission_id":admission_id,
              **p.dict(),"created_by":user.get("user_id"),"created_at":_now()}
         await db.hospital_payments.insert_one(dict(doc)); docs.append(doc)
@@ -1343,7 +1426,8 @@ async def finalize_bill(admission_id:str, user:dict=Depends(require_module("bill
                        "unit_price":bill["bed_charge"]/bill["days"] if bill["days"] else 0,"amount":bill["bed_charge"]}]
                      +[{"description":i["description"],"quantity":i["quantity"],"unit_price":i["unit_price"],
                         "amount":i["amount"],"gst_pct":i.get("gst_pct",0)} for i in bill["items"]],
-             "payments":[{"method":p["mode"],"amount":p["amount"]} for p in bill["payments"]],
+             "payments":[{"method":d.get("mode","cash"),"amount":d["amount"]} for d in bill["deposits"]]
+                     +[{"method":p["mode"],"amount":p["amount"]} for p in bill["payments"]],
              "status":"paid" if bill["balance"]<=0 else ("partial" if bill["paid"]>0 else "unpaid"),
              "share_token":secrets.token_urlsafe(16),"created_at":_now()}
     await db.invoices.insert_one(dict(invoice))
@@ -1440,6 +1524,6 @@ async def hospital_mis(days:int=Query(30,ge=1,le=365), user:dict=Depends(require
         "discharges":len([a for a in admissions if (a.get("discharged_at") or "")>=since]),
         "opd_visits":await db.hospital_consultations.count_documents({"clinic_id":cid,"created_at":{"$gte":since}}),
         "tokens_today":await db.hospital_tokens.count_documents(
-            {"clinic_id":cid,"date":datetime.now(timezone.utc).date().isoformat()}),
+            {"clinic_id":cid,"date":_local_today(await _hospital_settings(cid))}),
         "emergency_waiting":await db.hospital_emergency.count_documents({"clinic_id":cid,"status":"waiting"}),
     }

@@ -34,7 +34,7 @@ const title = (s) => String(s || "").replace(/_/g, " ").replace(/\b\w/g, (c) => 
 
 async function settled(promises) {
   const r = await Promise.allSettled(promises);
-  const bad = r.find((x) => x.status === "rejected" && x.reason?.response?.status !== 402);
+  const bad = r.find((x) => x.status === "rejected" && ![402, 403].includes(x.reason?.response?.status));
   if (bad) toast.error(errMsg(bad.reason, "Some hospital data could not load"));
   return r.map((x) => (x.status === "fulfilled" ? x.value : null));
 }
@@ -286,8 +286,8 @@ function AdmissionPicker({ label = "Admitted patient", value, onChange, status =
   );
 }
 
-const notifyWhatsApp = (patient_id, template) =>
-  post("/hospital/whatsapp/notify", { patient_id, template }, "WhatsApp notification sent");
+const notifyWhatsApp = (patient_id, template, extra = {}) =>
+  post("/hospital/whatsapp/notify", { patient_id, template, ...extra }, "WhatsApp notification sent");
 
 /* ---------------------------------------------------------------- dashboard */
 
@@ -475,7 +475,7 @@ function FrontOfficeTab() {
                     )}
                     {t.patient_id && (
                       <Button size="sm" variant="ghost" title="WhatsApp token"
-                        onClick={() => notifyWhatsApp(t.patient_id, "token")}>
+                        onClick={() => notifyWhatsApp(t.patient_id, "token", { token: String(t.token_number ?? ""), department: t.department || "" })}>
                         <MessageCircle className="w-4 h-4" />
                       </Button>
                     )}
@@ -885,7 +885,7 @@ function IpdTab() {
   if (loading && !data) return <Spinner />;
   const board = data?.board || { wards: [], beds: [], summary: {} };
   const admissions = data?.admissions || [];
-  const available = board.beds.filter((b) => b.status === "available");
+  const available = board.beds.filter((b) => b.status === "available" && b.is_active !== false);
   const wardNameOf = (id) => board.wards.find((w) => w.ward_id === id)?.name;
 
   const steps = [
@@ -987,6 +987,13 @@ function IpdTab() {
                 </div>
                 {b.patient_name && <div className="text-xs mt-1">{b.patient_name}</div>}
                 <div className="mt-2"><StatusBadge status={b.status} /></div>
+                {b.is_active === false && <div className="text-xs text-slate-400 mt-1">Inactive</div>}
+                {["cleaning", "maintenance", "blocked"].includes(b.status) && b.is_active !== false && (
+                  <Button size="sm" variant="outline" className="mt-2"
+                    onClick={() => patch(`/hospital/beds/${b.bed_id}/status`, { status: "available" }, "Bed marked available", reload)}>
+                    Mark available
+                  </Button>
+                )}
               </div>
             ))}
           </div>
@@ -1147,7 +1154,7 @@ function NursingTab() {
             <F label="Doctor" value={round.doctor_name} onChange={setRound("doctor_name")} />
             <Area label="Round notes" rows={2} value={round.notes} onChange={setRound("notes")} />
             <F label="Plan" value={round.plan} onChange={setRound("plan")} />
-            <Button size="sm" disabled={needAdmission}
+            <Button size="sm" disabled={needAdmission || !String(round.notes || "").trim()}
               onClick={() => post("/hospital/nursing/rounds", {
                 admission_id: admissionId, doctor_name: opt(round.doctor_name),
                 notes: opt(round.notes), plan: opt(round.plan),
@@ -1169,7 +1176,7 @@ function NursingTab() {
               <F label="Patient count" type="number" value={handover.patient_count} onChange={setHandover("patient_count")} />
               <F label="Handover notes" value={handover.notes} onChange={setHandover("notes")} />
             </div>
-            <Button size="sm"
+            <Button size="sm" disabled={!String(handover.notes || "").trim()}
               onClick={() => post("/hospital/nursing/handovers", {
                 ward_id: opt(handover.ward_id), shift: handover.shift,
                 patient_count: num(handover.patient_count), notes: opt(handover.notes),
@@ -1318,6 +1325,10 @@ function OtTab() {
   const openUpdate = (b) => {
     setSelected(b);
     setUpdate("status")(b.status || "scheduled");
+    setUpdate("anesthesia_notes")(b.anesthesia_notes || "");
+    setUpdate("intraop_notes")(b.intraop_notes || "");
+    setUpdate("implants")((b.implants || []).join(", "));
+    setUpdate("consumables")((b.consumables || []).join(", "));
     setChecklist({
       consent: !!b.checklist?.consent, site_marked: !!b.checklist?.site_marked,
       antibiotic: !!b.checklist?.antibiotic, counts_correct: !!b.checklist?.counts_correct,
@@ -1339,7 +1350,7 @@ function OtTab() {
             <F label="OT room" value={form.ot_room} onChange={set("ot_room")} placeholder="OT-1" />
           </div>
           <F label="Team (comma separated)" value={form.team} onChange={set("team")} />
-          <Button className="w-full" disabled={!form.procedure.trim() || (!form.patient_name.trim() && !form.admission_id)}
+          <Button className="w-full" disabled={!form.procedure.trim() || !form.patient_name.trim() || !form.scheduled_at}
             onClick={async () => {
               const r = await post("/hospital/ot/bookings", {
                 patient_name: opt(form.patient_name), admission_id: opt(form.admission_id),
@@ -1358,7 +1369,7 @@ function OtTab() {
           ) : (
             <div className="space-y-2 max-h-[560px] overflow-y-auto">
               {bookings.map((b) => (
-                <Row key={idOf(b, "booking_id")}
+                <Row key={idOf(b, "ot_id", "booking_id")}
                   title={`${b.procedure || "Procedure"} · ${b.patient_name || "Patient"}`}
                   sub={[b.surgeon && `Surgeon ${b.surgeon}`, b.anesthetist && `Anesthetist ${b.anesthetist}`,
                     b.ot_room, b.scheduled_at && fmtDT(b.scheduled_at)].filter(Boolean).join(" · ")}
@@ -1395,7 +1406,7 @@ function OtTab() {
           </div>
           <Button size="sm"
             onClick={async () => {
-              const r = await patch(`/hospital/ot/bookings/${idOf(selected, "booking_id")}`, {
+              const r = await patch(`/hospital/ot/bookings/${idOf(selected, "ot_id", "booking_id")}`, {
                 status: opt(update.status), anesthesia_notes: opt(update.anesthesia_notes),
                 intraop_notes: opt(update.intraop_notes),
                 implants: parseList(update.implants), consumables: parseList(update.consumables),
@@ -1560,7 +1571,7 @@ function RadiologyTab() {
         <Panel title="Radiology orders" icon={Scan}
           action={<Button variant="ghost" size="sm" onClick={reload}><RefreshCw className="w-4 h-4" /></Button>}>
           <Sel label="Filter by status" value={statusFilter} onChange={setStatusFilter} placeholder="All statuses"
-            options={["scheduled", "done", "reported", "cancelled"]} />
+            options={["ordered", "scheduled", "done", "reported", "cancelled"]} />
           {loading && !data ? <Spinner /> : !orders.length ? (
             <Empty text="No radiology orders." />
           ) : (
@@ -1590,7 +1601,7 @@ function RadiologyTab() {
           action={<Button variant="ghost" size="sm" onClick={() => setSelected(null)}>Close</Button>}>
           <div className="grid sm:grid-cols-2 gap-3">
             <Sel label="Status" value={report.status} onChange={setReport("status")}
-              options={["scheduled", "done", "reported", "cancelled"]} />
+              options={["ordered", "scheduled", "done", "reported", "cancelled"]} />
             <F label="Signed off by (radiologist)" value={report.signed_off_by} onChange={setReport("signed_off_by")} />
           </div>
           <Area label="Report" rows={4} value={report.report} onChange={setReport("report")} />
@@ -1654,12 +1665,12 @@ function PharmacyTab() {
 
 function InventoryTab() {
   const [item, setItem] = useFormState({ name: "", category: "", unit: "units", reorder_level: "" });
-  const [stock, setStock] = useFormState({ item_id: "", batch: "", expiry_date: "", quantity: "", store: "main" });
-  const [issue, setIssue] = useFormState({ item_id: "", quantity: "", department: "", store: "main" });
-  const [indent, setIndent] = useFormState({ department: "", item_id: "", quantity: "", status: "pending" });
+  const [stock, setStock] = useFormState({ item_id: "", batch: "", expiry_date: "", quantity: "", store: "central" });
+  const [issue, setIssue] = useFormState({ item_id: "", quantity: "", department: "", store: "central" });
+  const [indent, setIndent] = useFormState({ department: "", item_id: "", quantity: "", status: "requested" });
   const [po, setPo] = useFormState({ supplier: "", status: "ordered" });
   const [poRows, setPoRows] = useState([{ item_id: "", quantity: "", unit_price: "" }]);
-  const [grn, setGrn] = useFormState({ po_id: "", item_id: "", batch: "", expiry_date: "", quantity: "", store: "main" });
+  const [grn, setGrn] = useFormState({ po_id: "", item_id: "", batch: "", expiry_date: "", quantity: "", store: "central" });
 
   const { data, loading, reload } = useLoad(async () => {
     const [items, stockRows, indents, pos, alerts] = await settled([
@@ -1685,7 +1696,7 @@ function InventoryTab() {
               <AlertTriangle className="w-4 h-4 text-amber-600" /> Inventory alerts
             </div>
             {(data.alerts.low_stock || []).map((a, i) => (
-              <div key={`low-${i}`}>Low stock: {a.name || a.item_name} — {a.quantity ?? a.total_stock ?? 0} left
+              <div key={`low-${i}`}>Low stock: {a.name || a.item_name} — {a.stock_qty ?? a.quantity ?? a.total_stock ?? 0} left
                 {a.reorder_level != null ? ` (reorder at ${a.reorder_level})` : ""}</div>
             ))}
             {(data.alerts.expiring || []).map((a, i) => (
@@ -1712,8 +1723,8 @@ function InventoryTab() {
               <Row key={idOf(i, "item_id")} title={i.name}
                 sub={[i.category, i.unit, i.reorder_level != null && `reorder at ${i.reorder_level}`]
                   .filter(Boolean).join(" · ")}
-                right={(i.total_stock ?? i.stock ?? i.quantity) != null
-                  ? <Badge variant="outline">{i.total_stock ?? i.stock ?? i.quantity} in stock</Badge> : null} />
+                right={(i.stock_qty ?? i.total_stock ?? i.stock ?? i.quantity) != null
+                  ? <Badge variant="outline">{i.stock_qty ?? i.total_stock ?? i.stock ?? i.quantity} in stock</Badge> : null} />
             ))}
           </Panel>
 
@@ -1955,7 +1966,7 @@ function InsuranceTab() {
             }, "Claim created", reload)}>Create claim</Button>
           <div className="border-t pt-3">
             <div className="text-sm font-semibold mb-2">Payer mix (30 days)</div>
-            <AmountList value={data?.mis?.payer_mix} empty="No payer data yet." />
+            <AmountList value={data?.mis?.payer_mix?.by_mode} empty="No payer data yet." />
           </div>
         </Panel>
 
@@ -2060,7 +2071,7 @@ function MisTab() {
           ) : <Empty text="No doctor admissions in this period." />}
         </Panel>
         <Panel title="Payer mix" icon={ShieldCheck}>
-          <AmountList value={m.payer_mix} />
+          <AmountList value={m.payer_mix?.by_mode} />
         </Panel>
       </div>
     </div>
@@ -2079,6 +2090,10 @@ function AuditTab() {
   const permRows = useMemo(() => {
     const p = data?.permissions;
     if (!p) return [];
+    if (p.module_roles)
+      return Object.entries(p.module_roles).map(([module, roles]) => ({
+        role: title(module), perms: (roles || []).map(title).join(", "),
+      }));
     const list = itemsOf(p).length ? itemsOf(p) : p.permissions || p.roles || null;
     if (Array.isArray(list))
       return list.map((x) => ({
@@ -2135,6 +2150,7 @@ function MasterManager({ title: t, icon, endpoint, idKey, fields, items, reload,
       const v = form[f.k];
       if (f.type === "number") out[f.k] = v === "" || v == null ? (f.optional ? undefined : 0) : Number(v);
       else if (f.type === "list") out[f.k] = parseList(v);
+      else if (!editing && (v === "" || v == null)) out[f.k] = undefined; // keep backend defaults
       else out[f.k] = v ?? "";
     });
     return out;
@@ -2164,7 +2180,8 @@ function MasterManager({ title: t, icon, endpoint, idKey, fields, items, reload,
         ))}
       </div>
       <div className="flex gap-2">
-        <Button size="sm" disabled={!String(form[fields[0].k] || "").trim()} onClick={save}>
+        <Button size="sm" disabled={!String(form[fields[0].k] || "").trim()
+          || fields.some((f) => f.required && !String(form[f.k] || "").trim())} onClick={save}>
           {editing ? "Save changes" : `Add ${t.replace(/s$/, "").toLowerCase()}`}
         </Button>
         {editing && (
@@ -2209,7 +2226,7 @@ function SettingsTab() {
         getItems("/hospital/radiology/services"),
       ]);
     return {
-      settings: settings?.settings || {}, setup: settings?.setup, counts: settings?.counts || {},
+      settings: settings?.settings || null, setup: settings?.setup, counts: settings?.counts || {},
       roles: settings?.roles || [], modules: settings?.modules || [],
       departments: departments || [], doctors: doctors || [],
       board: board || { wards: [], beds: [] },
@@ -2218,9 +2235,15 @@ function SettingsTab() {
     };
   });
   const [form, setForm] = useState(null);
-  useEffect(() => { if (data && !form) setForm(data.settings); }, [data, form]);
+  useEffect(() => { if (data?.settings && !form) setForm(data.settings); }, [data, form]);
   if (loading && !data) return <Spinner />;
-  if (!form) return <Empty text="Hospital settings could not load." />;
+  if (!data?.settings) return (
+    <div className="space-y-3">
+      <Empty text="Hospital settings could not load." />
+      <Button size="sm" variant="outline" onClick={reload}>Retry</Button>
+    </div>
+  );
+  if (!form) return <Spinner />;
 
   const sec = (name) => form[name] || {};
   const setSec = (name, k) => (v) =>
@@ -2228,7 +2251,8 @@ function SettingsTab() {
   const save = async (name, extra) => {
     const r = await put("/hospital/settings",
       { [name]: { ...sec(name), ...(extra || {}) } }, "Hospital settings saved", reload);
-    if (r?.settings) setForm(r.settings);
+    // Merge only the saved section so unsaved edits elsewhere survive.
+    if (r?.settings?.[name]) setForm((f) => ({ ...f, [name]: r.settings[name] }));
     return r;
   };
   const setup = data.setup || { items: [], done: 0, total: 0 };
@@ -2242,9 +2266,8 @@ function SettingsTab() {
     <div className="space-y-4" data-testid="hospital-settings-tab">
       <Panel title={`Hospital setup · ${setup.done}/${setup.total} done`} icon={SettingsIcon}
         action={<Button size="sm" variant="outline" onClick={async () => {
-          const r = await post("/hospital/settings/setup-defaults", {},
+          await post("/hospital/settings/setup-defaults", {},
             "Standard departments, lab tests and radiology services added", reload);
-          if (r) setForm(null);
         }}>Add standard departments & catalogs</Button>}>
         <div className="grid sm:grid-cols-2 gap-1.5">
           {setup.items.map((i) => (
@@ -2450,15 +2473,15 @@ function SettingsTab() {
         <MasterManager title="Beds" icon={BedDouble} endpoint="/hospital/beds"
           idKey="bed_id" items={data.board.beds} reload={reload}
           fields={[{ k: "label", label: "Bed label" },
-                   { k: "ward_id", label: "Ward", options: wardOptions },
-                   { k: "bed_type", label: "Bed type",
+                   { k: "ward_id", label: "Ward *", options: wardOptions, required: true },
+                   { k: "bed_type", label: "Bed type", default: "general",
                      options: ["general", "semi_private", "private", "icu", "hdu", "nicu", "emergency", "isolation"] },
                    { k: "daily_rate", label: "Daily rate ₹", type: "number" }]} />
         <MasterManager title="Tariffs" icon={Receipt} endpoint="/hospital/tariffs"
           idKey="tariff_id" items={data.tariffs} reload={reload}
           emptyText="No tariffs yet — add room, OT, procedure and service charges."
           fields={[{ k: "name", label: "Service / item name" }, { k: "code", label: "Code" },
-                   { k: "category", label: "Category", placeholder: "Room / OT / Nursing…" },
+                   { k: "category", label: "Category", placeholder: "Room / OT / Nursing…", default: "service" },
                    { k: "department", label: "Department", options: deptOptions },
                    { k: "price", label: "Price ₹", type: "number" },
                    { k: "gst_pct", label: "GST %", type: "number" }]} />
@@ -2480,7 +2503,7 @@ function SettingsTab() {
         <MasterManager title="Radiology services" icon={Scan} endpoint="/hospital/radiology/services"
           idKey="radiology_service_id" items={data.radServices} reload={reload}
           fields={[{ k: "name", label: "Service name" }, { k: "code", label: "Code" },
-                   { k: "modality", label: "Modality",
+                   { k: "modality", label: "Modality", default: "X-ray",
                      options: ["X-ray", "Ultrasound", "CT", "MRI", "Mammography", "ECG", "Other"] },
                    { k: "preparation", label: "Patient preparation" },
                    { k: "price", label: "Price ₹", type: "number" },

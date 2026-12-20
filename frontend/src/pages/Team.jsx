@@ -108,22 +108,19 @@ export default function Team() {
           </h1>
           <p className="text-slate-600 mt-1">Manage admin, doctor, and receptionist accounts in your {user?.account_type === "hospital" ? "hospital" : "clinic"}.</p>
         </div>
-        {seatBlocked ? (
-          <div
-            className="rounded-xl border border-dashed border-slate-300 bg-slate-50/80 p-4 text-sm"
-            data-testid="team-seat-limit"
-          >
-            <span className="font-semibold text-slate-900">Doctor seat limit reached ({doctorCount}/{seatLimit}).</span>{" "}
-            <span className="text-slate-600">
-              The Basic plan includes {seatLimit} doctor account{seatLimit > 1 ? "s" : ""}.{" "}
-              <a href="/billing/upgrade" className="font-semibold text-blue-600 hover:text-blue-700">Upgrade to Pro</a> for unlimited doctors.
-            </span>
-          </div>
-        ) : (
+        <div className="space-y-2">
+          {seatBlocked && (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/80 p-4 text-sm" data-testid="team-seat-limit">
+              <span className="font-semibold text-slate-900">Doctor seat limit reached ({doctorCount}/{seatLimit}).</span>{" "}
+              <span className="text-slate-600">You can still add non-doctor roles.{" "}
+                <a href="/billing/upgrade" className="font-semibold text-blue-600 hover:text-blue-700">Upgrade</a> for more doctors.
+              </span>
+            </div>
+          )}
           <Button onClick={() => { setEditTarget(null); setDialogOpen(true); }} className="bg-blue-600 hover:bg-blue-700" data-testid="add-team-member-btn">
             <Plus className="w-4 h-4 mr-2" /> Add team member
           </Button>
-        )}
+        </div>
       </div>
 
       <Card className="border-slate-200">
@@ -194,12 +191,14 @@ export default function Team() {
         onOpenChange={setDialogOpen}
         initial={editTarget}
         onSaved={load}
+        seatBlocked={seatBlocked}
       />
     </div>
   );
 }
 
 function EmptyState({ onAction }) {
+  const { user } = useAuth();
   return (
     <div className="p-16 text-center" data-testid="team-empty-state">
       <div className="w-16 h-16 rounded-full bg-blue-50 flex items-center justify-center mx-auto mb-4">
@@ -218,7 +217,8 @@ function EmptyState({ onAction }) {
   );
 }
 
-function TeamMemberDialog({ open, onOpenChange, initial, onSaved }) {
+function TeamMemberDialog({ open, onOpenChange, initial, onSaved, seatBlocked }) {
+  const { user } = useAuth();
   const isEdit = !!initial;
   const [form, setForm] = useState({ name: "", email: "", password: "", role: "doctor" });
   const [submitting, setSubmitting] = useState(false);
@@ -227,7 +227,7 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved }) {
   useEffect(() => {
     if (open) {
       if (initial) setForm({ name: initial.name || "", email: initial.email || "", password: "", role: initial.role || "doctor" });
-      else setForm({ name: "", email: "", password: "", role: "doctor" });
+      else setForm({ name: "", email: "", password: "", role: seatBlocked ? "receptionist" : "doctor" });
       setError("");
     }
   }, [open, initial]);
@@ -236,6 +236,10 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved }) {
     e.preventDefault();
     setSubmitting(true);
     setError("");
+    if (!isEdit && seatBlocked && form.role === "doctor") {
+      setError("Doctor seat limit reached — choose another role or upgrade.");
+      return;
+    }
     try {
       if (isEdit) {
         await api.put(`/team/members/${initial.user_id}`, { name: form.name, role: form.role });
