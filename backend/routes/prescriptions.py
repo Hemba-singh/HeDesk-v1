@@ -219,6 +219,11 @@ async def public_prescription(token: str):
             "letterhead_footer_text": clinic.get("letterhead_footer_text", ""),
             "document_page_size": clinic.get("document_page_size", "A4"),
             "letterhead_enabled": clinic.get("letterhead_enabled", True),
+            "letterhead_background_file_id": clinic.get("letterhead_background_file_id"),
+            "letterhead_margin_top_mm": clinic.get("letterhead_margin_top_mm"),
+            "letterhead_margin_bottom_mm": clinic.get("letterhead_margin_bottom_mm"),
+            "letterhead_margin_left_mm": clinic.get("letterhead_margin_left_mm"),
+            "letterhead_margin_right_mm": clinic.get("letterhead_margin_right_mm"),
         },
     }
 

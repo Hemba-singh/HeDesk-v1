@@ -54,8 +54,11 @@ export default function PublicInvoice() {
   const primary = clinic.primary_color || "#2563eb";
   const secondary = clinic.secondary_color || primary;
   const fileUrl = (id) => (id ? `${BACKEND_URL}/api/public/files/${id}` : null);
-  const headerImg = lh ? fileUrl(clinic.letterhead_header_file_id) : null;
-  const footerImg = lh ? fileUrl(clinic.letterhead_footer_file_id) : null;
+  // Full-page letterhead sheet overlays in the downloadable PDF; don't
+  // also show header/footer strips here (double letterhead).
+  const hasBackground = lh && !!clinic.letterhead_background_file_id;
+  const headerImg = lh && !hasBackground ? fileUrl(clinic.letterhead_header_file_id) : null;
+  const footerImg = lh && !hasBackground ? fileUrl(clinic.letterhead_footer_file_id) : null;
   const signatureImg = lh ? fileUrl(clinic.signature_file_id) : null;
   const logoImg = fileUrl(clinic.logo_file_id); // logo independent of letterhead toggle
   const isPaid = invoice.status === "paid";

@@ -774,6 +774,13 @@ class ClinicSettingsUpdate(BaseModel):
     secondary_color: Optional[str] = None
     letterhead_header_file_id: Optional[str] = None
     letterhead_footer_file_id: Optional[str] = None
+    # Full-page own letterhead (PDF or image) used as page background;
+    # prescription/invoice content is overlaid inside these margins (mm).
+    letterhead_background_file_id: Optional[str] = None
+    letterhead_margin_top_mm: Optional[float] = None
+    letterhead_margin_bottom_mm: Optional[float] = None
+    letterhead_margin_left_mm: Optional[float] = None
+    letterhead_margin_right_mm: Optional[float] = None
     signature_file_id: Optional[str] = None
     letterhead_header_text: Optional[str] = None
     letterhead_footer_text: Optional[str] = None

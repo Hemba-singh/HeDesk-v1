@@ -160,7 +160,15 @@ async def get_clinic_settings(user: dict = Depends(get_current_user)):
     default_templates = await db.document_templates.distinct(
         "doc_type", {"clinic_id": user["clinic_id"], "is_default": True,
                      "is_deleted": {"$ne": True}})
+    bg_content_type = None
+    if clinic.get("letterhead_background_file_id"):
+        rec = await db.files.find_one(
+            {"file_id": clinic["letterhead_background_file_id"],
+             "clinic_id": user["clinic_id"], "is_deleted": False},
+            {"_id": 0, "content_type": 1})
+        bg_content_type = (rec or {}).get("content_type")
     return {**clinic, "current_plan": plan,
+            "letterhead_background_content_type": bg_content_type,
             "default_template_types": sorted(default_templates)}
 
 @api_router.put("/clinic/slug")
@@ -193,14 +201,29 @@ async def update_clinic_settings(payload: ClinicSettingsUpdate, user: dict = Dep
     for tfield in ("letterhead_header_text", "letterhead_footer_text"):
         if updates.get(tfield) is not None:
             updates[tfield] = str(updates[tfield])[:200]
+    # Content-overlay margins for a full-page letterhead background (mm).
+    for mfield, lo, hi in (("letterhead_margin_top_mm", 0, 120),
+                           ("letterhead_margin_bottom_mm", 0, 80),
+                           ("letterhead_margin_left_mm", 5, 50),
+                           ("letterhead_margin_right_mm", 5, 50)):
+        if updates.get(mfield) is not None:
+            try:
+                val = float(updates[mfield])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail=f"{mfield} must be a number (mm)")
+            if not lo <= val <= hi:
+                raise HTTPException(status_code=400, detail=f"{mfield} must be between {lo} and {hi} mm")
+            updates[mfield] = val
     current = await db.clinics.find_one(
         {"clinic_id": user["clinic_id"]},
         {"_id": 0, "logo_file_id": 1, "banner_file_id": 1,
          "letterhead_header_file_id": 1, "letterhead_footer_file_id": 1,
+         "letterhead_background_file_id": 1,
          "signature_file_id": 1}) or {}
     for field, kind in (("logo_file_id", "logo"), ("banner_file_id", "banner"),
                         ("letterhead_header_file_id", "letterhead_header"),
                         ("letterhead_footer_file_id", "letterhead_footer"),
+                        ("letterhead_background_file_id", "letterhead_background"),
                         ("signature_file_id", "signature")):
         file_id = updates.get(field)
         if file_id and file_id != current.get(field):
@@ -238,6 +261,16 @@ async def _store_clinic_image(file: UploadFile, user: dict, kind: str, max_bytes
     if len(data) > max_bytes:
         raise HTTPException(status_code=413, detail=f"{kind.capitalize()} too large (max {max_bytes // (1024 * 1024)}MB)")
     sniffed = _sniff_image(data)
+    if not sniffed and kind == "letterhead_background" and data.startswith(b"%PDF-"):
+        # Full-page own letterhead as PDF: must parse and have >=1 page.
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(data))
+            if len(reader.pages) < 1:
+                raise ValueError("no pages")
+        except Exception:
+            raise HTTPException(status_code=400, detail="Letterhead PDF could not be read — upload a valid 1-page PDF or a PNG/JPG image")
+        sniffed = ("pdf", "application/pdf")
     if not sniffed:
         raise HTTPException(status_code=400, detail=f"{kind.capitalize()} must be a PNG, JPG or WebP image (SVG is not accepted)")
     ext, content_type = sniffed
@@ -256,7 +289,7 @@ async def _store_clinic_image(file: UploadFile, user: dict, kind: str, max_bytes
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
     updates = {f"{kind}_file_id": file_id}
-    if kind in ("letterhead_header", "letterhead_footer", "signature"):
+    if kind in ("letterhead_header", "letterhead_footer", "letterhead_background", "signature"):
         # Uploading a letterhead asset means the clinic wants it used;
         # a previously saved letterhead_enabled=false must not silently
         # keep documents letterhead-free.
@@ -265,7 +298,8 @@ async def _store_clinic_image(file: UploadFile, user: dict, kind: str, max_bytes
         {"clinic_id": user["clinic_id"]}, {"$set": updates})
     if not res.matched_count:
         raise HTTPException(status_code=404, detail="Clinic not found")
-    return {"file_id": file_id, "letterhead_enabled": updates.get("letterhead_enabled")}
+    return {"file_id": file_id, "content_type": content_type,
+            "letterhead_enabled": updates.get("letterhead_enabled")}
 
 @api_router.post("/clinic/logo")
 async def upload_clinic_logo(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
@@ -285,6 +319,8 @@ async def upload_clinic_banner(file: UploadFile = File(...), user: dict = Depend
 _LETTERHEAD_KINDS = {
     "header": ("letterhead_header", 10 * 1024 * 1024),
     "footer": ("letterhead_footer", 10 * 1024 * 1024),
+    # Full-page own letterhead sheet (PDF or image) printed as background.
+    "background": ("letterhead_background", 10 * 1024 * 1024),
     "signature": ("signature", 5 * 1024 * 1024),
     "logo": ("logo", 5 * 1024 * 1024),
 }

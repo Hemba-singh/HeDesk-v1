@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, formatINR, formatApiErrorDetail } from "../../lib/api";
+import { api, API, formatINR, formatApiErrorDetail } from "../../lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -3736,6 +3736,125 @@ function MasterManager({ title: t, icon, endpoint, idKey, fields, items, reload,
   );
 }
 
+/* Own full-page letterhead sheet (PDF/image) for prescription & invoice print.
+   Same org record + endpoints as clinic Settings; content overlays in margins. */
+function LetterheadPanel() {
+  const [bgId, setBgId] = useState(null);
+  const [bgIsPdf, setBgIsPdf] = useState(false);
+  const [enabled, setEnabled] = useState(true);
+  const [margins, setMargins] = useState({ top: 42, bottom: 18, left: 15, right: 15 });
+  const fileRef = useRef(null);
+  useEffect(() => {
+    api.get("/clinic/settings").then(({ data }) => {
+      setBgId(data.letterhead_background_file_id || null);
+      setBgIsPdf(data.letterhead_background_content_type === "application/pdf");
+      setEnabled(data.letterhead_enabled !== false);
+      setMargins({
+        top: data.letterhead_margin_top_mm ?? 42,
+        bottom: data.letterhead_margin_bottom_mm ?? 18,
+        left: data.letterhead_margin_left_mm ?? 15,
+        right: data.letterhead_margin_right_mm ?? 15,
+      });
+    }).catch(() => {});
+  }, []);
+  const upload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const { data } = await api.post("/clinic/letterhead/background", fd,
+        { headers: { "Content-Type": "multipart/form-data" } });
+      setBgId(data.file_id);
+      setBgIsPdf(data.content_type === "application/pdf");
+      setEnabled(true);
+      toast.success("Letterhead uploaded — prescription & invoice will print on it");
+    } catch (err) { toast.error(errMsg(err, "Upload failed")); }
+  };
+  const remove = async () => {
+    try {
+      await api.delete("/clinic/letterhead/background");
+      setBgId(null); setBgIsPdf(false);
+      toast.success("Letterhead removed");
+    } catch (err) { toast.error(errMsg(err, "Remove failed")); }
+  };
+  const save = async () => {
+    const r = await put("/clinic/settings", {
+      letterhead_enabled: enabled,
+      letterhead_margin_top_mm: Number(margins.top),
+      letterhead_margin_bottom_mm: Number(margins.bottom),
+      letterhead_margin_left_mm: Number(margins.left),
+      letterhead_margin_right_mm: Number(margins.right),
+    }, "Letterhead saved");
+    return !!r;
+  };
+  const preview = async (doc) => {
+    const win = window.open("", "_blank");
+    if (!(await save())) { if (win) win.close(); return; }
+    try {
+      const res = await fetch(`${API}/clinic/letterhead/preview?doc=${doc}&page_size=A4`,
+        { credentials: "include" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const url = URL.createObjectURL(await res.blob());
+      if (win) win.location = url; else window.open(url, "_blank");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) {
+      if (win) win.close();
+      toast.error(`Preview failed: ${err.message}`);
+    }
+  };
+  return (
+    <Panel title="Letterhead — prescription & invoice print" icon={Receipt} testid="hospital-letterhead-panel">
+      <p className="text-xs text-slate-500">
+        Upload your hospital letterhead as a 1-page PDF or full-page PNG/JPG.
+        Prescription and invoice content prints on top of it, inside the margins.
+      </p>
+      <div className="flex items-start gap-4 flex-wrap">
+        <div className="w-28 rounded-lg border-2 border-dashed border-slate-200 bg-white flex items-center justify-center overflow-hidden"
+          style={{ aspectRatio: "210 / 297" }}>
+          {bgId && !bgIsPdf ? (
+            <img src={`${API}/public/files/${bgId}`} alt="Letterhead sheet"
+              className="w-full h-full object-contain" data-testid="hospital-letterhead-preview" />
+          ) : bgId ? (
+            <span className="text-xs text-slate-500 text-center px-2">PDF letterhead uploaded</span>
+          ) : (
+            <span className="text-xs text-slate-400">No letterhead</span>
+          )}
+        </div>
+        <div className="flex-1 min-w-[220px] space-y-2">
+          <input ref={fileRef} type="file" accept="application/pdf,image/png,image/jpeg,image/webp"
+            onChange={upload} className="hidden" data-testid="hospital-letterhead-input" />
+          <div className="flex gap-2 flex-wrap">
+            <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()}
+              data-testid="hospital-letterhead-upload-btn">
+              {bgId ? "Replace letterhead" : "Upload letterhead PDF / image"}
+            </Button>
+            {bgId && (
+              <Button size="sm" variant="ghost" className="text-red-600" onClick={remove}>Remove</Button>
+            )}
+          </div>
+          <Check label="Use letterhead on documents" checked={enabled} onChange={setEnabled} />
+          <div className="grid grid-cols-4 gap-2">
+            {[["top", "Top mm"], ["bottom", "Bottom mm"], ["left", "Left mm"], ["right", "Right mm"]].map(([k, label]) => (
+              <F key={k} label={label} type="number" value={margins[k]}
+                onChange={(v) => setMargins((m) => ({ ...m, [k]: v }))} />
+            ))}
+          </div>
+          <p className="text-xs text-slate-400">
+            Increase Top if content overlaps your header. Save, then preview.
+          </p>
+          <div className="flex gap-2 flex-wrap">
+            <Button size="sm" onClick={save}>Save letterhead</Button>
+            <Button size="sm" variant="outline" onClick={() => preview("prescription")}>Preview prescription</Button>
+            <Button size="sm" variant="outline" onClick={() => preview("invoice")}>Preview invoice</Button>
+          </div>
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
 function SettingsTab() {
   const { data, loading, reload } = useLoad(async () => {
     const [settings, departments, doctors, board, tariffs, packages, labTests, radServices] =
@@ -3890,6 +4009,8 @@ function SettingsTab() {
             </Button>
           </div>
         </Panel>
+
+        <LetterheadPanel />
 
         <Panel title="WhatsApp messages" icon={MessageCircle}>
           <Check label="WhatsApp notifications enabled" checked={sec("whatsapp").enabled}

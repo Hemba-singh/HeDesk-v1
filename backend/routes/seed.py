@@ -253,6 +253,7 @@ async def get_public_file(file_id: str):
     kind_field = {"logo": "logo_file_id", "banner": "banner_file_id",
                   "letterhead_header": "letterhead_header_file_id",
                   "letterhead_footer": "letterhead_footer_file_id",
+                  "letterhead_background": "letterhead_background_file_id",
                   "signature": "signature_file_id"}
     if kind in kind_field:
         referenced = await db.clinics.find_one(
@@ -274,7 +275,10 @@ async def get_public_file(file_id: str):
     # else) is refused here rather than served as active content — the
     # clinic re-uploads a PNG/JPG/WebP logo.
     sniffed = _sniff_file(data)
-    if not sniffed or not sniffed[1].startswith("image/"):
+    # A referenced full-page letterhead may be a PDF (served as attachment
+    # with sandbox headers by _serve_file); everything else must be raster.
+    if not sniffed or not (sniffed[1].startswith("image/")
+                           or (kind == "letterhead_background" and sniffed[1] == "application/pdf")):
         raise HTTPException(status_code=403, detail="Not a public asset")
     return _serve_file(data, public=True)
 

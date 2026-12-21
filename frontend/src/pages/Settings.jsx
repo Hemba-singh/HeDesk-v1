@@ -54,12 +54,17 @@ export default function Settings() {
     letterhead_footer_text: "",
     document_page_size: "A4",
     letterhead_enabled: true,
+    letterhead_margin_top_mm: 42,
+    letterhead_margin_bottom_mm: 18,
+    letterhead_margin_left_mm: 15,
+    letterhead_margin_right_mm: 15,
   });
-  const [letterheadIds, setLetterheadIds] = useState({ header: null, footer: null, signature: null });
+  const [letterheadIds, setLetterheadIds] = useState({ header: null, footer: null, signature: null, background: null });
   const [previewDoc, setPreviewDoc] = useState("invoice");
   const [defaultTemplateTypes, setDefaultTemplateTypes] = useState([]);
   const [savingLetterhead, setSavingLetterhead] = useState(false);
-  const letterheadRefs = { header: useRef(null), footer: useRef(null), signature: useRef(null) };
+  const letterheadRefs = { header: useRef(null), footer: useRef(null), signature: useRef(null), background: useRef(null) };
+  const [backgroundIsPdf, setBackgroundIsPdf] = useState(false);
   const [logoFileId, setLogoFileId] = useState(null);
   const [bannerFileId, setBannerFileId] = useState(null);
   const [statusForm, setStatusForm] = useState({
@@ -107,12 +112,18 @@ export default function Settings() {
         letterhead_footer_text: data.letterhead_footer_text || "",
         document_page_size: data.document_page_size || "A4",
         letterhead_enabled: data.letterhead_enabled !== false,
+        letterhead_margin_top_mm: data.letterhead_margin_top_mm ?? 42,
+        letterhead_margin_bottom_mm: data.letterhead_margin_bottom_mm ?? 18,
+        letterhead_margin_left_mm: data.letterhead_margin_left_mm ?? 15,
+        letterhead_margin_right_mm: data.letterhead_margin_right_mm ?? 15,
       });
       setLetterheadIds({
         header: data.letterhead_header_file_id || null,
         footer: data.letterhead_footer_file_id || null,
         signature: data.signature_file_id || null,
+        background: data.letterhead_background_file_id || null,
       });
+      setBackgroundIsPdf(data.letterhead_background_content_type === "application/pdf");
       setDefaultTemplateTypes(Array.isArray(data.default_template_types) ? data.default_template_types : []);
       setLogoFileId(data.logo_file_id || null);
       setBannerFileId(data.banner_file_id || null);
@@ -220,6 +231,7 @@ export default function Settings() {
         headers: { "Content-Type": "multipart/form-data" },
       });
       setLetterheadIds((s) => ({ ...s, [asset]: data.file_id }));
+      if (asset === "background") setBackgroundIsPdf(data.content_type === "application/pdf");
       setForm((f) => ({ ...f, letterhead_enabled: true }));
       toast.success(`${asset[0].toUpperCase() + asset.slice(1)} uploaded — applied to invoices & prescriptions`);
     } catch (e2) {
@@ -231,6 +243,7 @@ export default function Settings() {
     try {
       await api.delete(`/clinic/letterhead/${asset}`);
       setLetterheadIds((s) => ({ ...s, [asset]: null }));
+      if (asset === "background") setBackgroundIsPdf(false);
       toast.success("Removed");
     } catch (e2) {
       toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Remove failed");
@@ -251,6 +264,10 @@ export default function Settings() {
         letterhead_footer_text: form.letterhead_footer_text,
         secondary_color: form.secondary_color,
         document_page_size: form.document_page_size,
+        letterhead_margin_top_mm: Number(form.letterhead_margin_top_mm),
+        letterhead_margin_bottom_mm: Number(form.letterhead_margin_bottom_mm),
+        letterhead_margin_left_mm: Number(form.letterhead_margin_left_mm),
+        letterhead_margin_right_mm: Number(form.letterhead_margin_right_mm),
       });
       toast.success("Letterhead saved — applied to invoices & prescriptions");
       return true;
@@ -754,6 +771,66 @@ export default function Settings() {
               Use letterhead on documents
             </label>
 
+            {/* Full-page own letterhead sheet */}
+            <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-4" data-testid="letterhead-background-box">
+              <Label>Your own letterhead sheet (full page) — recommended</Label>
+              <p className="text-xs text-slate-500 mt-1">
+                Upload your printed letterhead as a 1-page PDF or full-page PNG/JPG (like your
+                hospital/clinic pad). Prescription &amp; invoice content prints on top of it,
+                inside the margins below. This replaces the header/footer strips.
+              </p>
+              <div className="flex items-start gap-4 mt-3 flex-wrap">
+                <div className="w-32 rounded-lg border-2 border-dashed border-slate-200 bg-white flex items-center justify-center overflow-hidden"
+                  style={{ aspectRatio: "210 / 297" }}>
+                  {letterheadIds.background && !backgroundIsPdf ? (
+                    <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.background}`}
+                      alt="Letterhead sheet" className="w-full h-full object-contain"
+                      data-testid="letterhead-background-preview" />
+                  ) : letterheadIds.background ? (
+                    <span className="text-xs text-slate-500 text-center px-2" data-testid="letterhead-background-pdf">
+                      PDF letterhead uploaded — use “Open sample PDF” to preview
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-400">No letterhead sheet</span>
+                  )}
+                </div>
+                <div className="flex-1 min-w-[220px]">
+                  <input ref={letterheadRefs.background} type="file"
+                    accept="application/pdf,image/png,image/jpeg,image/webp"
+                    onChange={(e) => handleLetterheadUpload("background", e)} className="hidden"
+                    data-testid="letterhead-background-input" />
+                  <div className="flex gap-2">
+                    <Button type="button" variant="outline" size="sm"
+                      onClick={() => letterheadRefs.background.current?.click()}
+                      data-testid="letterhead-background-upload-btn">
+                      <Upload className="w-4 h-4 mr-1" /> {letterheadIds.background ? "Replace letterhead" : "Upload letterhead PDF / image"}
+                    </Button>
+                    {letterheadIds.background && (
+                      <Button type="button" variant="ghost" size="sm" className="text-red-600"
+                        onClick={() => handleLetterheadRemove("background")}
+                        data-testid="letterhead-background-remove-btn">Remove</Button>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1.5">A4 1-page PDF works best. Max 10MB.</p>
+                  <div className="grid grid-cols-4 gap-2 mt-3">
+                    {[["letterhead_margin_top_mm", "Top mm"], ["letterhead_margin_bottom_mm", "Bottom mm"],
+                      ["letterhead_margin_left_mm", "Left mm"], ["letterhead_margin_right_mm", "Right mm"]].map(([k, label]) => (
+                      <div key={k}>
+                        <Label className="text-xs">{label}</Label>
+                        <Input type="number" min="0" max="120" value={form[k]}
+                          onChange={(e) => setForm({ ...form, [k]: e.target.value })}
+                          className="mt-1 h-9" data-testid={k} />
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1.5">
+                    Content area inside your letterhead. Increase Top if content overlaps your
+                    header; then Save letterhead + Open sample PDF to check.
+                  </p>
+                </div>
+              </div>
+            </div>
+
             <div className="grid md:grid-cols-3 gap-4">
               {[
                 { asset: "header", label: "Header image", hint: "Full-width strip, e.g. 2480×350px PNG/JPG. Max 10MB.", wide: true },
@@ -854,9 +931,14 @@ export default function Settings() {
                 <span className="text-xs text-slate-400">Sample PDF saves first, then opens.</span>
               </div>
               <div className="mx-auto bg-white border border-slate-300 shadow-sm overflow-hidden flex flex-col"
-                style={{ width: form.document_page_size === "A5" ? 300 : 420, maxWidth: "100%", aspectRatio: "210 / 297" }}
+                style={{ width: form.document_page_size === "A5" ? 300 : 420, maxWidth: "100%", aspectRatio: "210 / 297",
+                  ...(form.letterhead_enabled && letterheadIds.background && !backgroundIsPdf ? {
+                    backgroundImage: `url(${BACKEND_URL}/api/public/files/${letterheadIds.background})`,
+                    backgroundSize: "100% 100%", backgroundRepeat: "no-repeat",
+                  } : {}) }}
                 data-testid="letterhead-live-preview">
-                {form.letterhead_enabled && letterheadIds.header ? (
+                {form.letterhead_enabled && letterheadIds.background ? null
+                : form.letterhead_enabled && letterheadIds.header ? (
                   <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.header}`} alt="Letterhead header"
                     className="w-full object-contain" style={{ maxHeight: "14%" }} />
                 ) : (
@@ -871,8 +953,16 @@ export default function Settings() {
                     </div>
                   </div>
                 )}
-                <div className="h-1" style={{ backgroundColor: form.secondary_color }} />
-                <div className="px-4 py-3 text-[12px] text-slate-700 flex-1">
+                {!(form.letterhead_enabled && letterheadIds.background) && (
+                  <div className="h-1" style={{ backgroundColor: form.secondary_color }} />
+                )}
+                <div className="px-4 py-3 text-[12px] text-slate-700 flex-1"
+                  style={form.letterhead_enabled && letterheadIds.background ? {
+                    paddingTop: `${(Number(form.letterhead_margin_top_mm) || 0) / 210 * 100}%`,
+                    paddingBottom: `${(Number(form.letterhead_margin_bottom_mm) || 0) / 210 * 100}%`,
+                    paddingLeft: `${(Number(form.letterhead_margin_left_mm) || 0) / 210 * 100}%`,
+                    paddingRight: `${(Number(form.letterhead_margin_right_mm) || 0) / 210 * 100}%`,
+                  } : undefined}>
                   {previewDoc === "invoice" ? (
                     <>
                       <div className="flex justify-between"><strong className="text-slate-900">INVOICE</strong><span className="text-emerald-600 font-bold">PAID</span></div>
@@ -900,7 +990,8 @@ export default function Settings() {
                     </div>
                   </div>
                 </div>
-                {form.letterhead_enabled && letterheadIds.footer ? (
+                {form.letterhead_enabled && letterheadIds.background ? null
+                : form.letterhead_enabled && letterheadIds.footer ? (
                   <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.footer}`} alt="Letterhead footer"
                     className="w-full object-contain" style={{ maxHeight: "10%" }} />
                 ) : (
