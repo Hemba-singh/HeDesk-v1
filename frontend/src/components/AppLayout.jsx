@@ -123,6 +123,12 @@ export default function AppLayout({ children }) {
   };
 
   const isHospital = user?.account_type === "hospital";
+  // /hospital has its own patient search (Ctrl/Cmd+K palette in
+  // Hospital.jsx). The clinic SearchPalette must stay out of that page,
+  // otherwise one Ctrl/Cmd+K opens both searches at once.
+  const onHospitalPage =
+    location.pathname === "/hospital" ||
+    location.pathname.startsWith("/hospital/");
   // Hospital accounts get the separate HMS platform (HOSPITAL_NAV).
   // Clinic accounts keep the exact existing nav (Hospital = upsell).
   const orderedNav = isHospital ? HOSPITAL_NAV : ALL_NAV;
@@ -168,8 +174,14 @@ export default function AppLayout({ children }) {
     navigate("/login");
   };
 
-  // Global Cmd/Ctrl+K shortcut to open search
+  // Global Cmd/Ctrl+K shortcut to open search. Not registered on
+  // /hospital: Hospital.jsx owns Ctrl/Cmd+K there (patient palette),
+  // so only one search opens per keypress.
   useEffect(() => {
+    if (onHospitalPage) {
+      setSearchOpen(false);
+      return;
+    }
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -179,7 +191,7 @@ export default function AppLayout({ children }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [onHospitalPage]);
 
   const Sidebar = (
     <aside
@@ -201,7 +213,9 @@ export default function AppLayout({ children }) {
       </div>
 
       <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-0.5">
-        {/* Global search trigger */}
+        {/* Global search trigger (clinic palette; /hospital has its
+            own Search patient button + Ctrl+K palette) */}
+        {!onHospitalPage && (
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
@@ -213,6 +227,7 @@ export default function AppLayout({ children }) {
           <span className="flex-1 text-left">Search…</span>
           <kbd className="hidden lg:inline-flex items-center gap-0.5 text-[10px] font-mono text-slate-400 border border-slate-200 rounded px-1 py-0.5 bg-white">⌘K</kbd>
         </button>
+        )}
         {navItems.map((item) => (
           <NavLink
             key={item.testid}
@@ -365,7 +380,9 @@ export default function AppLayout({ children }) {
         {children}
       </main>
 
-      <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
+      {!onHospitalPage && (
+        <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
+      )}
       <ProductTour open={tourOpen} accountType={user?.account_type} onClose={closeTour} />
       <FloatingActionButton />
     </div>
