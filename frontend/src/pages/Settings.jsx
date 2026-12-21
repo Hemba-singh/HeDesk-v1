@@ -6,22 +6,36 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
-import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink, Smartphone, ChevronRight, Stethoscope } from "lucide-react";
+import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink, Smartphone, Stethoscope } from "lucide-react";
 import { Link } from "react-router-dom";
+import MicrositeEditor from "../components/MicrositeEditor";
 import { useAuth } from "../contexts/AuthContext";
 import { toast } from "sonner";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "../components/ui/select";
-import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 
-const THEME_PRESETS = [
-  { key: "classic", label: "Classic", desc: "Solid header band with clinic name. Safe, professional." },
-  { key: "modern", label: "Modern", desc: "Minimal left accent strip. Best for clean, design-led clinics." },
-  { key: "bold", label: "Bold", desc: "Large coloured banner. Eye-catching for branded handouts." },
-];
+// Letterhead blank-area margins are stored in A4-equivalent mm
+// (210x297); A5 printing scales them proportionally on the backend.
+const LH_PAGE_W_MM = 210;
+const LH_PAGE_H_MM = 297;
+const LH_DEFAULT_MARGINS = { top: 42, bottom: 18, left: 15, right: 15 };
+
+function clampLetterheadMargins(m) {
+  const snap = (v) => Math.round(v * 2) / 2;
+  const out = {
+    top: snap(Math.max(0, Math.min(120, Number(m.top) || 0))),
+    bottom: snap(Math.max(0, Math.min(80, Number(m.bottom) || 0))),
+    left: snap(Math.max(5, Math.min(50, Number(m.left) || 5))),
+    right: snap(Math.max(5, Math.min(50, Number(m.right) || 5))),
+  };
+  // Always keep a usable print area inside the blank space.
+  if (out.top + out.bottom > LH_PAGE_H_MM - 70) out.bottom = LH_PAGE_H_MM - 70 - out.top;
+  if (out.left + out.right > LH_PAGE_W_MM - 80) out.right = LH_PAGE_W_MM - 80 - out.left;
+  return out;
+}
 
 const STATUS_OPTIONS = [
   { key: "open", label: "Open", icon: DoorOpen, color: "text-emerald-600 bg-emerald-50 border-emerald-200" },
@@ -43,15 +57,11 @@ export default function Settings() {
     default_consultation_fee: "",
     primary_color: "#2563EB",
     tagline: "",
-    pdf_theme: "classic",
     upi_vpa: "",
     upi_payee_name: "",
     reg_no: "",
     specialty: "",
     signature: "",
-    secondary_color: "#0F172A",
-    letterhead_header_text: "",
-    letterhead_footer_text: "",
     document_page_size: "A4",
     letterhead_enabled: true,
     letterhead_margin_top_mm: 42,
@@ -61,10 +71,11 @@ export default function Settings() {
   });
   const [letterheadIds, setLetterheadIds] = useState({ header: null, footer: null, signature: null, background: null });
   const [previewDoc, setPreviewDoc] = useState("invoice");
-  const [defaultTemplateTypes, setDefaultTemplateTypes] = useState([]);
   const [savingLetterhead, setSavingLetterhead] = useState(false);
   const letterheadRefs = { header: useRef(null), footer: useRef(null), signature: useRef(null), background: useRef(null) };
   const [backgroundIsPdf, setBackgroundIsPdf] = useState(false);
+  const [detectingLetterhead, setDetectingLetterhead] = useState(false);
+  const letterheadDragRef = useRef(null);
   const [logoFileId, setLogoFileId] = useState(null);
   const [bannerFileId, setBannerFileId] = useState(null);
   const [statusForm, setStatusForm] = useState({
@@ -74,6 +85,7 @@ export default function Settings() {
     notify_patients: false,
   });
   const [slug, setSlug] = useState("");
+  const [micrositeInitial, setMicrositeInitial] = useState(null);
   const [slugDraft, setSlugDraft] = useState("");
   const [savingSlug, setSavingSlug] = useState(false);
   const [savingStatus, setSavingStatus] = useState(false);
@@ -101,15 +113,11 @@ export default function Settings() {
         default_consultation_fee: data.default_consultation_fee != null ? String(data.default_consultation_fee) : "",
         primary_color: data.primary_color || "#2563EB",
         tagline: data.tagline || "",
-        pdf_theme: data.pdf_theme || "classic",
         upi_vpa: data.upi_vpa || "",
         upi_payee_name: data.upi_payee_name || "",
         reg_no: data.reg_no || data.doctor_reg_no || "",
         specialty: data.specialty || data.doctor_specialty || "",
         signature: data.signature || data.doctor_signature || "",
-        secondary_color: data.secondary_color || "#0F172A",
-        letterhead_header_text: data.letterhead_header_text || "",
-        letterhead_footer_text: data.letterhead_footer_text || "",
         document_page_size: data.document_page_size || "A4",
         letterhead_enabled: data.letterhead_enabled !== false,
         letterhead_margin_top_mm: data.letterhead_margin_top_mm ?? 42,
@@ -124,10 +132,10 @@ export default function Settings() {
         background: data.letterhead_background_file_id || null,
       });
       setBackgroundIsPdf(data.letterhead_background_content_type === "application/pdf");
-      setDefaultTemplateTypes(Array.isArray(data.default_template_types) ? data.default_template_types : []);
       setLogoFileId(data.logo_file_id || null);
       setBannerFileId(data.banner_file_id || null);
       setSlug(data.slug || "");
+      setMicrositeInitial(data.microsite || null);
       setSlugDraft(data.slug || "");
       setStatusForm({
         status: data.status || "open",
@@ -232,8 +240,19 @@ export default function Settings() {
       });
       setLetterheadIds((s) => ({ ...s, [asset]: data.file_id }));
       if (asset === "background") setBackgroundIsPdf(data.content_type === "application/pdf");
-      setForm((f) => ({ ...f, letterhead_enabled: true }));
-      toast.success(`${asset[0].toUpperCase() + asset.slice(1)} uploaded — applied to invoices & prescriptions`);
+      if (asset === "background" && data.detected_margins) {
+        // Blank area auto-detected on upload; drag the blue box to fine-tune.
+        const m = clampLetterheadMargins(data.detected_margins);
+        setForm((f) => ({
+          ...f, letterhead_enabled: true,
+          letterhead_margin_top_mm: m.top, letterhead_margin_bottom_mm: m.bottom,
+          letterhead_margin_left_mm: m.left, letterhead_margin_right_mm: m.right,
+        }));
+        toast.success(`Letterhead uploaded — blank area auto-fitted (top ${m.top}mm). Drag the blue box to adjust, then Save.`);
+      } else {
+        setForm((f) => ({ ...f, letterhead_enabled: true }));
+        toast.success(`${asset[0].toUpperCase() + asset.slice(1)} uploaded — applied to invoices & prescriptions`);
+      }
     } catch (e2) {
       toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Upload failed");
     }
@@ -250,19 +269,82 @@ export default function Settings() {
     }
   };
 
+  const applyLetterheadMargins = (m) => {
+    const c = clampLetterheadMargins(m);
+    setForm((f) => ({
+      ...f,
+      letterhead_margin_top_mm: c.top, letterhead_margin_bottom_mm: c.bottom,
+      letterhead_margin_left_mm: c.left, letterhead_margin_right_mm: c.right,
+    }));
+    return c;
+  };
+
+  const currentLetterheadMargins = () => clampLetterheadMargins({
+    top: form.letterhead_margin_top_mm, bottom: form.letterhead_margin_bottom_mm,
+    left: form.letterhead_margin_left_mm, right: form.letterhead_margin_right_mm,
+  });
+
+  const autoFitLetterhead = async () => {
+    setDetectingLetterhead(true);
+    try {
+      const { data } = await api.post("/clinic/letterhead/background/detect");
+      const m = applyLetterheadMargins(data.detected_margins);
+      toast.success(`Blank area auto-fitted (top ${m.top}mm, bottom ${m.bottom}mm) — drag to fine-tune, then Save.`);
+    } catch (e2) {
+      toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Auto-fit failed — drag the blue box instead");
+    } finally {
+      setDetectingLetterhead(false);
+    }
+  };
+
+  const startLetterheadDrag = (edge, e) => {
+    const box = letterheadDragRef.current;
+    if (!box) return;
+    e.preventDefault();
+    const rect = box.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const start = currentLetterheadMargins();
+    const move = (ev) => {
+      const dx = (ev.clientX - startX) / rect.width * LH_PAGE_W_MM;
+      const dy = (ev.clientY - startY) / rect.height * LH_PAGE_H_MM;
+      const next = { ...start };
+      if (edge.includes("top")) next.top = start.top + dy;
+      if (edge.includes("bottom")) next.bottom = start.bottom - dy;
+      if (edge.includes("left")) next.left = start.left + dx;
+      if (edge.includes("right")) next.right = start.right - dx;
+      applyLetterheadMargins(next);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const letterheadHandleKey = (edge, e) => {
+    const step = e.shiftKey ? 5 : 1;
+    const next = currentLetterheadMargins();
+    let used = true;
+    if (edge === "top" && e.key === "ArrowDown") next.top += step;
+    else if (edge === "top" && e.key === "ArrowUp") next.top -= step;
+    else if (edge === "bottom" && e.key === "ArrowUp") next.bottom += step;
+    else if (edge === "bottom" && e.key === "ArrowDown") next.bottom -= step;
+    else if (edge === "left" && e.key === "ArrowRight") next.left += step;
+    else if (edge === "left" && e.key === "ArrowLeft") next.left -= step;
+    else if (edge === "right" && e.key === "ArrowLeft") next.right += step;
+    else if (edge === "right" && e.key === "ArrowRight") next.right -= step;
+    else used = false;
+    if (used) { e.preventDefault(); applyLetterheadMargins(next); }
+  };
+
   const saveLetterhead = async () => {
     if (!loaded) return false;
-    if (!/^#[0-9A-Fa-f]{6}$/.test(form.secondary_color || "")) {
-      toast.error("Secondary color must be a hex color like #0F172A");
-      return false;
-    }
     setSavingLetterhead(true);
     try {
       await api.put("/clinic/settings", {
         letterhead_enabled: form.letterhead_enabled,
-        letterhead_header_text: form.letterhead_header_text,
-        letterhead_footer_text: form.letterhead_footer_text,
-        secondary_color: form.secondary_color,
         document_page_size: form.document_page_size,
         letterhead_margin_top_mm: Number(form.letterhead_margin_top_mm),
         letterhead_margin_bottom_mm: Number(form.letterhead_margin_bottom_mm),
@@ -413,24 +495,6 @@ export default function Settings() {
         </CardContent>
       </Card>
 
-      {/* Document Templates shortcut */}
-      <Card className="border-slate-200 mb-6" data-testid="templates-shortcut-card">
-        <Link to="/settings/templates" className="block group">
-          <CardContent className="p-5 flex items-center gap-4 hover:bg-slate-50/60 transition-colors">
-            <div className="w-10 h-10 rounded-lg bg-violet-50 flex items-center justify-center">
-              <FileText className="w-5 h-5 text-violet-600" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-sm font-medium text-slate-900">Document templates</div>
-              <div className="text-xs text-slate-500 mt-0.5">
-                Upload your own .docx prescriptions, invoices and certificates. We merge in real data when you print.
-              </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-slate-700 transition-colors" />
-          </CardContent>
-        </Link>
-      </Card>
-
       {/* Public Microsite URL card */}
       <Card className="border-slate-200 mb-6" data-testid="microsite-card">
         <CardHeader>
@@ -507,6 +571,8 @@ export default function Settings() {
               </div>
             </div>
           )}
+          <MicrositeEditor initial={micrositeInitial} slug={slug}
+            bannerFileId={bannerFileId} onBanner={handleBannerUpload} />
         </CardContent>
       </Card>
 
@@ -740,7 +806,7 @@ export default function Settings() {
                 <Button type="button" variant="outline" onClick={() => fileRef.current?.click()} data-testid="settings-logo-upload-btn">
                   <Upload className="w-4 h-4 mr-2" /> {logoFileId ? "Replace logo" : "Upload logo"}
                 </Button>
-                <p className="text-xs text-slate-400 mt-2">PNG, JPG, WebP, or SVG. Max 5MB. Appears on invoices and shared links.</p>
+                <p className="text-xs text-slate-400 mt-2">PNG, JPG, WebP, or SVG. Max 5MB. Shown on your microsite only — not added to invoice/prescription documents.</p>
               </div>
             </div>
           </CardContent>
@@ -749,23 +815,15 @@ export default function Settings() {
         <Card className="border-slate-200 mb-6" data-testid="letterhead-card">
           <CardHeader>
             <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
-              <FileText className="w-5 h-5 text-slate-500" /> Letterhead — invoice, bill &amp; prescription
+              <FileText className="w-5 h-5 text-slate-500" /> Letterhead — invoice, bill &amp; prescription <span className="text-[10px] font-normal text-slate-400" data-testid="letterhead-ui-version">v2026-12-21.4</span>
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-5">
             <p className="text-sm text-slate-500">
-              Upload your own letterhead sheet, header/footer and signature. They are applied automatically
-              to generated invoice/bill and prescription PDFs and printouts. A custom Word template
-              should contain only patient/required placeholders (no clinic header) — it prints
-              on top of your letterhead sheet.
+              Upload your own letterhead sheet, header/footer and signature. Only your uploaded
+              letterhead is used on invoice/bill and prescription PDFs and printouts. If you
+              upload nothing, documents print as plain details with no generated header or design.
             </p>
-            {defaultTemplateTypes.length > 0 && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="letterhead-template-warning">
-                A default Word template ({defaultTemplateTypes.join(", ")}) is active — its content
-                prints on your letterhead sheet. Keep only patient/required placeholders in it
-                (no clinic name/address header) so the header does not print twice.
-              </div>
-            )}
             <label className="flex items-center gap-3 text-sm cursor-pointer">
               <input type="checkbox" checked={form.letterhead_enabled}
                 onChange={(e) => setForm({ ...form, letterhead_enabled: e.target.checked })}
@@ -829,8 +887,152 @@ export default function Settings() {
                     Content area inside your letterhead. Increase Top if content overlaps your
                     header; then Save letterhead + Open sample PDF to check.
                   </p>
+                  <div className="flex gap-2 mt-3 flex-wrap">
+                    <Button type="button" variant="outline" size="sm" onClick={autoFitLetterhead}
+                      disabled={!letterheadIds.background || detectingLetterhead}
+                      data-testid="letterhead-autofit-btn">
+                      {detectingLetterhead ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : null}
+                      Auto-fit blank area
+                    </Button>
+                    <Button type="button" variant="ghost" size="sm"
+                      onClick={() => applyLetterheadMargins(LH_DEFAULT_MARGINS)}
+                      data-testid="letterhead-reset-margins-btn">Reset margins</Button>
+                  </div>
                 </div>
               </div>
+
+              {/* Drag-margin preview: blue box = blank print area.
+                  Always visible so the feature is discoverable; the
+                  drag box appears once a letterhead sheet is uploaded. */}
+              {!letterheadIds.background && (
+                <div className="mt-4 rounded-xl border-2 border-dashed border-blue-200 bg-white/60 p-4 text-center" data-testid="letterhead-drag-preview-empty">
+                  <div className="text-sm font-semibold text-slate-800">Drag print-area preview</div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Upload your full letterhead PDF / image above — then drag the blue box
+                    here to fit the blank area where prescription &amp; invoice details print.
+                  </p>
+                  <div className="relative mx-auto mt-3 w-40 bg-white border border-slate-200 shadow-sm" style={{ aspectRatio: "210 / 297" }} aria-hidden="true">
+                    <div className="absolute border-2 border-dashed border-blue-500 bg-blue-50/40 text-[10px] text-blue-700 flex items-center justify-center text-center px-2"
+                      style={{ top: "14%", bottom: "6%", left: "7%", right: "7%" }}>
+                      Blank print area — drag after upload
+                    </div>
+                  </div>
+                </div>
+              )}
+              {letterheadIds.background && (() => {
+                const m = currentLetterheadMargins();
+                const leftPct = m.left / LH_PAGE_W_MM * 100;
+                const rightPct = m.right / LH_PAGE_W_MM * 100;
+                const topPct = m.top / LH_PAGE_H_MM * 100;
+                const bottomPct = m.bottom / LH_PAGE_H_MM * 100;
+                const handleCls = "absolute z-20 bg-blue-600 text-white text-[10px] font-semibold rounded-full px-2 py-0.5 shadow focus:outline-none focus:ring-2 focus:ring-blue-300";
+                const cornerCls = "absolute z-20 w-4 h-4 bg-white border-2 border-blue-600 rounded-sm shadow focus:outline-none focus:ring-2 focus:ring-blue-300";
+                return (
+                  <div className="mt-4" data-testid="letterhead-drag-preview">
+                    <div className="flex items-center gap-2 flex-wrap mb-2">
+                      <Label>Drag the blue box to fit your blank area</Label>
+                      {["invoice", "prescription"].map((d) => (
+                        <Button key={d} type="button" size="sm"
+                          variant={previewDoc === d ? "default" : "outline"}
+                          className={previewDoc === d ? "bg-blue-600 hover:bg-blue-700" : ""}
+                          onClick={() => setPreviewDoc(d)}
+                          data-testid={`letterhead-drag-preview-${d}`}>
+                          {d === "invoice" ? "Invoice" : "Prescription"}
+                        </Button>
+                      ))}
+                      <span className="text-xs text-slate-500">
+                        Top {m.top} · Bottom {m.bottom} · Left {m.left} · Right {m.right} mm
+                      </span>
+                    </div>
+                    <div ref={letterheadDragRef}
+                      className="relative mx-auto bg-white border border-slate-300 shadow-sm overflow-hidden select-none"
+                      style={{ width: 420, maxWidth: "100%", aspectRatio: "210 / 297", touchAction: "none" }}>
+                      {backgroundIsPdf ? (
+                        <iframe title="Your letterhead sheet"
+                          src={`${BACKEND_URL}/api/clinic/letterhead/background/file?v=${letterheadIds.background}#toolbar=0&navpanes=0&scrollbar=0&view=Fit`}
+                          className="absolute inset-0 w-full h-full pointer-events-none border-0"
+                          data-testid="letterhead-drag-pdf" />
+                      ) : (
+                        <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.background}`}
+                          alt="Your letterhead sheet"
+                          className="absolute inset-0 w-full h-full pointer-events-none"
+                          style={{ objectFit: "fill" }} draggable={false}
+                          data-testid="letterhead-drag-image" />
+                      )}
+                      {/* Shade everything outside the print area */}
+                      <div className="absolute left-0 right-0 top-0 bg-red-500/10 pointer-events-none" style={{ height: `${topPct}%` }} />
+                      <div className="absolute left-0 right-0 bottom-0 bg-red-500/10 pointer-events-none" style={{ height: `${bottomPct}%` }} />
+                      <div className="absolute left-0 bg-red-500/10 pointer-events-none" style={{ width: `${leftPct}%`, top: `${topPct}%`, bottom: `${bottomPct}%` }} />
+                      <div className="absolute right-0 bg-red-500/10 pointer-events-none" style={{ width: `${rightPct}%`, top: `${topPct}%`, bottom: `${bottomPct}%` }} />
+                      {/* Sample content inside the blank area */}
+                      <div className="absolute z-10 overflow-hidden pointer-events-none text-[11px] text-slate-800 bg-white/40 p-2"
+                        style={{ left: `${leftPct}%`, right: `${rightPct}%`, top: `${topPct}%`, bottom: `${bottomPct}%` }}>
+                        {previewDoc === "invoice" ? (
+                          <>
+                            <div className="flex justify-between"><strong>INVOICE</strong><span className="font-bold">PAID</span></div>
+                            <div className="mt-1">Bill To<br /><strong>Sample Patient</strong></div>
+                            <div className="mt-2 bg-slate-200/80 px-1.5 py-0.5 flex justify-between font-semibold"><span>Description</span><span>Amount</span></div>
+                            <div className="px-1.5 py-0.5 flex justify-between border-b border-slate-300"><span>Consultation</span><span>Rs 600.00</span></div>
+                            <div className="px-1.5 py-1 flex justify-between font-bold"><span>Total</span><span>Rs 600.00</span></div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex justify-between"><span className="text-xl font-bold text-blue-600">Rx</span><span>Date: today</span></div>
+                            <div><strong>Patient: Sample Patient</strong><br />32 yrs | Female</div>
+                            <div className="mt-1"><strong>Diagnosis:</strong> Sample diagnosis</div>
+                            <div className="mt-2 bg-slate-200/80 px-1.5 py-0.5 font-semibold">Medicine · Dosage · Frequency · Duration</div>
+                            <div className="px-1.5 py-0.5 border-b border-slate-300">Paracetamol 500mg · 1 tablet · Twice daily · 5 days</div>
+                          </>
+                        )}
+                        <div className="absolute right-2 bottom-2 text-right">
+                          <div className="border-t border-slate-400 w-28 pt-0.5 text-[10px]">
+                            {previewDoc === "invoice" ? "Authorised signatory" : "Doctor"}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="absolute z-10 border-2 border-dashed border-blue-600 pointer-events-none"
+                        style={{ left: `${leftPct}%`, right: `${rightPct}%`, top: `${topPct}%`, bottom: `${bottomPct}%` }} />
+                      <button type="button" aria-label={`Top margin ${m.top} millimetres. Drag or use arrow keys.`}
+                        className={`${handleCls} cursor-ns-resize`}
+                        style={{ left: "50%", top: `${topPct}%`, transform: "translate(-50%,-50%)" }}
+                        onPointerDown={(e) => startLetterheadDrag("top", e)}
+                        onKeyDown={(e) => letterheadHandleKey("top", e)}
+                        data-testid="letterhead-handle-top">Top {m.top}mm</button>
+                      <button type="button" aria-label={`Bottom margin ${m.bottom} millimetres. Drag or use arrow keys.`}
+                        className={`${handleCls} cursor-ns-resize`}
+                        style={{ left: "50%", top: `${100 - bottomPct}%`, transform: "translate(-50%,-50%)" }}
+                        onPointerDown={(e) => startLetterheadDrag("bottom", e)}
+                        onKeyDown={(e) => letterheadHandleKey("bottom", e)}
+                        data-testid="letterhead-handle-bottom">Bottom {m.bottom}mm</button>
+                      <button type="button" aria-label={`Left margin ${m.left} millimetres. Drag or use arrow keys.`}
+                        className={`${handleCls} cursor-ew-resize`}
+                        style={{ left: `${leftPct}%`, top: "50%", transform: "translate(-50%,-50%) rotate(-90deg)" }}
+                        onPointerDown={(e) => startLetterheadDrag("left", e)}
+                        onKeyDown={(e) => letterheadHandleKey("left", e)}
+                        data-testid="letterhead-handle-left">Left {m.left}mm</button>
+                      <button type="button" aria-label={`Right margin ${m.right} millimetres. Drag or use arrow keys.`}
+                        className={`${handleCls} cursor-ew-resize`}
+                        style={{ left: `${100 - rightPct}%`, top: "50%", transform: "translate(-50%,-50%) rotate(90deg)" }}
+                        onPointerDown={(e) => startLetterheadDrag("right", e)}
+                        onKeyDown={(e) => letterheadHandleKey("right", e)}
+                        data-testid="letterhead-handle-right">Right {m.right}mm</button>
+                      {[["top-left", leftPct, topPct, "nwse-resize"], ["top-right", 100 - rightPct, topPct, "nesw-resize"],
+                        ["bottom-left", leftPct, 100 - bottomPct, "nesw-resize"], ["bottom-right", 100 - rightPct, 100 - bottomPct, "nwse-resize"]]
+                        .map(([edge, x, y, cursor]) => (
+                          <button key={edge} type="button" aria-label={`Drag ${edge} corner of print area`}
+                            className={cornerCls}
+                            style={{ left: `${x}%`, top: `${y}%`, transform: "translate(-50%,-50%)", cursor }}
+                            onPointerDown={(e) => startLetterheadDrag(edge, e)}
+                            data-testid={`letterhead-handle-${edge}`} />
+                        ))}
+                    </div>
+                    <p className="text-xs text-slate-500 mt-2 text-center">
+                      Blue box = where invoice/prescription details print. Pink = your header/footer/watermark design.
+                      Drag edges or corners (arrow keys work too), then Save letterhead.
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="grid md:grid-cols-3 gap-4">
@@ -870,33 +1072,6 @@ export default function Settings() {
             </div>
 
             <div className="grid sm:grid-cols-2 gap-4">
-              <div>
-                <Label>Header text (optional)</Label>
-                <Input value={form.letterhead_header_text} maxLength={200}
-                  onChange={(e) => setForm({ ...form, letterhead_header_text: e.target.value })}
-                  placeholder="e.g. Regd. No. 12345 · Open Mon–Sat 9am–8pm"
-                  className="mt-1.5 h-11" data-testid="letterhead-header-text" />
-              </div>
-              <div>
-                <Label>Footer text (optional)</Label>
-                <Input value={form.letterhead_footer_text} maxLength={200}
-                  onChange={(e) => setForm({ ...form, letterhead_footer_text: e.target.value })}
-                  placeholder="e.g. Thank you · Emergency: 98765 43210"
-                  className="mt-1.5 h-11" data-testid="letterhead-footer-text" />
-              </div>
-              <div>
-                <Label>Secondary color</Label>
-                <div className="mt-1.5 flex items-center gap-3">
-                  <input type="color" value={form.secondary_color}
-                    onChange={(e) => setForm({ ...form, secondary_color: e.target.value.toUpperCase() })}
-                    className="h-11 w-14 rounded-md cursor-pointer border border-slate-200"
-                    data-testid="letterhead-secondary-color" />
-                  <Input value={form.secondary_color} maxLength={7}
-                    onChange={(e) => setForm({ ...form, secondary_color: e.target.value.toUpperCase() })}
-                    className="h-11 font-mono uppercase" />
-                </div>
-                <p className="text-xs text-slate-400 mt-1.5">Accent line/footer color. Primary color is in Branding below.</p>
-              </div>
               <div>
                 <Label>Document page size</Label>
                 <div className="mt-1.5 flex gap-2">
@@ -943,21 +1118,7 @@ export default function Settings() {
                 : form.letterhead_enabled && letterheadIds.header ? (
                   <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.header}`} alt="Letterhead header"
                     className="w-full object-contain" style={{ maxHeight: "14%" }} />
-                ) : (
-                  <div className="px-4 py-3 text-white flex items-center gap-3" style={{ backgroundColor: form.primary_color }}>
-                    {logoFileId && (
-                      <img src={`${BACKEND_URL}/api/public/files/${logoFileId}`} alt="Logo" className="h-9 w-9 object-contain bg-white/90 rounded" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="font-bold truncate">{form.name || `${org} name`}</div>
-                      <div className="text-[11px] opacity-90 truncate">{form.letterhead_header_text || form.address || "Address"}</div>
-                      <div className="text-[11px] opacity-90">{form.phone && `Phone: ${form.phone}`}</div>
-                    </div>
-                  </div>
-                )}
-                {!(form.letterhead_enabled && letterheadIds.background) && (
-                  <div className="h-1" style={{ backgroundColor: form.secondary_color }} />
-                )}
+                ) : null}
                 <div className="px-4 py-3 text-[12px] text-slate-700 flex-1"
                   style={form.letterhead_enabled && letterheadIds.background ? {
                     paddingTop: `${(Number(form.letterhead_margin_top_mm) || 0) / 210 * 100}%`,
@@ -967,15 +1128,15 @@ export default function Settings() {
                   } : undefined}>
                   {previewDoc === "invoice" ? (
                     <>
-                      <div className="flex justify-between"><strong className="text-slate-900">INVOICE</strong><span className="text-emerald-600 font-bold">PAID</span></div>
+                      <div className="flex justify-between"><strong className="text-slate-900">INVOICE</strong><span className="font-bold">PAID</span></div>
                       <div className="mt-2">Bill To<br /><strong>Sample Patient</strong></div>
                       <div className="mt-3 bg-slate-100 px-2 py-1 flex justify-between font-semibold"><span>Description</span><span>Amount</span></div>
                       <div className="px-2 py-1 flex justify-between border-b"><span>Consultation</span><span>Rs 600.00</span></div>
-                      <div className="px-2 py-2 flex justify-between font-bold"><span>Total</span><span style={{ color: form.primary_color }}>Rs 600.00</span></div>
+                      <div className="px-2 py-2 flex justify-between font-bold"><span>Total</span><span>Rs 600.00</span></div>
                     </>
                   ) : (
                     <>
-                      <div className="flex justify-between"><span className="text-2xl font-bold" style={{ color: form.primary_color }}>Rx</span><span>Date: today</span></div>
+                      <div className="flex justify-between"><span className="text-2xl font-bold text-slate-900">Rx</span><span>Date: today</span></div>
                       <div><strong>Patient: Sample Patient</strong><br />32 yrs | Female</div>
                       <div className="mt-2"><strong>Diagnosis:</strong> Sample diagnosis</div>
                       <div className="mt-3 bg-slate-100 px-2 py-1 font-semibold">Medicine · Dosage · Frequency · Duration</div>
@@ -992,18 +1153,12 @@ export default function Settings() {
                     </div>
                   </div>
                 </div>
-                {form.letterhead_enabled && letterheadIds.background ? null
-                : form.letterhead_enabled && letterheadIds.footer ? (
+                {form.letterhead_enabled && !letterheadIds.background && letterheadIds.footer ? (
                   <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.footer}`} alt="Letterhead footer"
                     className="w-full object-contain" style={{ maxHeight: "10%" }} />
-                ) : (
-                  <div className="px-4 py-2 text-[11px] text-slate-500 flex justify-between border-t-2" style={{ borderColor: form.secondary_color }}>
-                    <span className="truncate">{form.letterhead_footer_text || form.tagline || "Thank you for choosing us!"}</span>
-                    <span>Generated by HeDesk</span>
-                  </div>
-                )}
+                ) : null}
               </div>
-              <p className="text-xs text-slate-400 mt-2 text-center">{form.document_page_size} preview — actual PDF uses the same letterhead, colors and page size.</p>
+              <p className="text-xs text-slate-400 mt-2 text-center">{form.document_page_size} preview — actual PDF uses only your uploaded letterhead, or plain details if none.</p>
             </div>
           </CardContent>
         </Card>
@@ -1055,7 +1210,7 @@ export default function Settings() {
                     className="h-11 font-mono uppercase"
                   />
                 </div>
-                <p className="text-xs text-slate-400 mt-1.5">Applied to PDFs, microsite, and key UI accents.</p>
+                <p className="text-xs text-slate-400 mt-1.5">Applied to your microsite and key UI accents only — not documents.</p>
               </div>
               <div>
                 <Label>Tagline (optional)</Label>
@@ -1067,57 +1222,10 @@ export default function Settings() {
                   className="mt-1.5 h-11"
                   data-testid="settings-tagline-input"
                 />
-                <p className="text-xs text-slate-400 mt-1.5">Shown on PDFs and microsite header.</p>
+                <p className="text-xs text-slate-400 mt-1.5">Shown on your microsite header only — not documents.</p>
               </div>
             </div>
 
-            {/* PDF Theme presets */}
-            <div>
-              <Label className="flex items-center gap-2 mb-2"><FileText className="w-4 h-4 text-slate-500" /> PDF template</Label>
-              <RadioGroup value={form.pdf_theme} onValueChange={(v) => setForm({ ...form, pdf_theme: v })} className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-2" data-testid="theme-radio-group">
-                {THEME_PRESETS.map((t) => (
-                  <label
-                    key={t.key}
-                    htmlFor={`theme-${t.key}`}
-                    className={`relative cursor-pointer rounded-xl border-2 p-4 transition-all ${form.pdf_theme === t.key ? "border-blue-600 bg-blue-50/40" : "border-slate-200 hover:border-slate-300"}`}
-                    data-testid={`theme-${t.key}`}
-                  >
-                    <RadioGroupItem value={t.key} id={`theme-${t.key}`} className="sr-only" />
-                    {/* Mini preview */}
-                    <div className="w-full h-14 rounded-md mb-3 overflow-hidden border border-slate-100 relative">
-                      {t.key === "classic" && (
-                        <>
-                          <div className="absolute top-0 left-0 right-0 h-6" style={{ backgroundColor: form.primary_color }} />
-                          <div className="absolute top-7 left-2 right-2 space-y-1">
-                            <div className="h-1 bg-slate-200 rounded w-2/3" />
-                            <div className="h-1 bg-slate-100 rounded w-1/3" />
-                          </div>
-                        </>
-                      )}
-                      {t.key === "modern" && (
-                        <>
-                          <div className="absolute top-0 bottom-0 left-0 w-1.5" style={{ backgroundColor: form.primary_color }} />
-                          <div className="absolute top-2 left-4 right-2 space-y-1">
-                            <div className="h-1.5 rounded w-1/2" style={{ backgroundColor: form.primary_color, opacity: .85 }} />
-                            <div className="h-1 bg-slate-200 rounded w-2/3" />
-                            <div className="h-1 bg-slate-100 rounded w-1/3" />
-                          </div>
-                        </>
-                      )}
-                      {t.key === "bold" && (
-                        <>
-                          <div className="absolute top-0 left-0 right-0 h-10" style={{ backgroundColor: form.primary_color }} />
-                          <div className="absolute top-2 left-2 h-1.5 w-1/2 bg-white/80 rounded" />
-                          <div className="absolute top-11 left-2 right-2 h-1 bg-slate-200 rounded w-1/2" />
-                        </>
-                      )}
-                    </div>
-                    <div className="font-semibold text-sm text-slate-900">{t.label}</div>
-                    <div className="text-xs text-slate-500 mt-0.5 leading-snug">{t.desc}</div>
-                  </label>
-                ))}
-              </RadioGroup>
-            </div>
           </CardContent>
         </Card>
 

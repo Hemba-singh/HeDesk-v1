@@ -32,7 +32,9 @@ export default function MicrositeDoctors() {
                   {d.name.replace(/^dr\.?\s*/i, "")[0]?.toUpperCase() || "D"}
                 </div>
                 <div className="font-semibold text-slate-900 text-lg" style={{ fontFamily: "Manrope" }}>{d.name}</div>
-                <div className="text-xs uppercase tracking-wide text-slate-400 mt-1 mb-4">{d.role}</div>
+                {(d.specialty || d.qualifications) && <div className="text-sm text-slate-500 mt-1">{[d.specialty, d.qualifications].filter(Boolean).join(" · ")}</div>}
+                {d.reg_no && <div className="text-xs text-slate-400 mt-1">Reg. {d.reg_no}</div>}
+                <div className="mb-4" />
                 <Link
                   to={`${basePath}/book?doctor=${d.user_id}`}
                   className="inline-flex items-center gap-2 text-sm font-medium hover:underline"

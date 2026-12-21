@@ -29,7 +29,7 @@ def _png(w, h, rgb):
 
 def _pdf_helpers():
     src = read("backend/routes/billing.py")
-    src = src[src.index("def _theme_for"):src.index('@api_router.get("/clinic/letterhead/preview")')]
+    src = src[src.index("def _letterhead_enabled"):src.index('@api_router.get("/clinic/letterhead/preview")')]
     g = {"re": re, "io": io, "Optional": Optional,
          "logger": logging.getLogger("test")}
     exec(src, g)

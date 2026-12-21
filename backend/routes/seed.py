@@ -261,6 +261,13 @@ async def get_public_file(file_id: str):
             {"_id": 0, "clinic_id": 1})
         if not referenced:
             raise HTTPException(status_code=403, detail="Not a public asset")
+    elif kind == "microsite_gallery":
+        referenced = await db.clinics.find_one(
+            {"clinic_id": rec.get("clinic_id"),
+             "microsite.gallery_file_ids": file_id},
+            {"_id": 0, "clinic_id": 1})
+        if not referenced:
+            raise HTTPException(status_code=403, detail="Not a public asset")
     elif kind is not None:
         raise HTTPException(status_code=403, detail="Not a public asset")
     else:

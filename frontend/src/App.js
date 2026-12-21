@@ -25,7 +25,6 @@ import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 import VerifyEmail from "./pages/VerifyEmail";
 import Settings from "./pages/Settings";
-import DocumentTemplates from "./pages/DocumentTemplates";
 import BillingNew from "./pages/BillingNew";
 import Team from "./pages/Team";
 import Schedules from "./pages/Schedules";
@@ -320,16 +319,8 @@ function AppRouter() {
           </ProtectedRoute>
         }
       />
-      <Route
-        path="/settings/templates"
-        element={
-          <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor"]}>
-              <AppLayout><DocumentTemplates /></AppLayout>
-            </RoleGuard>
-          </ProtectedRoute>
-        }
-      />
+      {/* Document-template upload removed: letterhead only (Settings). Old links land there. */}
+      <Route path="/settings/templates" element={<Navigate to="/settings" replace />} />
             <Route path="/follow-ups" element={<ProtectedRoute><RoleGuard allow={["admin","doctor","receptionist","nurse"]}><AppLayout><FollowUps /></AppLayout></RoleGuard></ProtectedRoute>} />
       <Route path="/packages" element={<ProtectedRoute><RoleGuard allow={["admin","doctor","receptionist","accountant"]}><AppLayout><Packages /></AppLayout></RoleGuard></ProtectedRoute>} />
 <Route path="*" element={<Navigate to="/" replace />} />

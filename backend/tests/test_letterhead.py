@@ -29,7 +29,7 @@ def _png(w, h, rgb):
 def _pdf_helpers():
     """Exec only the letterhead/PDF section of billing.py (no DB imports)."""
     src = read("backend/routes/billing.py")
-    src = src[src.index("def _theme_for"):src.index('@api_router.get("/clinic/letterhead/preview")')]
+    src = src[src.index("def _letterhead_enabled"):src.index('@api_router.get("/clinic/letterhead/preview")')]
     g = {"re": re, "io": io, "Optional": Optional}
     exec(src, g)
     return g
@@ -73,7 +73,7 @@ class LetterheadStatic(unittest.TestCase):
         for tid in ("letterhead-card", "letterhead-${asset}-upload-btn",
                     "letterhead-${asset}-remove-btn",
                     "letterhead-live-preview", "letterhead-preview-pdf-btn",
-                    "letterhead-pagesize-${size}", "letterhead-secondary-color"):
+                    "letterhead-pagesize-${size}"):
             self.assertIn(tid, t)
 
     def test_print_views(self):

@@ -55,7 +55,7 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
         body { font-family: 'Inter', -apple-system, system-ui, sans-serif; margin: 24px; color: #0f172a; }
         h1 { margin: 0 0 4px 0; font-size: 24px; }
         h2 { margin: 16px 0 6px; font-size: 16px; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; font-weight: 700; }
-        .header { border-bottom: 3px solid #2563eb; padding-bottom: 12px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+        .header { border-bottom: 1px solid #cbd5e1; padding-bottom: 12px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
         .header .info { font-size: 12px; color: #475569; line-height: 1.5; }
         .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 13px; margin-bottom: 16px; }
         .meta strong { color: #0f172a; }
@@ -63,8 +63,8 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
         table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
         th { text-align: left; background: #f1f5f9; padding: 8px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #475569; border-bottom: 2px solid #cbd5e1; }
         td { padding: 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
-        .Rx { font-family: 'Times New Roman', serif; font-size: 32px; font-weight: 700; color: #2563eb; margin-right: 8px; }
-        .notes { margin-top: 18px; padding: 12px; background: #f8fafc; border-left: 3px solid #2563eb; font-size: 13px; color: #334155; }
+        .Rx { font-family: 'Times New Roman', serif; font-size: 32px; font-weight: 700; color: #0f172a; margin-right: 8px; }
+        .notes { margin-top: 18px; padding: 12px; background: #f8fafc; border-left: 3px solid #cbd5e1; font-size: 13px; color: #334155; }
         .signature { margin-top: 48px; text-align: right; font-size: 13px; color: #475569; }
         .signature .line { border-top: 1px solid #cbd5e1; width: 200px; margin-left: auto; padding-top: 4px; }
         .footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid #e2e8f0; font-size: 10px; color: #94a3b8; text-align: center; }
@@ -77,7 +77,7 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
 
   const sharedText = () => {
     const lines = [];
-    lines.push(`*Prescription* — ${clinic?.name || "Clinic"}`);
+    lines.push("*Prescription*");
     lines.push(`Patient: ${prescription.patient_name}`);
     lines.push(`Date: ${prescription.date}`);
     lines.push(`Doctor: ${prescription.doctor_name}`);
@@ -96,8 +96,6 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
       lines.push("");
       lines.push(`Notes: ${prescription.notes}`);
     }
-    lines.push("");
-    lines.push(`— Sent via HeDesk`);
     return lines.join("\n");
   };
 
@@ -110,13 +108,10 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
 
   const meds = prescription.medicines || [];
   const lh = clinic?.letterhead_enabled !== false;
-  const primary = clinic?.primary_color || "#2563eb";
-  const secondary = clinic?.secondary_color || primary;
   const fileUrl = (id) => (id ? `${BACKEND_URL}/api/public/files/${id}` : null);
   const headerImg = lh ? fileUrl(clinic?.letterhead_header_file_id) : null;
   const footerImg = lh ? fileUrl(clinic?.letterhead_footer_file_id) : null;
   const signatureImg = lh ? fileUrl(clinic?.signature_file_id) : null;
-  const logoImg = fileUrl(clinic?.logo_file_id); // logo independent of letterhead toggle
   const pageSize = clinic?.document_page_size === "A5" ? "A5" : "A4";
   // Full-page own letterhead sheet (image): content overlays inside margins.
   // PDF letterheads are merged in the generated PDF download instead.
@@ -157,28 +152,11 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
           {bgImg ? null : headerImg ? (
             <div style={{ marginBottom: 14 }}>
               <img src={headerImg} alt="Clinic letterhead" style={{ width: "100%", maxHeight: 110, objectFit: "contain" }} />
-              <div style={{ borderBottom: `3px solid ${primary}`, marginTop: 8 }} />
-              {clinic?.letterhead_header_text && (
-                <div style={{ fontSize: 12, color: "#475569", textAlign: "center", marginTop: 6 }}>{clinic.letterhead_header_text}</div>
-              )}
             </div>
           ) : (
-          <div className="header" style={{ borderBottom: `3px solid ${primary}`, paddingBottom: 12, marginBottom: 18, display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16 }}>
-            <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
-              {logoImg && <img src={logoImg} alt="Clinic logo" style={{ width: 52, height: 52, objectFit: "contain" }} />}
-              <div>
-              <h1 style={{ margin: "0 0 4px 0", fontSize: 24 }}>{clinic?.name || "Clinic"}</h1>
-              <div className="info" style={{ fontSize: 12, color: "#475569", lineHeight: 1.5 }}>
-                {(clinic?.letterhead_header_text || clinic?.address) && <div>{clinic.letterhead_header_text || clinic.address}</div>}
-                {clinic?.phone && <div>Phone: {clinic.phone}</div>}
-                {clinic?.license_number && <div>Reg / License: {clinic.license_number}</div>}
-              </div>
-              </div>
+            <div style={{ marginBottom: 14 }}>
+              <span className="Rx" style={{ fontFamily: "Times New Roman, serif", fontSize: 32, fontWeight: 700, color: "#0f172a" }}>℞</span>
             </div>
-            <div style={{ textAlign: "right" }}>
-              <span className="Rx" style={{ fontFamily: "Times New Roman, serif", fontSize: 32, fontWeight: 700, color: primary }}>℞</span>
-            </div>
-          </div>
           )}
 
           <div className="meta" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, fontSize: 13, marginBottom: 16 }}>
@@ -230,7 +208,7 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
           </table>
 
           {prescription.notes && (
-            <div className="notes" style={{ marginTop: 18, padding: 12, background: "#f8fafc", borderLeft: `3px solid ${primary}`, fontSize: 13, color: "#334155" }}>
+            <div className="notes" style={{ marginTop: 18, padding: 12, background: "#f8fafc", borderLeft: "3px solid #cbd5e1", fontSize: 13, color: "#334155" }}>
               <strong>Notes:</strong> {prescription.notes}
             </div>
           )}
@@ -243,12 +221,8 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
             </div>
           </div>
 
-          {bgImg ? null : footerImg ? (
+          {!bgImg && footerImg && (
             <img src={footerImg} alt="Clinic letterhead footer" style={{ width: "100%", maxHeight: 80, objectFit: "contain", marginTop: 24 }} />
-          ) : (
-          <div className="footer" style={{ marginTop: 32, paddingTop: 12, borderTop: `2px solid ${secondary}`, fontSize: 10, color: "#94a3b8", textAlign: "center" }}>
-            {clinic?.letterhead_footer_text || "Generated by HeDesk · This is a computer-generated prescription"}
-          </div>
           )}
           </div>
         </div>

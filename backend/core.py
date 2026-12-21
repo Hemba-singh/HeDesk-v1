@@ -227,7 +227,51 @@ def _get_local(path: str):
         return target.read_bytes()
     return None
 
+# Durable blob mirror in MongoDB: Emergent local disk is wiped on
+# redeploy and the objstore needs EMERGENT_LLM_KEY, either of which made
+# uploaded templates/letterheads vanish ("Storage not available" on
+# preview/download). Every put is mirrored to Mongo (same DB as the
+# records pointing at it) and every get checks Mongo before objstore,
+# so uploads survive redeploys with no extra env vars.
+_BLOB_MAX_BYTES = 15 * 1024 * 1024
+_sync_db = None
+
+def _blob_collection():
+    global _sync_db
+    if _sync_db is None:
+        from pymongo import MongoClient
+        _sync_db = MongoClient(mongo_url, serverSelectionTimeoutMS=5000,
+                               connectTimeoutMS=5000, socketTimeoutMS=20000,
+                               retryWrites=True)[os.environ['DB_NAME']]
+    return _sync_db.file_blobs
+
+def _put_blob(path: str, data: bytes, content_type: str) -> bool:
+    if len(data) > _BLOB_MAX_BYTES:
+        return False
+    try:
+        from bson.binary import Binary
+        _blob_collection().update_one(
+            {"path": path},
+            {"$set": {"path": path, "data": Binary(data),
+                      "content_type": content_type, "size": len(data),
+                      "updated_at": datetime.now(timezone.utc).isoformat()}},
+            upsert=True)
+        return True
+    except Exception as e:
+        logger.error(f"Mongo blob mirror put failed for {path}: {e}")
+        return False
+
+def _get_blob(path: str):
+    try:
+        doc = _blob_collection().find_one({"path": path}, {"_id": 0, "data": 1, "content_type": 1})
+        if doc and doc.get("data") is not None:
+            return bytes(doc["data"]), doc.get("content_type") or _guess_content_type(path)
+    except Exception as e:
+        logger.error(f"Mongo blob mirror get failed for {path}: {e}")
+    return None
+
 def put_object(path: str, data: bytes, content_type: str) -> dict:
+    mirrored = _put_blob(path, data, content_type)
     if STORAGE_BACKEND != "local":
         key = init_storage()
         if key:
@@ -240,21 +284,26 @@ def put_object(path: str, data: bytes, content_type: str) -> dict:
                 resp.raise_for_status()
                 return resp.json()
             except Exception as e:
-                if STORAGE_BACKEND == "objstore":
+                if STORAGE_BACKEND == "objstore" and not mirrored:
                     raise HTTPException(status_code=500, detail=f"Storage upload failed: {e}")
-                logger.error(f"Objstore put failed, falling back to local disk: {e}")
-        elif STORAGE_BACKEND == "objstore":
+                logger.error(f"Objstore put failed, using durable fallback: {e}")
+        elif STORAGE_BACKEND == "objstore" and not mirrored:
             raise HTTPException(status_code=500, detail="Storage not available")
     try:
         _put_local(path, data)
-        return {"ok": True, "backend": "local", "path": path}
+        return {"ok": True, "backend": "local+mongo" if mirrored else "local", "path": path}
     except HTTPException:
+        if mirrored:
+            return {"ok": True, "backend": "mongo", "path": path}
         raise
     except Exception as e:
+        if mirrored:
+            return {"ok": True, "backend": "mongo", "path": path}
         raise HTTPException(status_code=500, detail=f"Storage not available: {e}")
 
 def get_object(path: str):
-    # Local first (deterministic for files we stored ourselves), then objstore.
+    # Local first, then the durable Mongo mirror, then objstore
+    # (backfilling the mirror so the next read never depends on it).
     try:
         local = _get_local(path)
     except HTTPException:
@@ -263,17 +312,27 @@ def get_object(path: str):
         local = None
     if local is not None:
         return local, _guess_content_type(path)
-    if STORAGE_BACKEND == "local":
-        raise HTTPException(status_code=404, detail="File not found")
-    key = init_storage()
-    if not key:
-        raise HTTPException(status_code=500, detail="Storage not available")
-    resp = requests.get(
-        f"{STORAGE_URL}/objects/{path}",
-        headers={"X-Storage-Key": key}, timeout=60
-    )
-    resp.raise_for_status()
-    return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
+    blob = _get_blob(path)
+    if blob is not None:
+        return blob
+    if STORAGE_BACKEND != "local":
+        key = init_storage()
+        if key:
+            try:
+                resp = requests.get(
+                    f"{STORAGE_URL}/objects/{path}",
+                    headers={"X-Storage-Key": key}, timeout=60
+                )
+                resp.raise_for_status()
+                ctype = resp.headers.get("Content-Type", "application/octet-stream")
+                _put_blob(path, resp.content, ctype)
+                return resp.content, ctype
+            except Exception as e:
+                logger.error(f"Objstore get failed for {path}: {e}")
+    raise HTTPException(
+        status_code=404,
+        detail="File not found in storage — it may have been uploaded before "
+               "durable storage was enabled. Please re-upload the file.")
 
 _CONTENT_TYPE_BY_EXT = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -760,6 +819,110 @@ class TeamMemberCreate(BaseModel):
     qualifications: Optional[str] = None
     signature: Optional[str] = None
 
+class MicrositeService(BaseModel):
+    title: str = ""
+    description: str = ""
+    price_label: str = ""
+
+class MicrositeTestimonial(BaseModel):
+    name: str = ""
+    text: str = ""
+    rating: int = 5
+
+class MicrositeSettings(BaseModel):
+    """Editable full landing-page content for each clinic microsite."""
+    hero_title: str = ""
+    hero_subtitle: str = ""
+    about: str = ""
+    email: str = ""
+    whatsapp: str = ""
+    services: List[MicrositeService] = []
+    testimonials: List[MicrositeTestimonial] = []
+    gallery_file_ids: List[str] = []
+    timings: dict = {}
+    map_url: str = ""
+    instagram_url: str = ""
+    facebook_url: str = ""
+    seo_title: str = ""
+    seo_description: str = ""
+    show_services: bool = True
+    show_doctors: bool = True
+    show_gallery: bool = True
+    show_testimonials: bool = True
+    show_timings: bool = True
+    show_map: bool = True
+
+_MICROSITE_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+def _microsite_url(value) -> str:
+    value = str(value or "").strip()[:500]
+    return value if value.lower().startswith(("https://", "http://")) else ""
+
+def sanitize_microsite(raw) -> dict:
+    """Public-safe, bounded microsite content (also used on save)."""
+    raw = raw.model_dump() if hasattr(raw, "model_dump") else (raw or {})
+    if not isinstance(raw, dict):
+        raw = {}
+    def text(key, cap):
+        return str(raw.get(key) or "").strip()[:cap]
+    services = []
+    for item in (raw.get("services") or [])[:24]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()[:100]
+        if title:
+            services.append({
+                "title": title,
+                "description": str(item.get("description") or "").strip()[:400],
+                "price_label": str(item.get("price_label") or "").strip()[:60],
+            })
+    testimonials = []
+    for item in (raw.get("testimonials") or [])[:24]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:80]
+        body = str(item.get("text") or "").strip()[:600]
+        if name and body:
+            try:
+                rating = int(item.get("rating") or 5)
+            except (TypeError, ValueError):
+                rating = 5
+            testimonials.append({"name": name, "text": body,
+                                 "rating": max(1, min(5, rating))})
+    gallery = []
+    for fid in (raw.get("gallery_file_ids") or [])[:12]:
+        fid = str(fid or "").strip()
+        if re.fullmatch(r"[A-Za-z0-9_-]{8,80}", fid) and fid not in gallery:
+            gallery.append(fid)
+    raw_timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
+    timings = {day: str(raw_timings.get(day) or "").strip()[:80]
+               for day in _MICROSITE_DAYS if str(raw_timings.get(day) or "").strip()}
+    email = text("email", 160)
+    if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        email = ""
+    return {
+        "hero_title": text("hero_title", 140),
+        "hero_subtitle": text("hero_subtitle", 400),
+        "about": text("about", 3000),
+        "email": email,
+        "whatsapp": re.sub(r"[^0-9+]", "", text("whatsapp", 20))[:16],
+        "services": services,
+        "testimonials": testimonials,
+        "gallery_file_ids": gallery,
+        "timings": timings,
+        "map_url": _microsite_url(raw.get("map_url")),
+        "instagram_url": _microsite_url(raw.get("instagram_url")),
+        "facebook_url": _microsite_url(raw.get("facebook_url")),
+        "seo_title": text("seo_title", 120),
+        "seo_description": text("seo_description", 320),
+        "show_services": raw.get("show_services") is not False,
+        "show_doctors": raw.get("show_doctors") is not False,
+        "show_gallery": raw.get("show_gallery") is not False,
+        "show_testimonials": raw.get("show_testimonials") is not False,
+        "show_timings": raw.get("show_timings") is not False,
+        "show_map": raw.get("show_map") is not False,
+    }
+
 class ClinicSettingsUpdate(BaseModel):
     name: Optional[str] = None
     address: Optional[str] = None
@@ -796,6 +959,7 @@ class ClinicSettingsUpdate(BaseModel):
     doctor_specialty: Optional[str] = None
     doctor_qualifications: Optional[str] = None
     doctor_signature: Optional[str] = None
+    microsite: Optional[MicrositeSettings] = None
 
 class ClinicStatusUpdate(BaseModel):
     status: Literal["open", "closed", "holiday", "emergency"]

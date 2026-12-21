@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import axios from "axios";
-import { Loader2, Download, MapPin, Phone, FileText } from "lucide-react";
+import { Loader2, Download, FileText } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Badge } from "../components/ui/badge";
 import { formatINR } from "../lib/api";
@@ -51,8 +51,6 @@ export default function PublicInvoice() {
 
   const { invoice, clinic, patient, visit } = data;
   const lh = clinic.letterhead_enabled !== false;
-  const primary = clinic.primary_color || "#2563eb";
-  const secondary = clinic.secondary_color || primary;
   const fileUrl = (id) => (id ? `${BACKEND_URL}/api/public/files/${id}` : null);
   // Full-page letterhead sheet overlays in the downloadable PDF; don't
   // also show header/footer strips here (double letterhead).
@@ -60,49 +58,24 @@ export default function PublicInvoice() {
   const headerImg = lh && !hasBackground ? fileUrl(clinic.letterhead_header_file_id) : null;
   const footerImg = lh && !hasBackground ? fileUrl(clinic.letterhead_footer_file_id) : null;
   const signatureImg = lh ? fileUrl(clinic.signature_file_id) : null;
-  const logoImg = fileUrl(clinic.logo_file_id); // logo independent of letterhead toggle
   const isPaid = invoice.status === "paid";
 
   return (
     <div className="min-h-screen bg-slate-100 py-8 px-4" data-testid="public-invoice-page">
       <div className="max-w-3xl mx-auto">
         <div className="bg-white rounded-2xl shadow-lg shadow-slate-300/30 overflow-hidden border border-slate-200">
-          {/* Header */}
+          {/* Uploaded letterhead only; otherwise plain invoice details. */}
           {headerImg && (
             <img src={headerImg} alt="Clinic letterhead" className="w-full max-h-36 object-contain bg-white" />
           )}
-          <div className="text-white p-8" style={{ background: `linear-gradient(to right, ${primary}, ${secondary})` }}>
-            <div className="flex items-start justify-between gap-4 flex-wrap">
-              <div className="flex items-start gap-4">
-                {logoImg && <img src={logoImg} alt="Clinic logo" className="h-14 w-14 object-contain bg-white/90 rounded-lg p-1" />}
-                <div>
-                <h1 className="text-3xl font-bold tracking-tight" style={{ fontFamily: "Manrope" }} data-testid="invoice-clinic-name">
-                  {clinic.name}
-                </h1>
-                {clinic.address && (
-                  <div className="text-sm text-blue-50 mt-2 flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5" /> {clinic.address}
-                  </div>
-                )}
-                <div className="flex items-center gap-4 mt-1 text-sm text-blue-50">
-                  {clinic.phone && (
-                    <span className="flex items-center gap-1.5">
-                      <Phone className="w-3.5 h-3.5" /> {clinic.phone}
-                    </span>
-                  )}
-                  {clinic.gstin && <span>GSTIN: {clinic.gstin}</span>}
-                </div>
-                {clinic.letterhead_header_text && <div className="text-sm text-blue-50 mt-1">{clinic.letterhead_header_text}</div>}
-                </div>
-              </div>
-              <div className="text-right">
-                <Badge variant="outline" className={`${isPaid ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200"} text-sm font-semibold py-1 px-3`}>
-                  {isPaid ? "PAID" : "UNPAID"}
-                </Badge>
-                <div className="text-xs uppercase tracking-wider text-blue-100 mt-3">Invoice</div>
-                <div className="font-mono text-sm text-white" data-testid="invoice-number">
-                  #{invoice.invoice_id?.slice(-12).toUpperCase()}
-                </div>
+          <div className="p-8 pb-0 flex items-start justify-between gap-4 flex-wrap">
+            <h1 className="text-3xl font-bold tracking-tight text-slate-900" style={{ fontFamily: "Manrope" }}>INVOICE</h1>
+            <div className="text-right">
+              <Badge variant="outline" className={`${isPaid ? "bg-emerald-100 text-emerald-700 border-emerald-200" : "bg-amber-100 text-amber-700 border-amber-200"} text-sm font-semibold py-1 px-3`}>
+                {isPaid ? "PAID" : "UNPAID"}
+              </Badge>
+              <div className="font-mono text-sm text-slate-600 mt-3" data-testid="invoice-number">
+                #{invoice.invoice_id?.slice(-12).toUpperCase()}
               </div>
             </div>
           </div>
@@ -177,19 +150,13 @@ export default function PublicInvoice() {
                 <div className="border-t border-slate-300 w-44 ml-auto pt-1 text-xs text-slate-500">Authorised signatory</div>
               </div>
             )}
-            {footerImg ? (
+            {footerImg && (
               <img src={footerImg} alt="Clinic letterhead footer" className="w-full max-h-24 object-contain mt-8" />
-            ) : clinic.letterhead_footer_text ? (
-              <div className="mt-8 pt-3 text-center text-xs text-slate-500" style={{ borderTop: `2px solid ${secondary}` }}>
-                {clinic.letterhead_footer_text}
-              </div>
-            ) : null}
+            )}
 
             {/* Actions */}
             <div className="mt-8 pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-slate-400">
-                Generated by HeDesk{clinic.license_number ? ` · License: ${clinic.license_number}` : ""}
-              </div>
+              <div />
               <a href={`${API}/public/invoice/${token}/pdf`} target="_blank" rel="noreferrer">
                 <Button variant="outline" size="sm" data-testid="invoice-download-pdf-btn">
                   <Download className="w-4 h-4 mr-2" /> Download PDF
@@ -199,9 +166,6 @@ export default function PublicInvoice() {
           </div>
         </div>
 
-        <div className="text-center mt-6 text-xs text-slate-500">
-          Powered by <a href="/" className="font-semibold text-slate-700 hover:text-blue-600">HeDesk</a> · Patient Manager for Indian Clinics
-        </div>
       </div>
     </div>
   );

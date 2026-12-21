@@ -192,25 +192,25 @@ class LetterheadFix(unittest.TestCase):
         t = read("frontend/src/pages/Settings.jsx")
         self.assertIn("saveLetterhead", t)
         self.assertIn("letterhead-save-btn", t)
-        self.assertIn("letterhead-template-warning", t)
+        self.assertNotIn("letterhead-template-warning", t)
         self.assertNotIn("delete rest.letterhead_enabled", t)
         self.assertIn('window.open("", "_blank")', t)
 
-    def test_pdf_fallback_and_webp_and_logo(self):
+    def test_pdf_plain_fallback_and_webp_no_logo(self):
         t = read("backend/routes/billing.py")
         self.assertIn("WebP conversion failed", t)
-        self.assertIn('images = {**images, "header": None}', t)
-        self.assertIn('if key != "logo" and not _letterhead_enabled(clinic)', t)
+        self.assertIn("No uploaded letterhead = plain document details", t)
+        self.assertNotIn('clinic.get("logo_file_id")', t)
         rx = read("backend/routes/prescriptions.py")
-        self.assertIn('"letterhead_header_text"', rx)
+        self.assertNotIn('"letterhead_header_text"', rx)
 
-    def test_undecodable_header_falls_back_to_builtin(self):
+    def test_undecodable_header_falls_back_to_plain(self):
         try:
             import reportlab  # noqa: F401
         except ImportError:
             self.skipTest("reportlab not installed")
         src = read("backend/routes/billing.py")
-        src = src[src.index("def _theme_for"):
+        src = src[src.index("def _letterhead_enabled"):
                   src.index('@api_router.get("/clinic/letterhead/preview")')]
         g = {"re": re, "io": io, "Optional": Optional}
         exec(src, g)

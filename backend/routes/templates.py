@@ -261,6 +261,8 @@ def _placeholder_is_known(expr: str, loop_vars: set) -> bool:
     if not m:
         return True  # literal/number expression — nothing to fill
     path = re.sub(r"\s+", "", m.group(0)).lower()
+    if path in ("true", "false", "none"):
+        return True  # Jinja literal, e.g. {% if false %} optional blocks
     root, _, attr = path.partition(".")
     if root in loop_vars:
         return True
@@ -271,6 +273,8 @@ def _placeholder_is_known(expr: str, loop_vars: set) -> bool:
         return allowed is None or attr.split(".")[0] in allowed
     return False
 
+
+TEMPLATE_FEATURE_VERSION = "2026-12-21.2"
 
 CLINIC_HEADER_PLACEHOLDERS = {
     "clinic.name", "clinic.address", "clinic.phone", "clinic.email",
@@ -290,12 +294,18 @@ def placeholder_warnings(info: Dict[str, List[str]],
             loop_vars.add(m.group(1).lower())
     unknown = []
     for expr in info.get("placeholders", []):
-        if not _placeholder_is_known(expr, loop_vars):
-            unknown.append(expr)
+        e = (expr or "").strip()
+        if e.lower() in ("true", "false", "none"):
+            continue
+        if e and not _placeholder_is_known(e, loop_vars) and e not in unknown:
+            unknown.append(e)
     for block in info.get("blocks", []):
-        m = re.match(r"(?:for\s+[A-Za-z_]\w*\s+in|if|elif)\s+(.+)", block)
-        if m and not _placeholder_is_known(m.group(1), loop_vars):
-            unknown.append(block)
+        b = (block or "").strip()
+        if re.fullmatch(r"(?:if|elif)\s+(?:true|false|none)", b, re.I):
+            continue  # {% if false %} optional block is never a warning
+        m = re.match(r"(?:for\s+[A-Za-z_]\w*\s+in|if|elif)\s+(.+)", b)
+        if m and not _placeholder_is_known(m.group(1), loop_vars) and b not in unknown:
+            unknown.append(b)
     warnings = []
     if not info.get("placeholders") and not info.get("blocks"):
         warnings.append(
@@ -316,7 +326,7 @@ def placeholder_warnings(info: Dict[str, List[str]],
     if unknown:
         warnings.append(
             "Unknown placeholder(s) will print blank: "
-            + ", ".join("{{ " + u + " }}" for u in unknown[:8])
+            + ", ".join(u if u.startswith(("if ", "elif ", "for ")) else "{{ " + u + " }}" for u in unknown[:8])
             + ". Check spelling against the Placeholder guide.")
     return {"unknown_placeholders": unknown, "placeholder_warnings": warnings}
 
@@ -848,6 +858,142 @@ def _sample_context_for(doc_type: str) -> Dict[str, Any]:
     return _add_flat_aliases(base)
 
 
+# ----------------------- Downloadable starter templates -----------------------
+# Ready-made DOCX a clinic can download, restyle in Word/LibreOffice and
+# upload back — every placeholder is already correct, so no placeholder
+# errors. Header/footer are intentionally BLANK and the top margin clears
+# the clinic's own uploaded letterhead sheet (Settings -> Letterhead);
+# only patient/required placeholders are used, never clinic header tags.
+STARTER_TEMPLATE_TYPES = ("prescription", "invoice")
+
+
+def _build_starter_template_docx(doc_type: str) -> bytes:
+    """Generate the starter .docx for prescription/invoice (A4, blank
+    header/footer, 42/18/15/15mm margins, all cheatsheet placeholders)."""
+    if doc_type not in STARTER_TEMPLATE_TYPES:
+        raise HTTPException(status_code=404, detail="No starter template for this type")
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    from docx.shared import Mm, Pt, RGBColor
+
+    doc = Document()
+    section = doc.sections[0]
+    section.page_width, section.page_height = Mm(210), Mm(297)  # A4
+    section.top_margin, section.bottom_margin = Mm(42), Mm(18)
+    section.left_margin = section.right_margin = Mm(15)
+    section.different_first_page_header_footer = False
+    for part in (section.header, section.footer):  # blank header/footer
+        part.is_linked_to_previous = False
+        for p in part.paragraphs:
+            p.text = ""
+    normal = doc.styles["Normal"]
+    normal.font.name = "Calibri"
+    normal.font.size = Pt(11)
+    normal.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
+    normal.paragraph_format.space_after = Pt(6)
+    doc.core_properties.title = f"HeDesk {doc_type} starter template"
+    doc.core_properties.comments = (
+        "Blank header/footer on purpose: prints on your uploaded letterhead "
+        "sheet. Edit the design, keep the {{ placeholders }}, upload back "
+        "in Document Templates.")
+
+    def para(text="", size=11, bold=False, align=None, space_after=6, color=None):
+        p = doc.add_paragraph()
+        p.paragraph_format.space_after = Pt(space_after)
+        if align is not None:
+            p.alignment = align
+        if text:
+            run = p.add_run(text)
+            run.font.size, run.bold = Pt(size), bold
+            if color:
+                run.font.color.rgb = color
+        return p
+
+    def shade(cell, hex_color):
+        tc_pr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:fill"), hex_color)
+        tc_pr.append(shd)
+
+    def table(rows, header_row=False):
+        t = doc.add_table(rows=0, cols=len(rows[0]))
+        t.style = "Table Grid"
+        for r_idx, row in enumerate(rows):
+            cells = t.add_row().cells
+            for c_idx, text in enumerate(row):
+                cells[c_idx].text = ""
+                p = cells[c_idx].paragraphs[0]
+                p.paragraph_format.space_after = Pt(2)
+                run = p.add_run(text)
+                run.font.size = Pt(10.5)
+                if header_row and r_idx == 0:
+                    run.bold = True
+                    shade(cells[c_idx], "EFF6FF")
+                elif c_idx % 2 == 0 and len(row) > 2:
+                    run.bold = True
+                    shade(cells[c_idx], "F8FAFC")
+        para("", space_after=2)
+        return t
+
+    blue = RGBColor(0x25, 0x63, 0xEB)
+    if doc_type == "prescription":
+        para("PRESCRIPTION", size=16, bold=True,
+             align=WD_ALIGN_PARAGRAPH.CENTER, color=blue, space_after=12)
+        table([
+            ["Patient", "{{ patient.name }}", "Date", "{{ today }}"],
+            ["Age / Gender", "{{ patient.age }} / {{ patient.gender }}",
+             "Phone", "{{ patient.phone }}"],
+            ["Doctor", "{{ doctor.name }}", "Reg. No.", "{{ doctor.reg_no }}"],
+        ])
+        para("Diagnosis: {{ diagnosis }}")
+        para("Complaints: {{ complaints }}")
+        para("Vitals: {{ vitals_text }}")
+        para("℞", size=18, bold=True, color=blue, space_after=4)
+        table([
+            ["Medicine", "Dosage", "Frequency", "Duration"],
+            ["{% for m in prescription.medicines %}{{ m.name }}",
+             "{{ m.dosage }}", "{{ m.frequency }}", "{{ m.duration }}{% endfor %}"],
+        ], header_row=True)
+        # Plain-text alternative to the table above: kept in the file so the
+        # placeholder is available, but not printed twice. To use it instead,
+        # delete the table and remove the if/endif tags around this line.
+        para("{% if false %}{{ prescription.medicines_text }}{% endif %}",
+             size=1, space_after=2)
+        para("Advice: {{ advice }}")
+        para("Follow-up: {{ follow_up_date }}")
+        para("", space_after=18)
+        para("{{ doctor.name }}", bold=True, align=WD_ALIGN_PARAGRAPH.RIGHT, space_after=2)
+        para("Reg. No. {{ doctor.reg_no }}", align=WD_ALIGN_PARAGRAPH.RIGHT)
+    else:
+        para("INVOICE", size=16, bold=True,
+             align=WD_ALIGN_PARAGRAPH.CENTER, color=blue, space_after=12)
+        para("Invoice No: {{ invoice.number }}    Date: {{ today }}    "
+             "Status: {{ invoice.status }}")
+        para("Bill To", bold=True, space_after=2)
+        para("{{ patient.name }}", space_after=2)
+        para("Age / Gender: {{ patient.age }} / {{ patient.gender }}", space_after=2)
+        para("Phone: {{ patient.phone }}")
+        table([
+            ["Description", "Amount"],
+            ["{% for i in invoice.items %}{{ i.description }}", "{{ i.amount }}{% endfor %}"],
+        ], header_row=True)
+        table([
+            ["Total", "{{ invoice.amount_inr }}"],
+            ["Paid", "{{ invoice.paid_inr }}"],
+            ["Balance due", "{{ invoice.balance_due_inr }}"],
+            ["Payment method", "{{ invoice.payment_method }}"],
+        ])
+        para("Doctor: {{ doctor.name }} (Reg. No. {{ doctor.reg_no }})")
+        para("", space_after=18)
+        para("Authorised signatory", align=WD_ALIGN_PARAGRAPH.RIGHT)
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
 # ----------------------- Storage helpers -----------------------
 def _template_storage_path(clinic_id: str, file_id: str) -> str:
     return f"{APP_NAME}/templates/{clinic_id}/{file_id}.docx"
@@ -889,7 +1035,22 @@ async def list_template_types(user: dict = Depends(get_current_user)):
     used = await db.document_templates.distinct("doc_type", {"clinic_id": user["clinic_id"], "is_deleted": {"$ne": True}})
     known_keys = {t["key"] for t in KNOWN_DOC_TYPES}
     extras = [{"key": k, "label": k.replace("-", " ").replace("_", " ").title()} for k in used if k not in known_keys]
-    return {"types": KNOWN_DOC_TYPES + extras, "overridable": sorted(list(OVERRIDABLE_DOC_TYPES))}
+    return {"types": KNOWN_DOC_TYPES + extras, "overridable": sorted(list(OVERRIDABLE_DOC_TYPES)), "feature_version": TEMPLATE_FEATURE_VERSION, "features": {"starter_templates": True, "letterhead_drag_preview": True, "durable_template_storage": True}}
+
+
+# ----------------------- API: downloadable starter templates -----------------------
+@api_router.get("/templates/starter/{doc_type}")
+async def download_starter_template(doc_type: str, user: dict = Depends(get_current_user)):
+    """Ready-made blank-header/footer DOCX with every placeholder correct:
+    download, restyle, upload back — no placeholder errors."""
+    doc_type = _slug_doc_type(doc_type)
+    data = await asyncio.to_thread(_build_starter_template_docx, doc_type)
+    filename = f"HeDesk-{doc_type.title()}-Template.docx"
+    return FastResponse(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # ----------------------- API: list -----------------------
@@ -904,11 +1065,10 @@ async def list_templates(
     if doc_type:
         query["doc_type"] = _slug_doc_type(doc_type)
     items = await db.document_templates.find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
-    for it in items:  # templates uploaded before warnings existed
-        if "placeholder_warnings" not in it:
-            it.update(placeholder_warnings(
-                {"placeholders": it.get("placeholders") or [],
-                 "blocks": it.get("blocks") or []}))
+    for it in items:  # always recompute: clears stale {% if false %} warnings
+        it.update(placeholder_warnings(
+            {"placeholders": it.get("placeholders") or [],
+             "blocks": it.get("blocks") or []}))
     return {"items": items, "count": len(items)}
 
 
@@ -1004,6 +1164,9 @@ async def get_template(template_id: str, user: dict = Depends(get_current_user))
     )
     if not tpl:
         raise HTTPException(status_code=404, detail="Template not found")
+    tpl.update(placeholder_warnings(
+        {"placeholders": tpl.get("placeholders") or [],
+         "blocks": tpl.get("blocks") or []}))
     return tpl
 
 

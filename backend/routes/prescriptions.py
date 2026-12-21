@@ -111,27 +111,7 @@ async def get_prescription_pdf(prescription_id: str, user: dict = Depends(get_cu
     if not rx:
         raise HTTPException(status_code=404, detail="Prescription not found")
 
-    try:
-        from routes.templates import get_default_template_for, _load_template_bytes, build_prescription_context, _render_docx_bytes, _convert_docx_to_pdf
-        custom = await get_default_template_for(user["clinic_id"], "prescription")
-        if custom:
-            tpl_bytes = await _load_template_bytes(custom)
-            ctx = await build_prescription_context(prescription_id, user["clinic_id"])
-            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
-            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
-            from routes.billing import with_letterhead_background
-            pdf_bytes = await with_letterhead_background(pdf_bytes, user["clinic_id"])
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'attachment; filename=rx-{prescription_id[-8:]}.pdf'},
-            )
-    except HTTPException as he:
-        if he.status_code != 503:
-            raise
-        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for prescription {prescription_id}")
-    except Exception as e:
-        logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
+    # Letterhead only: built-in document printed on the clinic letterhead.
 
     from routes.billing import _generate_prescription_pdf_bytes, _load_letterhead_images
     patient = await db.patients.find_one({"patient_id": rx.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
@@ -207,18 +187,10 @@ async def public_prescription(token: str):
     return {
         "prescription": rx,
         "clinic": {
-            "name": clinic.get("name", "Clinic"),
-            "address": clinic.get("address", ""),
-            "phone": clinic.get("phone", ""),
-            "license_number": clinic.get("license_number", ""),
-            "logo_file_id": clinic.get("logo_file_id"),
+            # Uploaded letterhead only — no auto-generated clinic branding.
             "letterhead_header_file_id": clinic.get("letterhead_header_file_id"),
             "letterhead_footer_file_id": clinic.get("letterhead_footer_file_id"),
             "signature_file_id": clinic.get("signature_file_id"),
-            "primary_color": clinic.get("primary_color"),
-            "secondary_color": clinic.get("secondary_color"),
-            "letterhead_header_text": clinic.get("letterhead_header_text", ""),
-            "letterhead_footer_text": clinic.get("letterhead_footer_text", ""),
             "document_page_size": clinic.get("document_page_size", "A4"),
             "letterhead_enabled": clinic.get("letterhead_enabled", True),
             "letterhead_background_file_id": clinic.get("letterhead_background_file_id"),
@@ -232,32 +204,12 @@ async def public_prescription(token: str):
 
 @api_router.get("/public/prescription/{token}/pdf")
 async def public_prescription_pdf(token: str):
-    """Shareable PDF for patients — same clinic-scoped template flow as the authed endpoint."""
+    """Shareable PDF for patients — built-in document on the clinic letterhead."""
     rx = await db.prescriptions.find_one({"share_token": token}, {"_id": 0})
     if not rx:
         raise HTTPException(status_code=404, detail="Prescription not found")
 
-    try:
-        from routes.templates import get_default_template_for, _load_template_bytes, build_prescription_context, _render_docx_bytes, _convert_docx_to_pdf
-        custom = await get_default_template_for(rx["clinic_id"], "prescription")
-        if custom:
-            tpl_bytes = await _load_template_bytes(custom)
-            ctx = await build_prescription_context(rx["prescription_id"], rx["clinic_id"])
-            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
-            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
-            from routes.billing import with_letterhead_background
-            pdf_bytes = await with_letterhead_background(pdf_bytes, rx["clinic_id"])
-            return Response(
-                content=pdf_bytes,
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename=rx-{rx["prescription_id"][-8:]}.pdf'},
-            )
-    except HTTPException as he:
-        if he.status_code != 503:
-            raise
-        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for prescription {rx['prescription_id']}")
-    except Exception as e:
-        logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
+    # Letterhead only: built-in document printed on the clinic letterhead.
 
     from routes.billing import _generate_prescription_pdf_bytes, _load_letterhead_images
     patient = await db.patients.find_one({"patient_id": rx.get("patient_id"), "clinic_id": rx["clinic_id"]}, {"_id": 0}) or {}

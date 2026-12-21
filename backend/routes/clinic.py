@@ -214,6 +214,16 @@ async def update_clinic_settings(payload: ClinicSettingsUpdate, user: dict = Dep
             if not lo <= val <= hi:
                 raise HTTPException(status_code=400, detail=f"{mfield} must be between {lo} and {hi} mm")
             updates[mfield] = val
+    if updates.get("microsite") is not None:
+        updates["microsite"] = sanitize_microsite(updates["microsite"])
+        # Gallery pointers may only reference this clinic's own gallery
+        # uploads, otherwise another clinic's image becomes public here.
+        for fid in updates["microsite"]["gallery_file_ids"]:
+            rec = await db.files.find_one(
+                {"file_id": fid, "clinic_id": user["clinic_id"], "is_deleted": False},
+                {"_id": 0, "kind": 1})
+            if not rec or rec.get("kind") != "microsite_gallery":
+                raise HTTPException(status_code=400, detail="Invalid gallery file")
     current = await db.clinics.find_one(
         {"clinic_id": user["clinic_id"]},
         {"_id": 0, "logo_file_id": 1, "banner_file_id": 1,
@@ -254,7 +264,8 @@ def _safe_original_filename(filename, fallback: str) -> str:
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", (filename or "").replace("\\", "/").split("/")[-1])
     return name.strip("._")[:120] or fallback
 
-async def _store_clinic_image(file: UploadFile, user: dict, kind: str, max_bytes: int):
+async def _store_clinic_image(file: UploadFile, user: dict, kind: str, max_bytes: int,
+                              set_pointer: bool = True):
     # Read at most limit+1 bytes so an oversized upload is rejected without
     # first loading the whole file into memory.
     data = await file.read(max_bytes + 1)
@@ -288,18 +299,45 @@ async def _store_clinic_image(file: UploadFile, user: dict, kind: str, max_bytes
         "is_deleted": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    updates = {f"{kind}_file_id": file_id}
+    updates = {f"{kind}_file_id": file_id} if set_pointer else {}
     if kind in ("letterhead_header", "letterhead_footer", "letterhead_background", "signature"):
         # Uploading a letterhead asset means the clinic wants it used;
         # a previously saved letterhead_enabled=false must not silently
         # keep documents letterhead-free.
         updates["letterhead_enabled"] = True
-    res = await db.clinics.update_one(
-        {"clinic_id": user["clinic_id"]}, {"$set": updates})
+    detected = None
+    if kind == "letterhead_background":
+        # Auto-fit: estimate the blank print area (below the header,
+        # above the footer, ignoring a faint centre watermark) so
+        # content starts inside it without manual mm guessing. The
+        # clinic can still drag the preview rectangle to fine-tune.
+        try:
+            from letterhead_detect import detect_letterhead_margins
+            detected = await asyncio.to_thread(
+                detect_letterhead_margins, data, content_type)
+        except Exception:
+            detected = None
+        if detected:
+            for side, value in detected["margins"].items():
+                updates[f"letterhead_margin_{side}_mm"] = value
+    if kind == "microsite_gallery":
+        # Append to the landing-page gallery (capped in the endpoint).
+        res = await db.clinics.update_one(
+            {"clinic_id": user["clinic_id"]},
+            {"$addToSet": {"microsite.gallery_file_ids": file_id}})
+    elif updates:
+        res = await db.clinics.update_one(
+            {"clinic_id": user["clinic_id"]}, {"$set": updates})
+    else:
+        res = await db.clinics.update_one(
+            {"clinic_id": user["clinic_id"]}, {"$set": {"updated_at": datetime.now(timezone.utc).isoformat()}})
     if not res.matched_count:
         raise HTTPException(status_code=404, detail="Clinic not found")
     return {"file_id": file_id, "content_type": content_type,
-            "letterhead_enabled": updates.get("letterhead_enabled")}
+            "letterhead_enabled": updates.get("letterhead_enabled"),
+            "detected_margins": detected["margins"] if detected else None,
+            "detection": ({"confidence": detected["confidence"],
+                           "method": detected["method"]} if detected else None)}
 
 @api_router.post("/clinic/logo")
 async def upload_clinic_logo(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
@@ -312,6 +350,27 @@ async def upload_clinic_banner(file: UploadFile = File(...), user: dict = Depend
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
     return await _store_clinic_image(file, user, "banner", 10 * 1024 * 1024)
+
+@api_router.post("/clinic/microsite/gallery")
+async def upload_microsite_gallery(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    clinic = await db.clinics.find_one(
+        {"clinic_id": user["clinic_id"]}, {"_id": 0, "microsite": 1}) or {}
+    gallery = sanitize_microsite(clinic.get("microsite"))["gallery_file_ids"]
+    if len(gallery) >= 12:
+        raise HTTPException(status_code=400, detail="Gallery is full (max 12 photos) — remove one first")
+    return await _store_clinic_image(file, user, "microsite_gallery",
+                                     10 * 1024 * 1024, set_pointer=False)
+
+@api_router.delete("/clinic/microsite/gallery/{file_id}")
+async def remove_microsite_gallery(file_id: str, user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    await db.clinics.update_one(
+        {"clinic_id": user["clinic_id"]},
+        {"$pull": {"microsite.gallery_file_ids": file_id}})
+    return {"ok": True}
 
 # Letterhead assets: full-width header/footer strips + signature image.
 # Stored kinds are server-set; clinic pointer fields are
@@ -344,6 +403,61 @@ async def remove_letterhead_asset(asset: str, user: dict = Depends(require_admin
     await db.clinics.update_one(
         {"clinic_id": user["clinic_id"]}, {"$set": {f"{kind}_file_id": None}})
     return {"ok": True, "asset": asset}
+
+async def _letterhead_background_record(user: dict):
+    clinic = await db.clinics.find_one(
+        {"clinic_id": user["clinic_id"]},
+        {"_id": 0, "letterhead_background_file_id": 1}) or {}
+    file_id = clinic.get("letterhead_background_file_id")
+    if not file_id:
+        raise HTTPException(status_code=404, detail="No letterhead sheet uploaded yet")
+    rec = await db.files.find_one(
+        {"file_id": file_id, "clinic_id": user["clinic_id"], "is_deleted": False},
+        {"_id": 0})
+    if not rec:
+        raise HTTPException(status_code=404, detail="Letterhead sheet not found")
+    return rec
+
+@api_router.post("/clinic/letterhead/background/detect")
+async def detect_letterhead_background(user: dict = Depends(require_admin_or_doctor)):
+    """Re-run blank-area auto-fit on the already-uploaded letterhead."""
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    rec = await _letterhead_background_record(user)
+    data, _ct = await asyncio.to_thread(get_object, rec["storage_path"])
+    from letterhead_detect import detect_letterhead_margins
+    detected = await asyncio.to_thread(
+        detect_letterhead_margins, data, rec.get("content_type"))
+    if not detected:
+        raise HTTPException(
+            status_code=422,
+            detail="Could not auto-detect the blank area on this letterhead — drag the preview edges instead")
+    updates = {f"letterhead_margin_{side}_mm": value
+               for side, value in detected["margins"].items()}
+    await db.clinics.update_one({"clinic_id": user["clinic_id"]}, {"$set": updates})
+    return {"detected_margins": detected["margins"],
+            "detection": {"confidence": detected["confidence"],
+                          "method": detected["method"]}}
+
+@api_router.get("/clinic/letterhead/background/file")
+async def letterhead_background_file(user: dict = Depends(require_admin_or_doctor)):
+    """The clinic's own letterhead sheet, inline, for the drag-margin
+    preview (public file serving sends PDFs as attachments, which
+    cannot render inside the preview frame)."""
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    rec = await _letterhead_background_record(user)
+    data, _ct = await asyncio.to_thread(get_object, rec["storage_path"])
+    content_type = rec.get("content_type") or "application/octet-stream"
+    ext = "pdf" if content_type == "application/pdf" else content_type.split("/")[-1]
+    return FastResponse(
+        content=data, media_type=content_type,
+        headers={
+            "Content-Disposition": f'inline; filename="letterhead.{ext}"',
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=300",
+        })
 
 
 # ----------------------- Clinic Status -----------------------

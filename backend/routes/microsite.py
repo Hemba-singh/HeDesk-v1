@@ -24,7 +24,28 @@ def _public_clinic_view(clinic: dict) -> dict:
         "status": clinic.get("status", "open"),
         "status_message": clinic.get("status_message", ""),
         "status_until": clinic.get("status_until"),
+        "microsite": sanitize_microsite(clinic.get("microsite")),
     }
+
+async def _derived_timings(clinic_id: str) -> dict:
+    """Clinic timings from doctor schedules when none were typed in
+    Settings — earliest start to latest end per weekday."""
+    schedules = await db.doctor_schedules.find(
+        {"clinic_id": clinic_id}, {"_id": 0, "weekly_hours": 1}).to_list(100)
+    days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    out = {}
+    for idx, day in enumerate(days):
+        spans = []
+        for sched in schedules:
+            for block in (sched.get("weekly_hours") or {}).get(WEEKDAY_KEYS[idx], []):
+                try:
+                    spans.append((_hhmm_to_minutes(block["start"]),
+                                  _hhmm_to_minutes(block["end"])))
+                except Exception:
+                    continue
+        if spans:
+            out[day] = f"{_minutes_to_hhmm(min(s for s, _ in spans))} – {_minutes_to_hhmm(max(e for _, e in spans))}"
+    return out
 
 async def _get_clinic_by_slug(slug: str) -> dict:
     slug = (slug or "").strip().lower()
@@ -110,7 +131,10 @@ async def _ms_assert_slot_on_schedule(clinic_id: str, doctor_id: str, canonical_
 async def public_clinic_profile(slug: str, request: Request):
     _ms_rate_limit(f"read:{_ms_client_ip(request)}", 120, 60)
     clinic = await _get_clinic_by_slug(slug)
-    return _public_clinic_view(clinic)
+    view = _public_clinic_view(clinic)
+    if not view["microsite"]["timings"]:
+        view["microsite"]["timings"] = await _derived_timings(clinic["clinic_id"])
+    return view
 
 @api_router.get("/public/clinic/{slug}/doctors")
 async def public_clinic_doctors(slug: str, request: Request):
@@ -118,8 +142,12 @@ async def public_clinic_doctors(slug: str, request: Request):
     clinic = await _get_clinic_by_slug(slug)
     docs = await db.users.find(
         {"clinic_id": clinic["clinic_id"], "role": {"$in": ["admin", "doctor"]}},
-        {"_id": 0, "user_id": 1, "name": 1, "role": 1},
+        {"_id": 0, "user_id": 1, "name": 1, "role": 1, "specialty": 1,
+         "qualifications": 1, "reg_no": 1},
     ).sort("name", 1).to_list(100)
+    for doc in docs:
+        for field in ("specialty", "qualifications", "reg_no"):
+            doc[field] = str(doc.get(field) or "")[:160]
     return docs
 
 @api_router.get("/public/clinic/{slug}/slots")

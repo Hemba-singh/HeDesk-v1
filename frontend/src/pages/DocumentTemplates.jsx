@@ -19,6 +19,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
+const TEMPLATE_UI_VERSION = "2026-12-21.2";
 
 // Patient/required details only — no clinic header placeholders.
 // The clinic/hospital header already comes from the uploaded own
@@ -59,6 +60,7 @@ export default function DocumentTemplates() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [busyId, setBusyId] = useState(null);
+  const [starterBusy, setStarterBusy] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -120,6 +122,9 @@ export default function DocumentTemplates() {
   };
 
   const handlePreview = async (tpl, fmt) => {
+    // Open synchronously: window.open after await is popup-blocked (silent).
+    const win = fmt === "pdf" ? window.open("", "_blank") : null;
+    if (win) win.document.write("<p style='font-family:sans-serif;padding:24px'>Generating preview…</p>");
     setBusyId(tpl.template_id);
     try {
       const res = await fetch(`${BACKEND_URL}/api/templates/${tpl.template_id}/preview?format=${fmt}`, {
@@ -132,8 +137,12 @@ export default function DocumentTemplates() {
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
-      if (fmt === "pdf") {
-        window.open(url, "_blank");
+      if (fmt === "pdf" && win && !win.closed) {
+        win.location.href = url;
+      } else if (fmt === "pdf") {
+        const a = document.createElement("a");
+        a.href = url; a.download = `${tpl.name || "preview"}-sample.pdf`; a.click();
+        toast.info("Popup blocked — preview downloaded instead");
       } else {
         const a = document.createElement("a");
         a.href = url;
@@ -142,7 +151,9 @@ export default function DocumentTemplates() {
       }
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
-      toast.error(e.message && !/^HTTP/.test(e.message) ? e.message : "Preview failed — check that placeholders are correct");
+      const msg = e.message && !/^HTTP/.test(e.message) ? e.message : "Preview failed — check that placeholders are correct";
+      if (win && !win.closed) win.document.body.innerHTML = `<p style='font-family:sans-serif;padding:24px;color:#b91c1c'>${msg}</p>`;
+      toast.error(msg);
     } finally {
       setBusyId(null);
     }
@@ -167,9 +178,35 @@ export default function DocumentTemplates() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
-      toast.error("Download failed");
+      toast.error(e.message && !/^HTTP/.test(e.message) ? e.message : "Download failed");
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleDownloadStarter = async (docType) => {
+    setStarterBusy(docType);
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/templates/starter/${docType}`, {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        let detail = "";
+        try { detail = (await res.json())?.detail || ""; } catch { /* non-JSON */ }
+        throw new Error(detail || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `HeDesk-${docType === "prescription" ? "Prescription" : "Invoice"}-Template.docx`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      toast.success("Template downloaded — edit the design, keep the placeholders, upload it back");
+    } catch (e) {
+      toast.error(e.message && !/^HTTP/.test(e.message) ? e.message : "Template download failed");
+    } finally {
+      setStarterBusy(null);
     }
   };
 
@@ -199,6 +236,37 @@ export default function DocumentTemplates() {
           </Button>
         </div>
       </div>
+
+      {/* Downloadable starter templates: blank header/footer, all placeholders ready */}
+      <Card className="border-blue-100 bg-blue-50/50 mb-6" data-testid="starter-templates-card">
+        <CardContent className="p-4 flex items-center gap-3 flex-wrap">
+          <div className="flex-1 min-w-[240px]">
+            <div className="text-sm font-semibold text-slate-900">Start from a ready template <span className="text-[10px] font-normal text-slate-400" data-testid="template-ui-version">v{TEMPLATE_UI_VERSION}</span></div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Download, edit the design in Word, upload back — blank header/footer for your
+              letterhead sheet, every placeholder already correct, no errors.
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            onClick={() => handleDownloadStarter("prescription")}
+            disabled={!!starterBusy}
+            data-testid="download-starter-prescription"
+          >
+            {starterBusy === "prescription" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Download className="w-4 h-4 mr-2" />}
+            Prescription .docx
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => handleDownloadStarter("invoice")}
+            disabled={!!starterBusy}
+            data-testid="download-starter-invoice"
+          >
+            {starterBusy === "invoice" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Download className="w-4 h-4 mr-2" />}
+            Invoice .docx
+          </Button>
+        </CardContent>
+      </Card>
 
       {/* Type filter */}
       <Card className="border-slate-200 mb-6">

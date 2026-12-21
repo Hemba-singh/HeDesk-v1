@@ -56,6 +56,67 @@ export default function MicrositeLayout({ subdomainSlug }) {
 
   useEffect(() => { setMenuOpen(false); }, [location.pathname]);
 
+  // SEO: title/meta/OG/canonical + MedicalClinic JSON-LD per clinic.
+  useEffect(() => {
+    if (!clinic) return undefined;
+    const m = clinic.microsite || {};
+    const title = m.seo_title || `${clinic.name}${clinic.tagline ? ` — ${clinic.tagline}` : ""} | Book appointment online`;
+    const description = m.seo_description || m.hero_subtitle || clinic.tagline
+      || `Book an appointment online at ${clinic.name}${clinic.address ? `, ${clinic.address}` : ""}.`;
+    const prevTitle = document.title;
+    document.title = title;
+    const tags = [];
+    const setMeta = (attr, key, content) => {
+      if (!content) return;
+      let el = document.head.querySelector(`meta[${attr}="${key}"]`);
+      const created = !el;
+      if (!el) { el = document.createElement("meta"); el.setAttribute(attr, key); document.head.appendChild(el); }
+      const prev = el.getAttribute("content");
+      el.setAttribute("content", content);
+      tags.push({ el, created, prev });
+    };
+    setMeta("name", "description", description);
+    setMeta("property", "og:title", title);
+    setMeta("property", "og:description", description);
+    setMeta("property", "og:type", "website");
+    if (clinic.banner_file_id || clinic.logo_file_id) {
+      setMeta("property", "og:image", `${BACKEND_URL}/api/public/files/${clinic.banner_file_id || clinic.logo_file_id}`);
+    }
+    const canonical = document.createElement("link");
+    canonical.rel = "canonical";
+    canonical.href = window.location.href.split("?")[0];
+    document.head.appendChild(canonical);
+    const ld = document.createElement("script");
+    ld.type = "application/ld+json";
+    ld.textContent = JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "MedicalClinic",
+      name: clinic.name,
+      description,
+      url: window.location.href.split("?")[0],
+      ...(clinic.phone ? { telephone: clinic.phone } : {}),
+      ...(m.email ? { email: m.email } : {}),
+      ...(clinic.address ? { address: { "@type": "PostalAddress", streetAddress: clinic.address } } : {}),
+      ...(Object.keys(m.timings || {}).length ? {
+        openingHoursSpecification: Object.entries(m.timings).map(([day, hours]) => ({
+          "@type": "OpeningHoursSpecification",
+          dayOfWeek: day[0].toUpperCase() + day.slice(1),
+          description: hours,
+        })),
+      } : {}),
+      sameAs: [m.instagram_url, m.facebook_url].filter(Boolean),
+    });
+    document.head.appendChild(ld);
+    return () => {
+      document.title = prevTitle;
+      tags.forEach(({ el, created, prev }) => {
+        if (created) el.remove(); else if (prev != null) el.setAttribute("content", prev);
+      });
+      canonical.remove();
+      ld.remove();
+    };
+  }, [clinic]);
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
@@ -243,11 +304,17 @@ export default function MicrositeLayout({ subdomainSlug }) {
                     <a href={`tel:${clinic.phone.replace(/\s/g, "")}`} className="hover:text-white transition-colors">{clinic.phone}</a>
                   </li>
                 )}
-                {clinic.email && (
+                {clinic.microsite?.email && (
                   <li className="flex items-center gap-2">
                     <Mail className="w-4 h-4 flex-shrink-0" style={{ color: primary }} />
-                    <a href={`mailto:${clinic.email}`} className="hover:text-white transition-colors">{clinic.email}</a>
+                    <a href={`mailto:${clinic.microsite.email}`} className="hover:text-white transition-colors">{clinic.microsite.email}</a>
                   </li>
+                )}
+                {clinic.microsite?.instagram_url && (
+                  <li><a href={clinic.microsite.instagram_url} target="_blank" rel="noreferrer" className="hover:text-white transition-colors">Instagram</a></li>
+                )}
+                {clinic.microsite?.facebook_url && (
+                  <li><a href={clinic.microsite.facebook_url} target="_blank" rel="noreferrer" className="hover:text-white transition-colors">Facebook</a></li>
                 )}
               </ul>
             </div>

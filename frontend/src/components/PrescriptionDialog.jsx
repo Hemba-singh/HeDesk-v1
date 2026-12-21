@@ -25,6 +25,8 @@ import { fetchDoctorContext, fetchTemplates, vitalsText } from "../lib/clinicPlu
 import { queueAction } from "../lib/queueApi";
 import { wa, openWhatsApp } from "../lib/whatsapp";
 
+const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
+
 const FREQUENCY_OPTIONS = [
   "1-0-0", "0-1-0", "0-0-1",
   "1-0-1", "1-1-0", "0-1-1",
@@ -278,7 +280,6 @@ export default function PrescriptionDialog({
     if (advice.trim()) lines.push("", `Advice: ${advice.trim()}`);
     if (followUpDate) lines.push(`Follow-up: ${followUpDate}`);
     if (notes.trim()) lines.push("", `Notes: ${notes.trim()}`);
-    lines.push("", "— Sent via HeDesk");
     return lines.join("\n");
   };
 
@@ -299,28 +300,36 @@ export default function PrescriptionDialog({
       <td>${escapeHtml(m.duration || "—")}</td><td>${escapeHtml(m.instructions || "—")}</td></tr>`).join("");
     const section = (title, body) => (body ? `<h2>${title}</h2><div>${escapeHtml(body).replace(/\n/g, "<br/>")}</div>` : "");
     const signature = clinic?.signature || doctorName || "";
+    // Uploaded letterhead only; no auto-generated clinic header/design.
+    const lh = clinic?.letterhead_enabled !== false;
+    const fileUrl = (id) => (id ? `${BACKEND_URL}/api/public/files/${encodeURIComponent(id)}` : null);
+    const bgImg = lh && clinic?.letterhead_background_content_type !== "application/pdf"
+      ? fileUrl(clinic?.letterhead_background_file_id) : null;
+    const headerImg = lh && !bgImg ? fileUrl(clinic?.letterhead_header_file_id) : null;
+    const footerImg = lh && !bgImg ? fileUrl(clinic?.letterhead_footer_file_id) : null;
+    const signatureImg = lh ? fileUrl(clinic?.signature_file_id) : null;
+    const pageSize = clinic?.document_page_size === "A5" ? "A5" : "A4";
+    const bgStyle = bgImg ? `position:relative;min-height:297mm;padding:${clinic?.letterhead_margin_top_mm ?? 42}mm ${clinic?.letterhead_margin_right_mm ?? 15}mm ${clinic?.letterhead_margin_bottom_mm ?? 18}mm ${clinic?.letterhead_margin_left_mm ?? 15}mm;` : "";
     w.document.write(`<!doctype html><html><head><title>Prescription - ${escapeHtml(patientName || saved?.patient_name || "")}</title>
       <style>
         body { font-family: Inter, -apple-system, system-ui, sans-serif; margin: 24px; color: #0f172a; font-size: 13px; }
         h1 { margin: 0 0 4px; font-size: 24px; }
         h2 { margin: 16px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #64748b; }
-        .header { border-bottom: 3px solid #2563eb; padding-bottom: 12px; margin-bottom: 16px; }
+        .header { border-bottom: 1px solid #cbd5e1; padding-bottom: 12px; margin-bottom: 16px; }
         .info { font-size: 12px; color: #475569; line-height: 1.5; }
         table { width: 100%; border-collapse: collapse; margin-top: 8px; }
         th { text-align: left; background: #f1f5f9; padding: 8px 10px; font-size: 11px; text-transform: uppercase; color: #475569; }
         td { padding: 10px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
-        .notes { margin-top: 16px; padding: 12px; background: #f8fafc; border-left: 3px solid #2563eb; }
+        .notes { margin-top: 16px; padding: 12px; background: #f8fafc; border-left: 3px solid #cbd5e1; }
         .signature { margin-top: 48px; text-align: right; color: #475569; white-space: pre-line; }
         .signature .line { border-top: 1px solid #cbd5e1; width: 220px; margin-left: auto; padding-top: 4px; }
+        @page { size: ${pageSize}; margin: ${bgImg ? "0" : "12mm"}; }
         @media print { body { margin: 0; } }
       </style></head><body>
-      <div class="header"><h1>${escapeHtml(clinic?.name || "Clinic")}</h1>
-        <div class="info">
-          ${clinic?.address ? `<div>${escapeHtml(clinic.address)}</div>` : ""}
-          ${clinic?.phone ? `<div>Phone: ${escapeHtml(clinic.phone)}</div>` : ""}
-          ${clinic?.reg_no || clinic?.license_number ? `<div>Reg no: ${escapeHtml(clinic.reg_no || clinic.license_number)}</div>` : ""}
-          ${clinic?.specialty ? `<div>${escapeHtml(clinic.specialty)}</div>` : ""}
-        </div></div>
+      <div style="${bgStyle}">
+      ${bgImg ? `<img src="${escapeHtml(bgImg)}" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:fill;z-index:0" />` : ""}
+      <div style="${bgImg ? "position:relative;z-index:1" : ""}">
+      ${headerImg ? `<div style="margin-bottom:14px"><img src="${escapeHtml(headerImg)}" alt="Clinic letterhead" style="width:100%;max-height:110px;object-fit:contain" /></div>` : `<div style="font-family:'Times New Roman',serif;font-size:32px;font-weight:700;margin-bottom:14px">℞</div>`}
       <div><strong>Patient:</strong> ${escapeHtml(patientName || saved?.patient_name || "")}
         &nbsp; <strong>Date:</strong> ${escapeHtml(date)}
         &nbsp; <strong>Doctor:</strong> ${escapeHtml(doctorName || "")}</div>
@@ -335,7 +344,9 @@ export default function PrescriptionDialog({
       ${section("Advice", advice.trim())}
       ${followUpDate ? section("Follow-up", followUpDate) : ""}
       ${notes.trim() ? `<div class="notes"><strong>Notes:</strong> ${escapeHtml(notes.trim()).replace(/\n/g, "<br/>")}</div>` : ""}
-      <div class="signature"><div class="line">${escapeHtml(signature)}</div></div>
+      <div class="signature">${signatureImg ? `<img src="${escapeHtml(signatureImg)}" alt="Doctor signature" style="height:52px;object-fit:contain" />` : ""}<div class="line">${escapeHtml(signature)}</div></div>
+      ${footerImg ? `<img src="${escapeHtml(footerImg)}" alt="Clinic letterhead footer" style="width:100%;max-height:80px;object-fit:contain;margin-top:24px" />` : ""}
+      </div></div>
       </body></html>`);
     w.document.close();
     setTimeout(() => { w.focus(); w.print(); }, 250);

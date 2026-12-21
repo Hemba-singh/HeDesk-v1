@@ -729,20 +729,10 @@ async def public_invoice(token: str):
     return {
         "invoice": inv,
         "clinic": {
-            "name": clinic.get("name", "Clinic"),
-            "address": clinic.get("address", ""),
-            "phone": clinic.get("phone", ""),
-            "gstin": clinic.get("gstin", ""),
-            "license_number": clinic.get("license_number", ""),
-            "logo_file_id": clinic.get("logo_file_id"),
+            # Uploaded letterhead only — no auto-generated clinic branding.
             "letterhead_header_file_id": clinic.get("letterhead_header_file_id"),
             "letterhead_footer_file_id": clinic.get("letterhead_footer_file_id"),
             "signature_file_id": clinic.get("signature_file_id"),
-            "primary_color": clinic.get("primary_color"),
-            "secondary_color": clinic.get("secondary_color"),
-            "letterhead_header_text": clinic.get("letterhead_header_text", ""),
-            "letterhead_footer_text": clinic.get("letterhead_footer_text", ""),
-            "tagline": clinic.get("tagline", ""),
             "document_page_size": clinic.get("document_page_size", "A4"),
             "letterhead_enabled": clinic.get("letterhead_enabled", True),
             "letterhead_background_file_id": clinic.get("letterhead_background_file_id"),
@@ -758,23 +748,6 @@ async def public_invoice(token: str):
         "visit": visit,
     }
 
-def _theme_for(clinic: dict):
-    """Returns (primary_hex, accent_hex, theme_name) honoring clinic branding."""
-    primary = clinic.get("primary_color") or "#2563EB"
-    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", str(primary)):
-        primary = "#2563EB"
-    secondary = clinic.get("secondary_color") or ""
-    theme = clinic.get("pdf_theme") or "classic"
-    if re.fullmatch(r"#[0-9A-Fa-f]{6}", str(secondary)):
-        accent = secondary
-    elif theme == "modern":
-        accent = "#0F172A"
-    elif theme == "bold":
-        accent = primary
-    else:
-        accent = "#F1F5F9"
-    return primary, accent, theme
-
 def _letterhead_enabled(clinic: dict) -> bool:
     return clinic.get("letterhead_enabled") is not False
 
@@ -784,13 +757,12 @@ def _document_page_size(clinic: dict, override=None):
     return A5 if size == "A5" else A4
 
 async def _load_letterhead_images(clinic: dict) -> dict:
-    """Fetch this clinic's own letterhead images (logo/header/footer/signature).
+    """Fetch this clinic's uploaded letterhead images (header/footer/signature).
 
     Clinic-scoped file lookup + magic-byte sniff; any failure just omits
     that asset so PDF generation never breaks because of branding.
     """
     fields = {
-        "logo": clinic.get("logo_file_id"),
         "header": clinic.get("letterhead_header_file_id"),
         "footer": clinic.get("letterhead_footer_file_id"),
         "background": clinic.get("letterhead_background_file_id"),
@@ -800,8 +772,8 @@ async def _load_letterhead_images(clinic: dict) -> dict:
     for key, file_id in fields.items():
         if not file_id:
             continue
-        if key != "logo" and not _letterhead_enabled(clinic):
-            continue  # logo is branding, independent of the letterhead toggle
+        if not _letterhead_enabled(clinic):
+            continue
         try:
             rec = await db.files.find_one(
                 {"file_id": file_id, "clinic_id": clinic.get("clinic_id"),
@@ -816,8 +788,7 @@ async def _load_letterhead_images(clinic: dict) -> dict:
                 images[key] = data
             elif data and len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
                 # ReportLab cannot reliably decode WebP; convert to PNG.
-                # On failure omit the asset so the built-in header/footer
-                # fallback draws instead of a blank strip.
+                # On failure omit the asset; documents stay plain.
                 try:
                     from PIL import Image
                     buf = io.BytesIO()
@@ -955,72 +926,22 @@ def _draw_image_fit(c, data, x, y_top, max_w, max_h, align="left"):
         return 0
 
 def _draw_letterhead_header(c, clinic, images, width, height, mm, s):
-    """Draw clinic letterhead header; return y where document content starts."""
-    from reportlab.lib import colors
-    primary, accent, theme = _theme_for(clinic)
-    margin = 15 * mm * s
+    """Draw only the clinic's uploaded header strip; return content top.
+
+    No uploaded letterhead = plain document details from the top margin.
+    There is deliberately no auto-generated band/logo/name/address header.
+    """
     if _letterhead_enabled(clinic) and images.get("header"):
-        # Clinic's own printed-letterhead strip, full width. If it cannot
-        # be drawn, fall through to the built-in header (never blank).
         drawn = _draw_image_fit(c, images["header"], 0, height, width, 34 * mm * s, "center")
-        if not drawn:
-            images = {**images, "header": None}
-            return _draw_letterhead_header(c, clinic, images, width, height, mm, s)
-        y = height - drawn - 4 * mm * s
-        c.setStrokeColor(colors.HexColor(primary)); c.setLineWidth(1.2)
-        c.line(margin, y, width - margin, y)
-        if clinic.get("letterhead_header_text"):
-            c.setFillColor(colors.HexColor("#475569")); c.setFont("Helvetica", 8.5 * s + 1)
-            c.drawCentredString(width / 2, y - 4.5 * mm * s, str(clinic["letterhead_header_text"])[:110])
-            y -= 6 * mm * s
-        return y - 6 * mm * s
-    # Built-in header: theme band + logo + name/address.
-    band_h = (38 if theme == "bold" else 30) * mm * s
-    if theme == "modern":
-        c.setFillColor(colors.HexColor(primary)); c.rect(0, 0, 8 * mm * s, height, fill=1, stroke=0)
-        text_color, sub_color = "#0F172A", "#64748B"
-        band_h = 30 * mm * s
-    else:
-        c.setFillColor(colors.HexColor(primary)); c.rect(0, height - band_h, width, band_h, fill=1, stroke=0)
-        c.setFillColor(colors.HexColor(accent)); c.rect(0, height - band_h - 1.6 * mm * s, width, 1.6 * mm * s, fill=1, stroke=0)
-        text_color, sub_color = "#FFFFFF", "#FFFFFF"
-    x = margin + (6 * mm * s if theme == "modern" else 0)
-    if images.get("logo"):
-        drawn_w = 20 * mm * s
-        if _draw_image_fit(c, images["logo"], x, height - 5 * mm * s, drawn_w, band_h - 9 * mm * s):
-            x += drawn_w + 4 * mm * s
-    c.setFillColor(colors.HexColor(text_color))
-    c.setFont("Helvetica-Bold", (24 if theme != "classic" else 21) * s + 2)
-    c.drawString(x, height - 16 * mm * s, str(clinic.get("name") or "Clinic")[:48])
-    c.setFont("Helvetica", 9.5 * s + 1); c.setFillColor(colors.HexColor(sub_color))
-    line_y = height - 21.5 * mm * s
-    sub = (clinic.get("letterhead_header_text") if _letterhead_enabled(clinic) else None) or clinic.get("address") or ""
-    if sub:
-        c.drawString(x, line_y, str(sub)[:85]); line_y -= 4.5 * mm * s
-    parts = []
-    if clinic.get("phone"): parts.append(f"Phone: {clinic['phone']}")
-    if clinic.get("gstin"): parts.append(f"GSTIN: {clinic['gstin']}")
-    if clinic.get("license_number"): parts.append(f"Reg: {clinic['license_number']}")
-    if parts and line_y > height - band_h + 3 * mm * s:
-        c.drawString(x, line_y, " | ".join(parts)[:95])
-    return height - band_h - 10 * mm * s
+        if drawn:
+            return height - drawn - 6 * mm * s
+    return height - 15 * mm * s
 
 def _draw_letterhead_footer(c, clinic, images, width, mm, s):
-    from reportlab.lib import colors
-    primary, accent, _theme = _theme_for(clinic)
-    margin = 15 * mm * s
+    """Draw only the clinic's uploaded footer strip, if any. No generic
+    footer text, tagline, licence line or HeDesk branding is generated."""
     if _letterhead_enabled(clinic) and images.get("footer"):
-        if _draw_image_fit(c, images["footer"], 0, 24 * mm * s, width, 24 * mm * s, "center"):
-            return
-        # undecodable footer image: fall through to built-in footer
-    c.setStrokeColor(colors.HexColor(accent if accent != "#F1F5F9" else primary)); c.setLineWidth(1)
-    c.line(margin, 22 * mm * s, width - margin, 22 * mm * s)
-    c.setFont("Helvetica", 8.5 * s + 1); c.setFillColor(colors.HexColor("#64748B"))
-    left = (clinic.get("letterhead_footer_text") if _letterhead_enabled(clinic) else None) or clinic.get("tagline") or "Thank you for choosing us!"
-    c.drawString(margin, 17 * mm * s, str(left)[:80])
-    c.drawRightString(width - margin, 17 * mm * s, f"Generated by HeDesk - {clinic.get('name','')}"[:55])
-    if clinic.get("license_number"):
-        c.drawString(margin, 13 * mm * s, f"License: {clinic['license_number']}")
+        _draw_image_fit(c, images["footer"], 0, 24 * mm * s, width, 24 * mm * s, "center")
 
 def _draw_signature(c, clinic, images, width, mm, s, name, label="", base=None, rmargin=None):
     from reportlab.lib import colors
@@ -1034,12 +955,36 @@ def _draw_signature(c, clinic, images, width, mm, s, name, label="", base=None, 
     if name: c.drawString(x, base + 4 * mm * s, str(name)[:42])
     if label: c.drawString(x, base + 0.5 * mm * s, str(label)[:48])
 
+def _wrap_pdf_text(text, font, size, max_width, max_lines=3):
+    """Word-wrap for canvas text so long values stay inside the
+    letterhead blank area instead of running over the design."""
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    words = str(text or "").split()
+    if not words:
+        return [""]
+    lines, current = [], ""
+    for word in words:
+        trial = f"{current} {word}".strip()
+        if current and stringWidth(trial, font, size) > max_width:
+            lines.append(current)
+            current = word
+            if len(lines) >= max_lines:
+                break
+        else:
+            current = trial
+    if current and len(lines) < max_lines:
+        lines.append(current)
+    if len(lines) == max_lines and stringWidth(lines[-1], font, size) > max_width:
+        while lines[-1] and stringWidth(lines[-1] + "…", font, size) > max_width:
+            lines[-1] = lines[-1][:-1]
+        lines[-1] += "…"
+    return lines
+
 def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visit: Optional[dict], images: Optional[dict] = None, page_size=None) -> bytes:
     from reportlab.pdfgen import canvas
     from reportlab.lib import colors
     from reportlab.lib.units import mm
     images = images or {}
-    primary, accent, theme = _theme_for(clinic)
     pagesize = _document_page_size(clinic, page_size)
     width, height = pagesize
     s = width / 595.27  # scale vs A4 width; A5 layouts shrink proportionally
@@ -1053,16 +998,47 @@ def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visi
         margin, rmargin = om["left"], om["right"]
         if not bg.startswith(b"%PDF-"):
             _draw_background_image(c, bg, width, height)
-        y = height - om["top"]
+        # Baseline inset: title ascenders must stay below the top
+        # margin, not just the baseline.
+        y = height - om["top"] - 6 * mm * s
         sig_base = om["bottom"]
+        content_floor = om["bottom"] + 34 * mm * s
     else:
         y = _draw_letterhead_header(c, clinic, images, width, height, mm, s)
         sig_base = None
+        content_floor = (58 if images.get("footer") else 42) * mm * s
+    top_y = y
+
+    def table_header(yy):
+        c.setStrokeColor(colors.HexColor("#CBD5E1")); c.setLineWidth(0.7)
+        c.line(margin, yy + 5 * mm * s, width - rmargin, yy + 5 * mm * s)
+        c.line(margin, yy - 3 * mm * s, width - rmargin, yy - 3 * mm * s)
+        c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 10 * s + 1)
+        c.drawString(margin + 2 * mm * s, yy + 1 * mm * s, "Description")
+        c.drawRightString(width - rmargin - 2 * mm * s, yy + 1 * mm * s, "Amount (INR)")
+        return yy - 11 * mm * s
+
+    def new_page(with_table=True):
+        # Continuation page on the same letterhead sheet, content again
+        # inside the blank area — long bills never cross the footer.
+        if not bg:
+            _draw_letterhead_footer(c, clinic, images, width, mm, s)
+        c.showPage()
+        if bg and not bg.startswith(b"%PDF-"):
+            _draw_background_image(c, bg, width, height)
+        yy = top_y if bg else _draw_letterhead_header(c, clinic, images, width, height, mm, s)
+        c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 13 * s + 2)
+        c.drawString(margin, yy, "INVOICE (continued)")
+        c.setFont("Helvetica", 10 * s + 1)
+        c.drawRightString(width - rmargin, yy,
+                          f"Invoice #: {str(invoice.get('invoice_id',''))[-12:].upper()}")
+        yy -= 10 * mm * s
+        return table_header(yy) if with_table else yy
 
     c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 17 * s + 2)
     c.drawString(margin, y, "INVOICE")
     status = str(invoice.get("status", "unpaid")).upper()
-    c.setFillColor(colors.HexColor("#10B981" if status == "PAID" else "#F59E0B"))
+    c.setFillColor(colors.black)
     c.setFont("Helvetica-Bold", 11 * s + 1); c.drawRightString(width - rmargin, y, status)
     c.setFillColor(colors.black); c.setFont("Helvetica", 10 * s + 1)
     y -= 6 * mm * s
@@ -1077,35 +1053,39 @@ def _generate_invoice_pdf_bytes(invoice: dict, clinic: dict, patient: dict, visi
         y -= 5 * mm * s; c.drawString(margin, y, str(patient["phone"]))
 
     y -= 12 * mm * s
-    c.setFillColor(colors.HexColor("#F1F5F9")); c.rect(margin, y - 2 * mm * s, width - margin - rmargin, 8 * mm * s, fill=1, stroke=0)
-    c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 10 * s + 1)
-    c.drawString(margin + 2 * mm * s, y + 1 * mm * s, "Description")
-    c.drawRightString(width - rmargin - 2 * mm * s, y + 1 * mm * s, "Amount (INR)")
-    y -= 11 * mm * s; c.setFont("Helvetica", 10 * s + 1)
+    y = table_header(y)
     items = invoice.get("items") or []
-    if items:
-        for it in items[:14]:
-            desc = str(it.get("description") or it.get("name") or "Service")[:60]
+    if not items:
+        desc = "Consultation" + (f" - {visit['diagnosis']}" if visit and visit.get("diagnosis") else "")
+        items = [{"description": desc, "amount": invoice.get("amount") or 0}]
+    desc_width = width - margin - rmargin - 42 * mm * s
+    for it in items:
+        try:
             amt = float(it.get("amount") or it.get("total") or 0)
-            c.drawString(margin + 2 * mm * s, y, desc)
-            c.drawRightString(width - rmargin - 2 * mm * s, y, f"Rs {amt:.2f}")
-            y -= 6.5 * mm * s
-    else:
-        desc = "Consultation" + (f" - {str(visit['diagnosis'])[:50]}" if visit and visit.get("diagnosis") else "")
-        c.drawString(margin + 2 * mm * s, y, desc)
-        c.drawRightString(width - rmargin - 2 * mm * s, y, f"Rs {float(invoice.get('amount') or 0):.2f}")
-        y -= 6.5 * mm * s
+        except (TypeError, ValueError):
+            amt = 0.0
+        lines = _wrap_pdf_text(it.get("description") or it.get("name") or "Service",
+                               "Helvetica", 10 * s + 1, desc_width, max_lines=2)
+        if y - (len(lines) - 1) * 5 * mm * s < content_floor:
+            y = new_page()
+        c.setFont("Helvetica", 10 * s + 1); c.setFillColor(colors.black)
+        for i, line in enumerate(lines):
+            c.drawString(margin + 2 * mm * s, y - i * 5 * mm * s, line)
+        c.drawRightString(width - rmargin - 2 * mm * s, y, f"Rs {amt:.2f}")
+        y -= (6.5 + (len(lines) - 1) * 5) * mm * s
+    if y < content_floor:
+        y = new_page(with_table=False)
     y -= 8 * mm * s
     c.setStrokeColor(colors.HexColor("#E2E8F0")); c.line(margin, y + 7 * mm * s, width - rmargin, y + 7 * mm * s)
     c.setFont("Helvetica-Bold", 13 * s + 2); c.drawString(margin + 2 * mm * s, y, "Total")
-    c.setFillColor(colors.HexColor(primary))
+    c.setFillColor(colors.black)
     c.drawRightString(width - rmargin - 2 * mm * s, y, f"Rs {float(invoice.get('amount') or 0):.2f}")
     c.setFillColor(colors.black)
     if invoice.get("balance_due") is not None and status != "PAID":
         y -= 7 * mm * s; c.setFont("Helvetica-Bold", 10 * s + 1)
         c.drawString(margin + 2 * mm * s, y, "Balance due")
         c.drawRightString(width - rmargin - 2 * mm * s, y, f"Rs {float(invoice.get('balance_due') or 0):.2f}")
-    _draw_signature(c, clinic, images, width, mm, s, clinic.get("name") or "", "Authorised signatory",
+    _draw_signature(c, clinic, images, width, mm, s, "", "Authorised signatory",
                     base=sig_base, rmargin=rmargin)
     if not bg:
         _draw_letterhead_footer(c, clinic, images, width, mm, s)
@@ -1116,7 +1096,6 @@ def _generate_prescription_pdf_bytes(presc: dict, clinic: dict, patient: dict, d
     from reportlab.lib import colors
     from reportlab.lib.units import mm
     images = images or {}
-    primary, accent, theme = _theme_for(clinic)
     pagesize = _document_page_size(clinic, page_size)
     width, height = pagesize
     s = width / 595.27
@@ -1128,15 +1107,45 @@ def _generate_prescription_pdf_bytes(presc: dict, clinic: dict, patient: dict, d
         margin, rmargin = om["left"], om["right"]
         if not bg.startswith(b"%PDF-"):
             _draw_background_image(c, bg, width, height)
-        y = height - om["top"]
+        y = height - om["top"] - 7 * mm * s
         sig_base = om["bottom"]
         content_floor = om["bottom"] + 30 * mm * s
     else:
         y = _draw_letterhead_header(c, clinic, images, width, height, mm, s)
         sig_base = None
-        content_floor = 58 * mm * s
+        content_floor = (58 if images.get("footer") else 42) * mm * s
+    top_y = y
+    pw = width - margin - rmargin
+    cols = [margin + 2 * mm * s, margin + pw * 0.36, margin + pw * 0.55, margin + pw * 0.76]
 
-    c.setFillColor(colors.HexColor(primary)); c.setFont("Helvetica-Bold", 30 * s + 4)
+    def table_header(yy):
+        c.setStrokeColor(colors.HexColor("#CBD5E1")); c.setLineWidth(0.7)
+        c.line(margin, yy + 5 * mm * s, margin + pw, yy + 5 * mm * s)
+        c.line(margin, yy - 3 * mm * s, margin + pw, yy - 3 * mm * s)
+        c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 9.5 * s + 1)
+        for x, label in zip(cols, ("Medicine", "Dosage", "Frequency", "Duration")):
+            c.drawString(x, yy + 1 * mm * s, label)
+        return yy - 10 * mm * s
+
+    def new_page(with_table=True):
+        # Continuation page on the same letterhead sheet, inside the
+        # blank area — long prescriptions never cross the footer.
+        if not bg:
+            _draw_letterhead_footer(c, clinic, images, width, mm, s)
+        c.showPage()
+        if bg and not bg.startswith(b"%PDF-"):
+            _draw_background_image(c, bg, width, height)
+        yy = top_y if bg else _draw_letterhead_header(c, clinic, images, width, height, mm, s)
+        c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 16 * s + 2)
+        c.drawString(margin, yy - 4 * mm * s, "Rx")
+        c.setFillColor(colors.black); c.setFont("Helvetica", 10 * s + 1)
+        c.drawString(margin + 12 * mm * s, yy,
+                     f"Patient: {patient.get('name') or presc.get('patient_name') or ''} (continued)"[:60])
+        c.drawRightString(width - rmargin, yy, f"Date: {str(presc.get('date') or '')[:10]}")
+        yy -= 12 * mm * s
+        return table_header(yy) if with_table else yy
+
+    c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 30 * s + 4)
     c.drawString(margin, y - 6 * mm * s, "Rx")
     c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 11 * s + 1)
     px = margin + 18 * mm * s
@@ -1149,41 +1158,61 @@ def _generate_prescription_pdf_bytes(presc: dict, clinic: dict, patient: dict, d
     if bits: c.drawString(px, y - 5.5 * mm * s, " | ".join(bits))
     c.drawRightString(width - rmargin, y, f"Date: {str(presc.get('date') or '')[:10]}")
     y -= 18 * mm * s
-    if presc.get("diagnosis"):
-        c.setFont("Helvetica-Bold", 11 * s + 1); c.drawString(margin, y, "Diagnosis:")
-        c.setFont("Helvetica", 10 * s + 1); c.drawString(margin + 25 * mm * s, y, str(presc["diagnosis"])[:75])
-        y -= 9 * mm * s
-    # Medicine columns as fractions of printable width (fits A5 too)
-    pw = width - margin - rmargin
-    cols = [margin + 2 * mm * s, margin + pw * 0.36, margin + pw * 0.55, margin + pw * 0.76]
-    c.setFillColor(colors.HexColor("#F1F5F9")); c.rect(margin, y - 2 * mm * s, pw, 8 * mm * s, fill=1, stroke=0)
-    c.setFillColor(colors.black); c.setFont("Helvetica-Bold", 9.5 * s + 1)
-    for x, label in zip(cols, ("Medicine", "Dosage", "Frequency", "Duration")):
-        c.drawString(x, y + 1 * mm * s, label)
-    y -= 10 * mm * s; c.setFont("Helvetica", 9.5 * s + 1)
-    for med in (presc.get("medicines") or [])[:18]:
-        if y < content_floor: break
-        c.drawString(cols[0], y, str(med.get("name") or "")[:32])
+    for label, key in (("Diagnosis", "diagnosis"), ("Complaints", "complaints"),
+                       ("Vitals", "vitals_text"), ("Investigations", "investigations")):
+        if not presc.get(key):
+            continue
+        lines = _wrap_pdf_text(presc[key], "Helvetica", 10 * s + 1,
+                               pw - 28 * mm * s, max_lines=2)
+        if y - (len(lines) - 1) * 5 * mm * s < content_floor:
+            y = new_page(with_table=False)
+        c.setFillColor(colors.black)
+        c.setFont("Helvetica-Bold", 11 * s + 1); c.drawString(margin, y, f"{label}:")
+        c.setFont("Helvetica", 10 * s + 1)
+        for i, line in enumerate(lines):
+            c.drawString(margin + 28 * mm * s, y - i * 5 * mm * s, line)
+        y -= (8 + (len(lines) - 1) * 5) * mm * s
+    if y < content_floor + 12 * mm * s:
+        y = new_page(with_table=False)
+    y = table_header(y)
+    for med in (presc.get("medicines") or []):
+        name_lines = _wrap_pdf_text(med.get("name") or "", "Helvetica",
+                                    9.5 * s + 1, pw * 0.32, max_lines=2)
+        instr = (med.get("instructions") or "").strip()
+        needed = (6 + (len(name_lines) - 1) * 4.5 + (5 if instr else 0)) * mm * s
+        if y - needed < content_floor - 6 * mm * s:
+            y = new_page()
+        c.setFillColor(colors.black); c.setFont("Helvetica", 9.5 * s + 1)
+        for i, line in enumerate(name_lines):
+            c.drawString(cols[0], y - i * 4.5 * mm * s, line)
         c.drawString(cols[1], y, str(med.get("dosage") or "")[:18])
         c.drawString(cols[2], y, str(med.get("frequency") or "")[:16])
         c.drawString(cols[3], y, str(med.get("duration") or "")[:18])
-        y -= 6 * mm * s
-        if (med.get("instructions") or "").strip():
+        y -= (6 + (len(name_lines) - 1) * 4.5) * mm * s
+        if instr:
             c.setFillColor(colors.HexColor("#64748B")); c.setFont("Helvetica-Oblique", 8.5 * s + 1)
-            c.drawString(cols[0] + 2 * mm * s, y, f"- {str(med['instructions'])[:85]}")
+            c.drawString(cols[0] + 2 * mm * s, y, f"- {instr[:85]}")
             c.setFillColor(colors.black); c.setFont("Helvetica", 9.5 * s + 1); y -= 5 * mm * s
     extras = []
     if presc.get("advice"): extras.append(("Advice", presc["advice"]))
     if presc.get("notes"): extras.append(("Notes", presc["notes"]))
     if presc.get("follow_up_date"): extras.append(("Follow-up", presc["follow_up_date"]))
     for label, val in extras:
-        if y < content_floor: break
-        y -= 3 * mm * s; c.setFont("Helvetica-Bold", 9.5 * s + 1); c.drawString(margin, y, f"{label}:")
-        c.setFont("Helvetica", 9.5 * s + 1); c.drawString(margin + 22 * mm * s, y, str(val)[:90]); y -= 5 * mm * s
+        lines = _wrap_pdf_text(val, "Helvetica", 9.5 * s + 1,
+                               pw - 24 * mm * s, max_lines=3)
+        if y - 3 * mm * s - (len(lines) - 1) * 5 * mm * s < content_floor:
+            y = new_page(with_table=False)
+        y -= 3 * mm * s
+        c.setFillColor(colors.black)
+        c.setFont("Helvetica-Bold", 9.5 * s + 1); c.drawString(margin, y, f"{label}:")
+        c.setFont("Helvetica", 9.5 * s + 1)
+        for i, line in enumerate(lines):
+            c.drawString(margin + 24 * mm * s, y - i * 5 * mm * s, line)
+        y -= (5 + (len(lines) - 1) * 5) * mm * s
     sig_name = (doctor or {}).get("name") or presc.get("doctor_name") or "Doctor"
     if not str(sig_name).lower().startswith("dr"): sig_name = f"Dr. {sig_name}"
     sig_label = presc.get("doctor_signature") or (doctor or {}).get("signature") or ""
-    reg = presc.get("doctor_reg_no") or (doctor or {}).get("reg_no") or clinic.get("license_number") or ""
+    reg = presc.get("doctor_reg_no") or (doctor or {}).get("reg_no") or ""
     _draw_signature(c, clinic, images, width, mm, s, sig_name,
                     " | ".join(x for x in (str(sig_label), f"Reg: {reg}" if reg else "") if x),
                     base=sig_base, rmargin=rmargin)
@@ -1223,28 +1252,7 @@ async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_bil
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    # If clinic has uploaded a custom default invoice template, use it.
-    try:
-        from routes.templates import get_default_template_for, _load_template_bytes, build_invoice_context, _render_docx_bytes, _convert_docx_to_pdf
-        custom = await get_default_template_for(user["clinic_id"], "invoice") or await get_default_template_for(user["clinic_id"], "receipt")
-        if custom:
-            tpl_bytes = await _load_template_bytes(custom)
-            ctx = await build_invoice_context(invoice_id, user["clinic_id"])
-            docx_bytes = await asyncio.to_thread(_render_docx_bytes, tpl_bytes, ctx)
-            pdf_bytes = await asyncio.to_thread(_convert_docx_to_pdf, docx_bytes)
-            pdf_bytes = await with_letterhead_background(pdf_bytes, user["clinic_id"])
-            return StreamingResponse(
-                io.BytesIO(pdf_bytes),
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'attachment; filename=invoice-{invoice_id[-8:]}.pdf'},
-            )
-    except HTTPException as he:
-        # 503 = LibreOffice still installing → fall through to built-in ReportLab so users never see a hard error.
-        if he.status_code != 503:
-            raise
-        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for invoice {invoice_id}")
-    except Exception as e:
-        logger.warning(f"Custom invoice template render failed, falling back to built-in: {e}")
+    # Letterhead only: built-in document printed on the clinic letterhead.
 
     clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
@@ -1265,32 +1273,29 @@ def _hex_to_rgb(hex_str: str):
         h = "2563EB"
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
-def _generate_invoice_docx_bytes(invoice: dict, clinic: dict, patient: dict, visit: Optional[dict]) -> bytes:
+def _docx_add_uploaded_image(doc, data, width_cm=17.0):
+    """Embed an uploaded letterhead/signature image; ignore bad bytes."""
+    if not data or data.startswith(b"%PDF-"):
+        return False
+    try:
+        from docx.shared import Cm
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        para = doc.add_paragraph(); para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        para.add_run().add_picture(io.BytesIO(data), width=Cm(width_cm))
+        return True
+    except Exception:
+        return False
+
+def _generate_invoice_docx_bytes(invoice: dict, clinic: dict, patient: dict, visit: Optional[dict], images: Optional[dict] = None) -> bytes:
     from docx import Document
     from docx.shared import Pt, RGBColor, Cm
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-    primary_hex = clinic.get("primary_color") or "#2563EB"
-    r, g, b = _hex_to_rgb(primary_hex)
+    images = images or {}
     doc = Document()
     for sec in doc.sections:
         sec.top_margin = Cm(1.5); sec.bottom_margin = Cm(1.5)
         sec.left_margin = Cm(2); sec.right_margin = Cm(2)
-
-    # Clinic name heading
-    title = doc.add_paragraph()
-    run = title.add_run(clinic.get("name", "Clinic"))
-    run.bold = True; run.font.size = Pt(22)
-    run.font.color.rgb = RGBColor(r, g, b)
-
-    if clinic.get("address"):
-        p = doc.add_paragraph(); p.add_run(clinic["address"]).font.size = Pt(9)
-    meta_bits = []
-    if clinic.get("phone"): meta_bits.append(f"Phone: {clinic['phone']}")
-    if clinic.get("gstin"): meta_bits.append(f"GSTIN: {clinic['gstin']}")
-    if meta_bits:
-        p = doc.add_paragraph(); p.add_run(" | ".join(meta_bits)).font.size = Pt(9)
-
-    doc.add_paragraph()
+    # Uploaded letterhead only; otherwise plain invoice details.
+    _docx_add_uploaded_image(doc, images.get("header"))
 
     # Invoice header row
     hdr = doc.add_paragraph()
@@ -1302,7 +1307,6 @@ def _generate_invoice_docx_bytes(invoice: dict, clinic: dict, patient: dict, vis
         info.add_run(f"Date: {invoice['created_at'][:10]}\n").font.size = Pt(10)
     status_run = info.add_run(f"Status: {invoice.get('status','unpaid').upper()}")
     status_run.bold = True; status_run.font.size = Pt(11)
-    status_run.font.color.rgb = RGBColor(0x10, 0xB9, 0x81) if invoice.get("status") == "paid" else RGBColor(0xF5, 0x9E, 0x0B)
 
     # Bill to
     doc.add_paragraph()
@@ -1335,44 +1339,26 @@ def _generate_invoice_docx_bytes(invoice: dict, clinic: dict, patient: dict, vis
     tr1 = total.add_run("Total: "); tr1.bold = True; tr1.font.size = Pt(14)
     tr2 = total.add_run(f"Rs {invoice['amount']:.2f}")
     tr2.bold = True; tr2.font.size = Pt(14)
-    tr2.font.color.rgb = RGBColor(r, g, b)
-
-    # Footer
     doc.add_paragraph()
-    foot = doc.add_paragraph()
-    foot_run = foot.add_run(f"Generated by HeDesk - {clinic.get('name', '')}")
-    foot_run.italic = True; foot_run.font.size = Pt(9)
-    foot_run.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
-    if clinic.get("license_number"):
-        p = doc.add_paragraph(); r2 = p.add_run(f"License: {clinic['license_number']}")
-        r2.italic = True; r2.font.size = Pt(9); r2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
-    if clinic.get("tagline"):
-        p = doc.add_paragraph(); r2 = p.add_run(clinic["tagline"])
-        r2.italic = True; r2.font.size = Pt(9); r2.font.color.rgb = RGBColor(0x94, 0xA3, 0xB8)
+    _docx_add_uploaded_image(doc, images.get("signature"), width_cm=4.5)
+    p = doc.add_paragraph(); p.add_run("Authorised signatory").font.size = Pt(9)
+    _docx_add_uploaded_image(doc, images.get("footer"))
 
     buf = io.BytesIO(); doc.save(buf); buf.seek(0); return buf.read()
 
-def _generate_prescription_docx_bytes(presc: dict, clinic: dict, patient: dict, doctor: Optional[dict]) -> bytes:
+def _generate_prescription_docx_bytes(presc: dict, clinic: dict, patient: dict, doctor: Optional[dict], images: Optional[dict] = None) -> bytes:
     from docx import Document
     from docx.shared import Pt, RGBColor, Cm
-    primary_hex = clinic.get("primary_color") or "#2563EB"
-    r, g, b = _hex_to_rgb(primary_hex)
+    images = images or {}
     doc = Document()
     for sec in doc.sections:
         sec.top_margin = Cm(1.5); sec.bottom_margin = Cm(1.5)
         sec.left_margin = Cm(2); sec.right_margin = Cm(2)
-
-    title = doc.add_paragraph()
-    run = title.add_run(clinic.get("name", "Clinic"))
-    run.bold = True; run.font.size = Pt(22)
-    run.font.color.rgb = RGBColor(r, g, b)
-    if clinic.get("address"):
-        p = doc.add_paragraph(); p.add_run(clinic["address"]).font.size = Pt(9)
-    doc.add_paragraph()
-
+    # Uploaded letterhead only; otherwise plain prescription details.
+    _docx_add_uploaded_image(doc, images.get("header"))
     rx = doc.add_paragraph()
     rx_run = rx.add_run("Rx")
-    rx_run.bold = True; rx_run.font.size = Pt(36); rx_run.font.color.rgb = RGBColor(r, g, b)
+    rx_run.bold = True; rx_run.font.size = Pt(36)
 
     # Patient block
     info = doc.add_paragraph()
@@ -1424,13 +1410,16 @@ def _generate_prescription_docx_bytes(presc: dict, clinic: dict, patient: dict, 
     # Signature
     doc.add_paragraph()
     doc.add_paragraph()
+    _docx_add_uploaded_image(doc, images.get("signature"), width_cm=4.5)
     sig = doc.add_paragraph()
     sig_name = (doctor or {}).get("name") or presc.get("doctor_name") or "Doctor"
     sig.add_run("_" * 30 + "\n").font.size = Pt(9)
     sig_run = sig.add_run(f"Dr. {sig_name}" if not sig_name.lower().startswith("dr") else sig_name)
-    sig_run.font.size = Pt(10); sig_run.font.color.rgb = RGBColor(0x64, 0x74, 0x8B)
-    if clinic.get("license_number"):
-        sig.add_run(f"\nLicense: {clinic['license_number']}").font.size = Pt(9)
+    sig_run.font.size = Pt(10)
+    reg = presc.get("doctor_reg_no") or (doctor or {}).get("reg_no") or ""
+    if reg:
+        sig.add_run(f"\nReg: {reg}").font.size = Pt(9)
+    _docx_add_uploaded_image(doc, images.get("footer"))
 
     buf = io.BytesIO(); doc.save(buf); buf.seek(0); return buf.read()
 
@@ -1442,7 +1431,8 @@ async def download_invoice_docx(invoice_id: str, user: dict = Depends(require_bi
     clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
     visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
-    data = await asyncio.to_thread(_generate_invoice_docx_bytes, inv, clinic, patient, visit)
+    images = await _load_letterhead_images(clinic)
+    data = await asyncio.to_thread(_generate_invoice_docx_bytes, inv, clinic, patient, visit, images)
     return StreamingResponse(
         io.BytesIO(data),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1459,7 +1449,8 @@ async def download_prescription_docx(prescription_id: str, user: dict = Depends(
     doctor = None
     if presc.get("doctor_id"):
         doctor = await db.users.find_one({"user_id": presc["doctor_id"]}, {"_id": 0, "password_hash": 0})
-    data = await asyncio.to_thread(_generate_prescription_docx_bytes, presc, clinic, patient, doctor)
+    images = await _load_letterhead_images(clinic)
+    data = await asyncio.to_thread(_generate_prescription_docx_bytes, presc, clinic, patient, doctor, images)
     return StreamingResponse(
         io.BytesIO(data),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1472,27 +1463,7 @@ async def public_invoice_pdf(token: str):
     if not inv:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    # Same clinic-scoped custom template flow as the authed endpoint.
-    try:
-        from routes.templates import get_default_template_for, _load_template_bytes, build_invoice_context, _render_docx_bytes, _convert_docx_to_pdf
-        custom = await get_default_template_for(inv["clinic_id"], "invoice") or await get_default_template_for(inv["clinic_id"], "receipt")
-        if custom:
-            tpl_bytes = await _load_template_bytes(custom)
-            ctx = await build_invoice_context(inv["invoice_id"], inv["clinic_id"])
-            docx_bytes = await asyncio.to_thread(_render_docx_bytes, tpl_bytes, ctx)
-            pdf_bytes = await asyncio.to_thread(_convert_docx_to_pdf, docx_bytes)
-            pdf_bytes = await with_letterhead_background(pdf_bytes, inv["clinic_id"])
-            return StreamingResponse(
-                io.BytesIO(pdf_bytes),
-                media_type="application/pdf",
-                headers={"Content-Disposition": f'inline; filename=invoice-{inv["invoice_id"][-8:]}.pdf'},
-            )
-    except HTTPException as he:
-        if he.status_code != 503:
-            raise
-        logger.warning(f"LibreOffice not ready, serving built-in ReportLab PDF for shared invoice {inv['invoice_id']}")
-    except Exception as e:
-        logger.warning(f"Custom invoice template render failed, falling back to built-in: {e}")
+    # Letterhead only: built-in document printed on the clinic letterhead.
 
     clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
