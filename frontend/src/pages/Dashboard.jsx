@@ -82,6 +82,7 @@ export default function Dashboard() {
   const [data, setData] = useState(null);
   const [queue, setQueue] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [clinicName, setClinicName] = useState("our clinic");
 
   useEffect(() => {
@@ -90,11 +91,28 @@ export default function Dashboard() {
 
   const load = async () => {
     setLoading(true);
+    setError(null);
     try {
       const { data } = await api.get("/dashboard/summary");
-      setData(data);
+      // Normalise: a partial/old payload must not crash the page
+      // (missing arrays used to throw on .length/.map after load).
+      setData({
+        today_appointments: [],
+        today_appointments_count: 0,
+        total_patients: 0,
+        recent_patients: [],
+        upcoming_appointments: [],
+        revenue_total: 0,
+        onboarding: {},
+        ...(data || {}),
+      });
     } catch (e) {
       console.error(e);
+      setError(
+        e.code === "ECONNABORTED"
+          ? "Dashboard took too long to load. Check your connection and retry."
+          : e.response?.data?.detail || "Could not load the dashboard. Please retry."
+      );
     } finally {
       setLoading(false);
     }
@@ -129,10 +147,27 @@ export default function Dashboard() {
     openWhatsApp(apt.patient_phone, msg);
   };
 
-  if (loading || !data) {
+  // Only spin while actually loading. On error (or empty payload)
+  // show a retry card — `loading || !data` spun forever after any
+  // failed /dashboard/summary request.
+  if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-[60vh]">
+      <div className="flex items-center justify-center min-h-[60vh]" data-testid="dashboard-loading">
         <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+      </div>
+    );
+  }
+  if (!data) {
+    return (
+      <div className="p-6 lg:p-10 max-w-xl mx-auto" data-testid="dashboard-error">
+        <Card className="border-red-200 bg-red-50">
+          <CardContent className="p-6 text-center space-y-3">
+            <p className="text-sm text-red-800">{error || "Could not load the dashboard."}</p>
+            <Button onClick={() => { load(); loadQueue(); }} data-testid="dashboard-retry-btn">
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
       </div>
     );
   }
@@ -280,7 +315,7 @@ export default function Dashboard() {
         <StatCard
           icon={Clock}
           label="Upcoming"
-          value={data.upcoming_appointments.length}
+          value={(data.upcoming_appointments || []).length}
           sub="In next days"
           accent="amber"
           testid="stat-upcoming"
@@ -345,14 +380,14 @@ export default function Dashboard() {
             </Link>
           </CardHeader>
           <CardContent>
-            {data.today_appointments.length === 0 ? (
+            {(data.today_appointments || []).length === 0 ? (
               <div className="text-center py-12 text-slate-500">
                 <Calendar className="w-10 h-10 mx-auto mb-3 text-slate-300" />
                 <p className="text-sm">No appointments scheduled today.</p>
               </div>
             ) : (
               <div className="space-y-2">
-                {data.today_appointments.map((apt) => (
+                {(data.today_appointments || []).map((apt) => (
                   <div
                     key={apt.appointment_id}
                     className="flex items-center gap-4 p-4 rounded-lg border border-slate-200 hover:border-blue-200 hover:bg-blue-50/30 transition-all"
@@ -367,7 +402,7 @@ export default function Dashboard() {
                       <div className="text-xs text-slate-500 truncate">{apt.reason || "Consultation"}</div>
                     </div>
                     <Badge variant="outline" className={statusColors[apt.status]}>
-                      {apt.status.replace("_", " ")}
+                      {(apt.status || "scheduled").replace("_", " ")}
                     </Badge>
                     <Button
                       size="sm"
@@ -397,14 +432,14 @@ export default function Dashboard() {
             </Link>
           </CardHeader>
           <CardContent>
-            {data.recent_patients.length === 0 ? (
+            {(data.recent_patients || []).length === 0 ? (
               <div className="text-center py-12 text-slate-500">
                 <Users className="w-10 h-10 mx-auto mb-3 text-slate-300" />
                 <p className="text-sm">No patients yet.</p>
               </div>
             ) : (
               <div className="space-y-1">
-                {data.recent_patients.map((p) => (
+                {(data.recent_patients || []).map((p) => (
                   <Link
                     key={p.patient_id}
                     to={`/patients/${p.patient_id}`}
@@ -412,7 +447,7 @@ export default function Dashboard() {
                     data-testid={`recent-patient-${p.patient_id}`}
                   >
                     <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-500 to-sky-400 text-white flex items-center justify-center text-sm font-semibold">
-                      {p.name.charAt(0)}
+                      {(p.name || "?").charAt(0)}
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="font-medium text-sm text-slate-900 truncate">{p.name}</div>

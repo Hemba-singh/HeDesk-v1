@@ -20,8 +20,6 @@ import {
   Search,
   ChevronUp,
   Pill,
-  Building2,
-  UserPlus,
   Stethoscope,
   BedDouble,
   HeartPulse,
@@ -36,7 +34,6 @@ import {
   PlayCircle,
   Mail,
   Home,
-  Waypoints,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import SearchPalette from "./SearchPalette";
@@ -55,7 +52,6 @@ const ALL_NAV = [
   { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor", "accountant"] },
   { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
   { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
-  { to: "/hospital", label: "Hospital", icon: Building2, testid: "nav-hospital", roles: ["admin", "doctor", "receptionist"] },
 ];
 
 // Account-level links, shown inside the expandable profile menu at the bottom of the sidebar
@@ -68,7 +64,7 @@ const PROFILE_NAV = [
 // Hospital accounts get a separate enterprise HMS platform: every module
 // is a tab of /hospital. Clinic screens (appointments/queue/patients/
 // schedules/clinic pharmacy/clinic settings) are NOT in hospital nav.
-// Clinic accounts keep ALL_NAV exactly as before.
+// Clinic accounts get ALL_NAV (clinic only, no Hospital tab).
 const HOSPITAL_ROLES = ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"];
 const HOSPITAL_NAV = [
   { to: "/hospital?tab=home", label: "Dashboard", icon: Home, testid: "nav-hospital-home", roles: HOSPITAL_ROLES },
@@ -133,7 +129,7 @@ export default function AppLayout({ children }) {
     location.pathname === "/hospital" ||
     location.pathname.startsWith("/hospital/");
   // Hospital accounts get the separate HMS platform (HOSPITAL_NAV).
-  // Clinic accounts keep the exact existing nav (Hospital = upsell).
+  // Clinic accounts get clinic nav only — no Hospital tab (separate product).
   const orderedNav = isHospital ? HOSPITAL_NAV : ALL_NAV;
 
   // NavLink's built-in active check ignores the query string, so every
@@ -181,7 +177,7 @@ export default function AppLayout({ children }) {
   // /hospital: Hospital.jsx owns Ctrl/Cmd+K there (patient palette),
   // so only one search opens per keypress.
   useEffect(() => {
-    if (onHospitalPage) {
+    if (onHospitalPage || isHospital) {
       setSearchOpen(false);
       return;
     }
@@ -194,7 +190,7 @@ export default function AppLayout({ children }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onHospitalPage]);
+  }, [onHospitalPage, isHospital]);
 
   const Sidebar = (
     <aside
@@ -224,7 +220,7 @@ export default function AppLayout({ children }) {
       <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-0.5">
         {/* Global search trigger (clinic palette; /hospital has its
             own Search patient button + Ctrl+K palette) */}
-        {!onHospitalPage && (
+        {!onHospitalPage && !isHospital && (
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
@@ -389,10 +385,10 @@ export default function AppLayout({ children }) {
         {children}
       </main>
 
-      {!onHospitalPage && (
+      {!onHospitalPage && !isHospital && (
         <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
       )}
-      <ProductTour open={tourOpen} accountType={user?.account_type} onClose={closeTour} />
+      <ProductTour open={tourOpen} accountType={user?.account_type} role={user?.role} onClose={closeTour} />
       <FloatingActionButton />
     </div>
   );

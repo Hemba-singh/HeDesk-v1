@@ -6,6 +6,9 @@ export const API = `${BACKEND_URL}/api`;
 export const api = axios.create({
   baseURL: API,
   withCredentials: true,
+  // Never spin forever on a hung/slow backend: fail so pages can
+  // show an error + retry instead of an endless loader.
+  timeout: 20000,
 });
 
 // 402 = Payment Required: read-only grace (trial ended) or locked plan feature.
@@ -30,6 +33,7 @@ let padminToken = null;
 export const padminApi = axios.create({
   baseURL: API,
   withCredentials: true,
+  timeout: 20000,
 });
 
 padminApi.interceptors.request.use((config) => {

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
+import { useAuth } from "../contexts/AuthContext";
 import {
   Dialog,
   DialogContent,
@@ -10,16 +11,17 @@ import {
 } from "lucide-react";
 
 const GROUPS = [
-  { key: "patients", label: "Patients", icon: Users, route: (r) => `/patients/${r.patient_id}`, render: (r) => ({ title: r.name, sub: `${r.age || "?"}y · ${r.gender || "?"} · ${r.phone || ""}` }) },
-  { key: "doctors", label: "Doctors", icon: Stethoscope, route: () => `/team`, render: (r) => ({ title: r.name, sub: `${r.role} · ${r.email}` }) },
-  { key: "staff", label: "Staff", icon: UsersRound, route: () => `/team`, render: (r) => ({ title: r.name, sub: `${r.role} · ${r.email}` }) },
-  { key: "appointments", label: "Appointments", icon: Calendar, route: () => `/appointments`, render: (r) => ({ title: r.patient_name, sub: `${r.date_time?.slice(0, 16)?.replace("T", " ") || ""} · Dr. ${r.doctor_name || ""} · ${r.status}` }) },
-  { key: "prescriptions", label: "Prescriptions", icon: FileText, route: () => `/patients`, render: (r) => ({ title: r.patient_name, sub: `${r.diagnosis || "—"} · ${(r.date || "").slice(0, 10)}` }) },
-  { key: "invoices", label: "Invoices", icon: Receipt, route: () => `/billing`, render: (r) => ({ title: r.patient_name, sub: `₹${r.amount} · ${r.status}` }) },
-  { key: "payments", label: "Payments", icon: CreditCard, route: () => `/billing`, render: (r) => ({ title: r.plan_id?.toUpperCase() || "Payment", sub: `${r.status} · ₹${r.amount}` }) },
+  { key: "patients", roles: ["admin","doctor","receptionist","nurse","lab_tech","pharmacist"], label: "Patients", icon: Users, route: (r) => `/patients/${r.patient_id}`, render: (r) => ({ title: r.name, sub: `${r.age || "?"}y · ${r.gender || "?"} · ${r.phone || ""}` }) },
+  { key: "doctors", roles: ["admin","doctor"], label: "Doctors", icon: Stethoscope, route: () => `/team`, render: (r) => ({ title: r.name, sub: `${r.role} · ${r.email}` }) },
+  { key: "staff", roles: ["admin","doctor"], label: "Staff", icon: UsersRound, route: () => `/team`, render: (r) => ({ title: r.name, sub: `${r.role} · ${r.email}` }) },
+  { key: "appointments", roles: ["admin","doctor","receptionist"], label: "Appointments", icon: Calendar, route: () => `/appointments`, render: (r) => ({ title: r.patient_name, sub: `${r.date_time?.slice(0, 16)?.replace("T", " ") || ""} · Dr. ${r.doctor_name || ""} · ${r.status}` }) },
+  { key: "prescriptions", roles: ["admin","doctor","receptionist","nurse","lab_tech","pharmacist"], label: "Prescriptions", icon: FileText, route: () => `/patients`, render: (r) => ({ title: r.patient_name, sub: `${r.diagnosis || "—"} · ${(r.date || "").slice(0, 10)}` }) },
+  { key: "invoices", roles: ["admin","doctor","receptionist","accountant"], label: "Invoices", icon: Receipt, route: () => `/billing`, render: (r) => ({ title: r.patient_name, sub: `₹${r.amount} · ${r.status}` }) },
+  { key: "payments", roles: ["admin","doctor","receptionist","accountant"], label: "Payments", icon: CreditCard, route: () => `/billing`, render: (r) => ({ title: r.plan_id?.toUpperCase() || "Payment", sub: `${r.status} · ₹${r.amount}` }) },
 ];
 
 export default function SearchPalette({ open, onOpenChange }) {
+  const { user } = useAuth();
   const [q, setQ] = useState("");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -96,7 +98,7 @@ export default function SearchPalette({ open, onOpenChange }) {
               No results for &ldquo;{q}&rdquo;
             </div>
           )}
-          {data && totalCount > 0 && GROUPS.map((g) => {
+          {data && totalCount > 0 && GROUPS.filter((g) => !user?.role || g.roles.includes(user.role)).map((g) => {
             const items = data.results[g.key] || [];
             if (items.length === 0) return null;
             const Icon = g.icon;

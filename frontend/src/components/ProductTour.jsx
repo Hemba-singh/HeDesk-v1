@@ -22,28 +22,40 @@ export const CLINIC_STEPS = [
 ];
 
 export const HOSPITAL_STEPS = [
-  { route: "/hospital", target: "tour-ward", title: "1. Add a ward",
+  { route: "/hospital?tab=ipd", target: "tour-ward", title: "1. Add a ward",
     body: "Create your wards first — General, ICU, Maternity, whatever you run." },
-  { route: "/hospital", target: "tour-bed", title: "2. Add beds",
+  { route: "/hospital?tab=ipd", target: "tour-bed", title: "2. Add beds",
     body: "Add each bed with its daily rate. The bed board always shows what is free and what is occupied." },
-  { route: "/hospital", target: "tour-admit", title: "3. Admit a patient",
+  { route: "/hospital?tab=ipd", target: "tour-admit", title: "3. Admit a patient",
     body: "Search the patient by name or phone, pick a free bed, add the diagnosis. Admission done." },
-  { route: "/hospital", target: "tour-admissions", title: "4. Deposit & IPD bill",
+  { route: "/hospital?tab=ipd", target: "tour-admissions", title: "4. Deposit & IPD bill",
     body: "Take an admission deposit, add charges as they happen, and the IPD bill keeps the balance ready." },
-  { route: "/hospital", target: "tour-admissions", title: "5. Discharge",
+  { route: "/hospital?tab=ipd", target: "tour-admissions", title: "5. Discharge",
     body: "Write the discharge summary and tap Discharge — the bed frees up instantly. That's it, you're ready!" },
 ];
 
-export default function ProductTour({ open, accountType, onClose }) {
+const STEP_ROLES = {
+  "/patients": ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"],
+  "/appointments": ["admin", "doctor", "receptionist"],
+  "/queue": ["admin", "doctor", "receptionist", "nurse"],
+  "/billing": ["admin", "doctor", "receptionist", "accountant"],
+  "/hospital?tab=ipd": ["admin", "doctor", "receptionist", "nurse", "accountant"],
+};
+
+export default function ProductTour({ open, accountType, role, onClose }) {
   const navigate = useNavigate();
-  const steps = accountType === "hospital" ? HOSPITAL_STEPS : CLINIC_STEPS;
+  const allSteps = accountType === "hospital" ? HOSPITAL_STEPS : CLINIC_STEPS;
+  // Only steps this role can actually open (no RoleGuard bounces).
+  const steps = allSteps.filter(
+    (st) => !role || (STEP_ROLES[st.route] || []).includes(role));
+  const safeSteps = steps.length ? steps : allSteps.slice(0, 1);
   const [i, setI] = useState(0);
 
   useEffect(() => { if (open) setI(0); }, [open ]);
 
   useEffect(() => {
     if (!open) return;
-    const step = steps[i];
+    const step = safeSteps[Math.min(i, safeSteps.length - 1)];
     navigate(step.route);
     // Highlight the target (nav item or hospital card) after route renders.
     const t = setTimeout(() => {
@@ -68,16 +80,16 @@ export default function ProductTour({ open, accountType, onClose }) {
     if (!open) return;
     const onKey = (e) => {
       if (e.key === "Escape") onClose();
-      if (e.key === "ArrowRight") setI((v) => Math.min(v + 1, steps.length - 1));
+      if (e.key === "ArrowRight") setI((v) => Math.min(v + 1, safeSteps.length - 1));
       if (e.key === "ArrowLeft") setI((v) => Math.max(v - 1, 0));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose, steps.length]);
+  }, [open, onClose, safeSteps.length]);
 
   if (!open) return null;
-  const step = steps[i];
-  const last = i === steps.length - 1;
+  const step = safeSteps[Math.min(i, safeSteps.length - 1)];
+  const last = i >= safeSteps.length - 1;
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-50 flex justify-center p-4 pointer-events-none"
@@ -85,7 +97,7 @@ export default function ProductTour({ open, accountType, onClose }) {
       <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-blue-200 bg-white shadow-2xl p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="text-xs font-semibold uppercase tracking-wider text-blue-600">
-            {accountType === "hospital" ? "Hospital tour" : "Clinic tour"} · {i + 1} of {steps.length}
+            {accountType === "hospital" ? "Hospital tour" : "Clinic tour"} · {Math.min(i + 1, safeSteps.length)} of {safeSteps.length}
           </div>
           <button type="button" onClick={onClose} title="Skip tour" aria-label="Skip tour"
                   className="text-slate-400 hover:text-slate-700" data-testid="tour-skip-x">
@@ -95,7 +107,7 @@ export default function ProductTour({ open, accountType, onClose }) {
         <h3 className="text-lg font-bold text-slate-900 mt-1">{step.title}</h3>
         <p className="text-sm text-slate-600 mt-1">{step.body}</p>
         <div className="flex items-center gap-1.5 mt-4" aria-hidden="true">
-          {steps.map((s, idx) => (
+          {safeSteps.map((s, idx) => (
             <span key={s.title} className={`h-1.5 rounded-full ${idx <= i ? "w-6 bg-blue-600" : "w-3 bg-slate-200"}`} />
           ))}
         </div>

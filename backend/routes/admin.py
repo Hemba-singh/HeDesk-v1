@@ -125,50 +125,53 @@ async def admin_update_plan(clinic_id: str, plan: str = Query(...), user: dict =
 # ----------------------- Dashboard -----------------------
 @api_router.get("/dashboard/summary")
 async def dashboard_summary(user: dict = Depends(get_current_user)):
-    today = datetime.now(timezone.utc).date()
-    start = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).isoformat()
-    end = datetime.combine(today, datetime.max.time(), tzinfo=timezone.utc).isoformat()
+    # Clinic "today" is India time, not UTC (UTC date is yesterday
+    # until 05:30 IST, so early-morning dashboards showed wrong day).
+    # Appointment date_time is stored as a naive local ISO string,
+    # so compare with naive IST day bounds (same as queue/today).
+    ist = timezone(timedelta(hours=5, minutes=30))
+    today = datetime.now(ist).date().isoformat()
+    start, end = f"{today}T00:00:00", f"{today}T23:59:59.999999"
+    cf = clinic_filter(user)
 
-    today_appts = await db.appointments.find({
-        "clinic_id": user["clinic_id"],
-        "date_time": {"$gte": start, "$lte": end},
-    }, {"_id": 0}).sort("date_time", 1).to_list(200)
-
-    upcoming = await db.appointments.find({
-        "clinic_id": user["clinic_id"],
-        "date_time": {"$gt": end},
-        "status": "scheduled",
-    }, {"_id": 0}).sort("date_time", 1).limit(5).to_list(5)
-
-    total_patients = await db.patients.count_documents(clinic_filter(user))
-    recent_patients = await db.patients.find(clinic_filter(user), {"_id": 0}).sort("created_at", -1).limit(5).to_list(5)
-
-    # Aggregation: sum paid invoices only (no in-memory scan)
     rev_pipeline = [
-        {"$match": {**clinic_filter(user), "status": "paid"}},
+        {"$match": {**cf, "status": "paid"}},
         {"$group": {"_id": None, "total": {"$sum": "$amount"}}},
     ]
-    rev_result = await db.invoices.aggregate(rev_pipeline).to_list(1)
-    paid_total = rev_result[0]["total"] if rev_result else 0
-
-    # Onboarding checklist: real detection for every step (incl. past
-    # appointments and ₹0 bills, which the old revenue/today checks missed).
-    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
-    onboarding = {
-        "patient": total_patients > 0,
-        "appointment": await db.appointments.count_documents(clinic_filter(user)) > 0,
-        "bill": await db.invoices.count_documents(clinic_filter(user)) > 0,
-        "timings": await db.doctor_schedules.count_documents(clinic_filter(user)) > 0,
-        "booking_link": bool(clinic.get("booking_link_shared_at")),
-    }
-
+    # All independent queries in parallel: 9 sequential round-trips
+    # made the dashboard feel stuck on slow connections.
+    (today_appts, upcoming, total_patients, recent_patients,
+     rev_result, clinic, appt_count, bill_count, sched_count) = await asyncio.gather(
+        db.appointments.find(
+            {"clinic_id": user["clinic_id"],
+             "date_time": {"$gte": start, "$lte": end}},
+            {"_id": 0}).sort("date_time", 1).to_list(200),
+        db.appointments.find(
+            {"clinic_id": user["clinic_id"],
+             "date_time": {"$gt": end}, "status": "scheduled"},
+            {"_id": 0}).sort("date_time", 1).limit(5).to_list(5),
+        db.patients.count_documents(cf),
+        db.patients.find(cf, {"_id": 0}).sort("created_at", -1).limit(5).to_list(5),
+        db.invoices.aggregate(rev_pipeline).to_list(1),
+        db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}),
+        db.appointments.count_documents(cf),
+        db.invoices.count_documents(cf),
+        db.doctor_schedules.count_documents(cf),
+    )
+    clinic = clinic or {}
     return {
         "today_appointments": today_appts,
         "today_appointments_count": len(today_appts),
         "total_patients": total_patients,
         "recent_patients": recent_patients,
         "upcoming_appointments": upcoming,
-        "revenue_total": paid_total,
-        "onboarding": onboarding,
+        "revenue_total": rev_result[0]["total"] if rev_result else 0,
+        "onboarding": {
+            "patient": total_patients > 0,
+            "appointment": appt_count > 0,
+            "bill": bill_count > 0,
+            "timings": sched_count > 0,
+            "booking_link": bool(clinic.get("booking_link_shared_at")),
+        },
     }
 

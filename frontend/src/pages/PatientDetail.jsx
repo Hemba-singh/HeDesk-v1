@@ -70,6 +70,7 @@ export default function PatientDetail() {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [editOpen, setEditOpen] = useState(false);
   const [visitOpen, setVisitOpen] = useState(false);
   const [rxDialogOpen, setRxDialogOpen] = useState(false);
@@ -140,12 +141,19 @@ export default function PatientDetail() {
 
   const load = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const { data } = await api.get(`/patients/${id}`);
       setData(data);
     } catch (e) {
-      toast.error("Patient not found");
-      navigate("/patients");
+      if (e.response?.status === 404) {
+        toast.error("Patient not found");
+        navigate("/patients");
+      } else {
+        // Network/timeout/server error: stay and offer retry instead
+        // of bouncing to the list or spinning forever.
+        setLoadError(e.response?.data?.detail || "Could not load this patient. Please retry.");
+      }
     } finally {
       setLoading(false);
     }
@@ -164,15 +172,23 @@ export default function PatientDetail() {
     }
   };
 
-  if (loading || !data) {
+  if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[60vh]">
         <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
       </div>
     );
   }
+  if (!data) {
+    return (
+      <div className="p-6 lg:p-10 max-w-xl mx-auto text-center space-y-3" data-testid="patient-detail-error">
+        <p className="text-sm text-red-800">{loadError || "Could not load this patient."}</p>
+        <button type="button" onClick={load} className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium" data-testid="patient-detail-retry-btn">Retry</button>
+      </div>
+    );
+  }
 
-  const { patient, visits, prescriptions = [] } = data;
+  const { patient, visits = [], prescriptions = [] } = data;
 
   const openRxView = (rx) => {
     setSelectedRx(rx);

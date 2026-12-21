@@ -49,6 +49,7 @@ import BlogPost from "./pages/blog/BlogPost";
 // somewhere it CAN use instead of bouncing to a dashboard it also
 // cannot open (pharmacist -> Pharmacy, accountant -> Billing, ...).
 export function roleHome(user) {
+  if (user?.role === "super_admin") return "/admin";
   if (user?.account_type === "hospital") return "/hospital";
   switch (user?.role) {
     case "pharmacist": return "/pharmacy";
@@ -63,8 +64,17 @@ export function roleHome(user) {
 // can see must open, and no role lands on a dead-end screen.
 // `hospitalAllow` applies instead of `allow` for hospital accounts
 // (their staff roles use the /hospital platform, not clinic screens).
-function RoleGuard({ children, allow, hospitalAllow }) {
+function RoleGuard({ children, allow, hospitalAllow, hospitalOk }) {
   const { user } = useAuth();
+  // Clinic/hospital separation: hospital accounts use /hospital (plus
+  // shared Team/Subscription marked hospitalOk); clinic accounts
+  // never open the hospital platform.
+  if (user?.account_type === "hospital" && !hospitalAllow && !hospitalOk) {
+    return <Navigate to="/hospital" replace />;
+  }
+  if (user && user.account_type !== "hospital" && hospitalAllow) {
+    return <Navigate to={roleHome(user)} replace />;
+  }
   const allowed =
     user?.account_type === "hospital" && hospitalAllow ? hospitalAllow : allow;
   if (user && allowed && !allowed.includes(user.role)) {
@@ -99,6 +109,7 @@ function AppRouter() {
     const privatePaths = [
       "/dashboard", "/appointments", "/patients", "/billing", "/team",
       "/schedules", "/reports", "/queue", "/pharmacy", "/settings", "/admin",
+      "/hospital", "/follow-ups", "/packages",
       "/post-login",
     ];
     const privateRoute = privatePaths.some((path) =>
@@ -232,7 +243,7 @@ function AppRouter() {
         path="/billing/upgrade"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor", "accountant"]}>
+            <RoleGuard allow={["admin", "doctor", "accountant"]} hospitalOk>
               <AppLayout><BillingUpgrade /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -242,7 +253,7 @@ function AppRouter() {
         path="/team"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor"]}>
+            <RoleGuard allow={["admin", "doctor"]} hospitalOk>
               <AppLayout><Team /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -329,7 +340,7 @@ function App() {
   useEffect(() => {
     setPaymentRequiredHandler((detail) => {
       toast.error(detail || "Your trial has ended — upgrade to continue.", {
-        action: { label: "Upgrade", onClick: () => (window.location.hash = "#/billing/upgrade") },
+        action: { label: "Upgrade", onClick: () => { window.location.href = "/billing/upgrade"; } },
       });
     });
     return () => setPaymentRequiredHandler(null);
