@@ -18,7 +18,7 @@ Env vars:
   FAST2SMS_PHONE_NUMBER_ID         optional sender (virtual number) id
   FAST2SMS_CONFIRMED_TEMPLATE_ID   optional, sent after Confirm tap
   FAST2SMS_RESCHEDULE_TEMPLATE_ID  optional, sent after Reschedule tap
-  FAST2SMS_WEBHOOK_SECRET          optional but strongly recommended
+  FAST2SMS_WEBHOOK_SECRET          required (webhook fails closed without it)
   FAST2SMS_BASE_URL                default https://www.fast2sms.com
 """
 from core import *
@@ -235,7 +235,8 @@ async def send_reminder(appointment_id: str, user: dict = Depends(require_whatsa
 def _verify_webhook_secret(request: Request):
     secret = _env("FAST2SMS_WEBHOOK_SECRET")
     if not secret:
-        return  # not set: accept (panel secret strongly recommended)
+        # Fail closed: an unauthenticated webhook can cancel appointments.
+        raise HTTPException(status_code=503, detail="Webhook secret not configured")
     supplied = (request.headers.get("webhook_secret_key")
                 or request.headers.get("x-webhook-secret")
                 or request.headers.get("x-fast2sms-secret") or "")
@@ -272,6 +273,8 @@ async def apply_patient_action(apt: dict, action: str) -> dict:
         updates["status"] = "cancelled"
         updates["cancelled_at"] = now
         updates["cancelled_by"] = "patient_whatsapp"
+        if apt.get("queue_status"):
+            updates["queue_status"] = "cancelled"
     await db.appointments.update_one(
         {"appointment_id": apt["appointment_id"], "clinic_id": apt["clinic_id"]},
         {"$set": updates})
@@ -317,9 +320,14 @@ async def fast2sms_webhook(request: Request):
     if not info["action"]:
         return {"ok": True, "event": "ignored", "reason": "no confirm/reschedule/cancel action"}
     apt = await _find_appointment(info)
+    if apt and info.get("phone_last10"):
+        # Sender must be the appointment's own number (known-id spoof guard).
+        apt_phone = re.sub(r"\D+", "", apt.get("patient_phone") or "")[-10:]
+        if apt_phone and apt_phone != info["phone_last10"]:
+            return {"ok": True, "event": "ignored", "reason": "sender phone mismatch"}
     if not apt:
         return {"ok": True, "event": "ignored", "reason": "appointment not found"}
-    if apt.get("status") in ("completed", "cancelled") and info["action"] != "cancel":
+    if apt.get("status") in ("completed", "cancelled"):
         return {"ok": True, "event": "ignored", "reason": f"appointment already {apt['status']}"}
     updates = await apply_patient_action(apt, info["action"])
     # Optional acknowledgement template (confirmed / reschedule help).

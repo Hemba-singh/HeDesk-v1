@@ -173,7 +173,7 @@ function Navbar() {
 function CountUp({ to, prefix = "", suffix = "" }) {
   const ref = useRef(null);
   const inView = useInView(ref, { once: true, margin: "-80px" });
-  const [v, setV] = useState(0);
+  const [v, setV] = useState(to); // final value first: crawlers/no-scroll never see false zeros
   useEffect(() => {
     if (!inView) return;
     const c = animate(0, to, { duration: 1.6, ease: "easeOut", onUpdate: n => setV(Math.floor(n)) });

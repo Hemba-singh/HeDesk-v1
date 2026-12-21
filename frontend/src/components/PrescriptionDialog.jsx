@@ -103,6 +103,7 @@ export default function PrescriptionDialog({
 
   useEffect(() => {
     if (!open) return;
+    setContext(null); // never carry previous patient's last Rx/phone over
     if (initial) {
       setDiagnosis(initial.diagnosis || "");
       setDate(initial.date || new Date().toISOString().slice(0, 10));

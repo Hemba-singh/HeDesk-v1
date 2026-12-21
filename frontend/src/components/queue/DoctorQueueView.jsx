@@ -406,7 +406,7 @@ export default function DoctorQueueView({ board, doctorId, doctorName, onChanged
         onOpenChange={(v) => !v && setRxFor(null)}
         patientId={rxFor?.patient_id}
         patientName={rxFor?.patient_name}
-        patientPhone={rxFor?.patient_phone || rxFor?.phone || context?.phone}
+        patientPhone={rxFor?.patient_phone || rxFor?.phone || ""}
         appointmentId={rxFor?.appointment_id}
         doctorName={doctorName}
         onSaved={() => {

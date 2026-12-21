@@ -319,7 +319,7 @@ async def whatsapp_send_invoice(invoice_id: str, body: SendInvoiceBody, user: di
     clinic_name = await _clinic_name(user["clinic_id"])
     share_link = ""
     if inv.get("share_token"):
-        share_path = f"/api/invoices/public/{inv['share_token']}"
+        share_path = f"/invoice/{inv['share_token']}"  # frontend public page
         share_link = await _public_share_link(body.origin or "", share_path)
     amount = inv.get("total") or inv.get("amount") or 0
     token_line = f"\nYour token #: {inv['token_number']}" if inv.get("token_number") else ""
@@ -393,6 +393,20 @@ async def whatsapp_send_prescription(prescription_id: str, body: SendPrescriptio
     )
 
 
+def _appt_dt_text(appt: dict) -> str:
+    """Human date/time from date_time (UTC ISO or naive IST), in IST."""
+    raw = (appt.get("date_time") or "").strip()
+    if raw:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(timezone(timedelta(hours=5, minutes=30)))
+            return dt.strftime("%d %b %Y at %I:%M %p").replace(" 0", " ")
+        except ValueError:
+            pass
+    return f"{appt.get('date', '')} at {appt.get('time_slot', appt.get('time', ''))}".strip(" at")
+
+
 class SendAppointmentReminderBody(BaseModel):
     appointment_id: str
 
@@ -410,7 +424,7 @@ async def whatsapp_send_appointment_reminder(body: SendAppointmentReminderBody, 
         raise HTTPException(status_code=400, detail="Patient phone number missing")
 
     clinic_name = await _clinic_name(user["clinic_id"])
-    dt = f"{appt.get('date', '')} at {appt.get('time_slot', appt.get('time', ''))}".strip()
+    dt = _appt_dt_text(appt)
     text = (
         f"Hello {(patient or {}).get('name', '')},\n\n"
         f"This is a reminder for your appointment at {clinic_name}"
@@ -444,7 +458,7 @@ async def whatsapp_send_booking_confirmation(body: SendBookingConfirmBody, user:
         raise HTTPException(status_code=400, detail="Patient phone number missing")
 
     clinic_name = await _clinic_name(user["clinic_id"])
-    dt = f"{appt.get('date', '')} at {appt.get('time_slot', appt.get('time', ''))}".strip()
+    dt = _appt_dt_text(appt)
     text = (
         f"Hi {(patient or {}).get('name', '')},\n\n"
         f"Your appointment at {clinic_name} is CONFIRMED"

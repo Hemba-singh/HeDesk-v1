@@ -41,6 +41,7 @@ export default function UpiQrDialog({ open, onOpenChange, invoice, upiVpa, upiPa
   const [copied, setCopied] = useState(false);
   const [marking, setMarking] = useState(false);
 
+  const collectAmount = invoice?.balance_due != null ? invoice.balance_due : invoice?.amount;
   const txnRef = useMemo(() => {
     if (!invoice?.invoice_id) return undefined;
     // UPI tr must be alphanumeric, <=35 chars
@@ -52,11 +53,11 @@ export default function UpiQrDialog({ open, onOpenChange, invoice, upiVpa, upiPa
     return buildUpiUri({
       vpa: upiVpa,
       payeeName: upiPayeeName || "Clinic",
-      amount: invoice.amount,
+      amount: collectAmount,
       note: `Invoice ${invoice.invoice_id?.slice(-8) || ""} · ${invoice.patient_name || ""}`.trim(),
       txnRef,
     });
-  }, [upiVpa, upiPayeeName, invoice, txnRef]);
+  }, [upiVpa, upiPayeeName, invoice, txnRef, collectAmount]);
 
   const copyVpa = () => {
     if (!upiVpa) return;
@@ -74,7 +75,7 @@ export default function UpiQrDialog({ open, onOpenChange, invoice, upiVpa, upiPa
         status: "paid",
         payment_method: "upi",
       });
-      toast.success(`Paid · ${formatINR(invoice.amount || 0)} via UPI`);
+      toast.success(`Paid · ${formatINR(collectAmount || 0)} via UPI`);
       onPaid && onPaid(data || { ...invoice, status: "paid", payment_method: "upi" });
       onOpenChange(false);
     } catch (e) {
@@ -95,7 +96,7 @@ export default function UpiQrDialog({ open, onOpenChange, invoice, upiVpa, upiPa
           </DialogTitle>
           <DialogDescription>
             {invoice?.patient_name ? `${invoice.patient_name} · ` : ""}
-            {invoice?.amount != null ? formatINR(invoice.amount) : ""}
+            {collectAmount != null ? formatINR(collectAmount) : ""}
             {invoice?.invoice_id && (
               <span className="text-slate-400"> · #{invoice.invoice_id.slice(-8)}</span>
             )}

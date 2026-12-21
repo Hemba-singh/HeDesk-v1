@@ -377,7 +377,7 @@ async def get_today_queue(
     query = queue_today_query(user["clinic_id"], doctor_id)
     if branch_id:
         from routes.clinic_plus import branch_filter_query
-        query.update(await branch_filter_query(user["clinic_id"], branch_id))
+        query = {"$and": [query, await branch_filter_query(user["clinic_id"], branch_id)]}
 
     appts = await db.appointments.find(query, {"_id": 0}).to_list(500)
     for a in appts:

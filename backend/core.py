@@ -1215,8 +1215,12 @@ def _minutes_to_hhmm(mins: int) -> str:
     return f"{mins // 60:02d}:{mins % 60:02d}"
 
 # ----------------------- Shared queue helpers -----------------------
+IST = timezone(timedelta(hours=5, minutes=30))
+
 def _today_iso_bounds():
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    # Clinic-local (IST) date: UTC date lags IST 00:00-05:29, which hid
+    # early-morning queue entries and reset tokens mid-morning.
+    today = datetime.now(IST).strftime("%Y-%m-%d")
     return f"{today}T00:00:00", f"{today}T23:59:59", today
 
 

@@ -168,7 +168,7 @@ async def queue_board(
     board_query = queue_today_query(clinic_id, effective_doctor)
     if branch_id:
         from routes.clinic_plus import branch_filter_query
-        board_query.update(await branch_filter_query(clinic_id, branch_id))
+        board_query = {"$and": [board_query, await branch_filter_query(clinic_id, branch_id)]}
     entries = await db.appointments.find(board_query, {"_id": 0}).to_list(500)
     for e in entries:
         e["queue_status"] = normalize_queue_status(e.get("queue_status"))

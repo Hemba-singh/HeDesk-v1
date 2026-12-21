@@ -74,6 +74,7 @@ async def list_patients(
     user: dict = Depends(get_current_user),
 ):
     query = clinic_filter(user)
+    query["is_deleted"] = {"$ne": True}
     if q:
         query["$or"] = [
             {"name": {"$regex": re.escape(q), "$options": "i"}},
@@ -93,7 +94,7 @@ async def list_patients(
 
 @api_router.get("/patients/{patient_id}")
 async def get_patient(patient_id: str, user: dict = Depends(get_current_user)):
-    p = await db.patients.find_one({"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
+    p = await db.patients.find_one({"patient_id": patient_id, "clinic_id": user["clinic_id"], "is_deleted": {"$ne": True}}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
     visits = await db.visits.find({"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)

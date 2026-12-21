@@ -238,6 +238,7 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved, seatBlocked })
     setError("");
     if (!isEdit && seatBlocked && form.role === "doctor") {
       setError("Doctor seat limit reached — choose another role or upgrade.");
+      setSubmitting(false);
       return;
     }
     try {

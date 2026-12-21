@@ -139,13 +139,20 @@ export default function PatientDetail() {
     }
   };
 
+  const loadSeq = useRef(0);
   const load = async () => {
+    const seq = ++loadSeq.current;
+    const reqId = id;
     setLoading(true);
     setLoadError(null);
+    setData(null); // never show previous patient under a new URL
     try {
-      const { data } = await api.get(`/patients/${id}`);
+      const { data } = await api.get(`/patients/${reqId}`);
+      if (seq !== loadSeq.current) return; // stale response
+      if (data?.patient?.patient_id && data.patient.patient_id !== reqId) return;
       setData(data);
     } catch (e) {
+      if (seq !== loadSeq.current) return;
       if (e.response?.status === 404) {
         toast.error("Patient not found");
         navigate("/patients");
@@ -155,7 +162,7 @@ export default function PatientDetail() {
         setLoadError(e.response?.data?.detail || "Could not load this patient. Please retry.");
       }
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   };
 
