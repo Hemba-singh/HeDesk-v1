@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { api, formatINR } from "../../lib/api";
+import { api, formatApiErrorDetail, formatINR } from "../../lib/api";
 import { Card, CardContent } from "../ui/card";
 import { Badge } from "../ui/badge";
 import { Loader2, Truck, Undo2, ScrollText } from "lucide-react";
+import { toast } from "sonner";
 
 /** Purchase history, returns and the immutable stock ledger. */
 export default function PurchasesTab({ refreshKey }) {
@@ -14,14 +15,24 @@ export default function PurchasesTab({ refreshKey }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [p, r, t] = await Promise.all([
+      const [p, r, t] = await Promise.allSettled([
         api.get("/pharmacy/purchases", { params: { limit: 20 } }),
         api.get("/pharmacy/returns", { params: { limit: 20 } }),
         api.get("/pharmacy/transactions", { params: { limit: 40 } }),
       ]);
-      setPurchases(p.data.items || []);
-      setReturns(r.data.items || []);
-      setLedger(t.data.items || []);
+      const sections = [
+        [p, setPurchases, "Could not load purchases"],
+        [r, setReturns, "Could not load returns"],
+        [t, setLedger, "Could not load stock ledger"],
+      ];
+      sections.forEach(([result, setItems, fallback]) => {
+        if (result.status === "fulfilled") {
+          setItems(result.value.data?.items || []);
+        } else {
+          const detail = result.reason?.response?.data?.detail;
+          toast.error(detail ? formatApiErrorDetail(detail) : fallback);
+        }
+      });
     } finally {
       setLoading(false);
     }
@@ -61,12 +72,12 @@ export default function PurchasesTab({ refreshKey }) {
                         {p.supplier_name || "Unknown supplier"}
                         {p.invoice_number ? <span className="text-slate-400"> · {p.invoice_number}</span> : null}
                       </div>
-                      <div className="text-xs text-slate-400">{p.purchase_date} · {p.items.length} batch(es)</div>
+                      <div className="text-xs text-slate-400">{p.purchase_date} · {(p.items || []).length} batch(es)</div>
                     </div>
                     <div className="text-sm font-semibold text-slate-900">{formatINR(p.total_amount)}</div>
                   </div>
                   <div className="flex flex-wrap gap-1.5 mt-2">
-                    {p.items.map((i, idx) => (
+                    {(p.items || []).map((i, idx) => (
                       <Badge key={idx} variant="outline" className="bg-slate-50 border-slate-200 text-slate-600 text-[11px]">
                         {i.medicine_name} ×{i.quantity} · exp {i.expiry_date}
                       </Badge>
@@ -96,7 +107,7 @@ export default function PurchasesTab({ refreshKey }) {
                       <div className="text-xs text-slate-500">{formatINR(r.refund_amount)} refunded</div>
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      {r.items.map((i) => `${i.medicine_name} ×${i.quantity}`).join(", ")}
+                      {(r.items || []).map((i) => `${i.medicine_name} ×${i.quantity}`).join(", ")}
                       {r.reason ? ` · ${r.reason}` : ""}
                     </div>
                   </div>
@@ -119,7 +130,7 @@ export default function PurchasesTab({ refreshKey }) {
                   <div key={t.txn_id} className="flex items-center justify-between gap-2 p-2 rounded-md hover:bg-slate-50">
                     <div className="min-w-0">
                       <Badge variant="outline" className={`${LEDGER_STYLE[t.type] || LEDGER_STYLE.adjustment} text-[10px]`}>
-                        {t.type.replace("_", " ")}
+                        {(t.type || "").replace("_", " ")}
                       </Badge>
                       <span className="block text-xs text-slate-400 mt-0.5">
                         {(t.created_at || "").slice(0, 16).replace("T", " ")} · {t.created_by_name || ""}

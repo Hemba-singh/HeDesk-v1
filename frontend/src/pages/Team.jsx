@@ -71,7 +71,7 @@ export default function Team() {
     setLoading(true);
     try {
       const { data } = await api.get("/team/members");
-      setMembers(data);
+      setMembers(Array.isArray(data) ? data : (data?.items || []));
     } catch (e) {
       toast.error("Failed to load team");
     } finally {

@@ -7,6 +7,7 @@ import { EntitlementsProvider } from "./contexts/EntitlementsContext";
 import { setPaymentRequiredHandler } from "./lib/api";
 import ProtectedRoute from "./components/ProtectedRoute";
 import AppLayout from "./components/AppLayout";
+import ErrorBoundary from "./components/ErrorBoundary";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
@@ -351,7 +352,9 @@ function App() {
       <BrowserRouter>
         <AuthProvider>
           <EntitlementsProvider>
-            <AppRouter />
+            <ErrorBoundary>
+              <AppRouter />
+            </ErrorBoundary>
             <Toaster richColors position="bottom-right" />
           </EntitlementsProvider>
         </AuthProvider>

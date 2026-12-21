@@ -29,7 +29,7 @@ export default function Reports() {
       const { data } = await api.get("/reports/doctors", {
         params: { start: isoStart(start), end: isoEnd(end) },
       });
-      setRows(data);
+      setRows(Array.isArray(data) ? data : (data?.items || []));
     } catch (e) {
       toast.error("Failed to load reports");
     } finally {

@@ -1,24 +1,38 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { api, formatINR } from "../../lib/api";
+import { api, formatApiErrorDetail, formatINR } from "../../lib/api";
 import { Card, CardContent } from "../ui/card";
+import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
-import { Loader2, TrendingUp, Boxes, Undo2, CalendarX, IndianRupee } from "lucide-react";
+import { Loader2, TrendingUp, Boxes, Undo2, CalendarX, IndianRupee, AlertTriangle } from "lucide-react";
+import { toast } from "sonner";
 
 /** Inventory analytics + alerts. */
 export default function ReportsTab({ refreshKey }) {
   const [summary, setSummary] = useState(null);
   const [alerts, setAlerts] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
-      const [s, a] = await Promise.all([
+      const [s, a] = await Promise.allSettled([
         api.get("/pharmacy/reports/summary", { params: { days: 30 } }),
         api.get("/pharmacy/alerts", { params: { expiry_days: 90 } }),
       ]);
-      setSummary(s.data);
-      setAlerts(a.data);
+      if (s.status === "fulfilled") {
+        setSummary(s.value.data);
+      } else {
+        const detail = s.reason?.response?.data?.detail;
+        setError(detail ? formatApiErrorDetail(detail) : "Could not load pharmacy reports");
+      }
+      if (a.status === "fulfilled") {
+        setAlerts(a.value.data);
+      } else if (s.status === "fulfilled") {
+        const detail = a.reason?.response?.data?.detail;
+        toast.error(detail ? formatApiErrorDetail(detail) : "Could not load pharmacy alerts");
+      }
     } finally {
       setLoading(false);
     }
@@ -26,14 +40,29 @@ export default function ReportsTab({ refreshKey }) {
 
   useEffect(() => { load(); }, [load, refreshKey]);
 
-  if (loading || !summary) {
+  if (loading && !summary) {
     return <div className="py-16 flex justify-center"><Loader2 className="w-7 h-7 animate-spin text-blue-600" /></div>;
   }
 
+  if (!summary) {
+    return (
+      <div className="py-16 text-center" data-testid="reports-error">
+        <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto mb-3" />
+        <p className="text-sm text-slate-500 mb-4">{error || "Could not load pharmacy reports"}</p>
+        <Button variant="outline" onClick={load} data-testid="reports-retry">Retry</Button>
+      </div>
+    );
+  }
+
+  const stock = summary.stock || {};
+  const dispensing = summary.dispensing || {};
+  const topMedicines = summary.top_medicines || [];
+  const returns = summary.returns || {};
+
   const cards = [
-    { label: "Stock value (cost)", value: formatINR(summary.stock.cost_value), icon: Boxes, tone: "text-blue-700", tid: "report-stock-cost" },
-    { label: "Stock value (retail)", value: formatINR(summary.stock.retail_value), icon: IndianRupee, tone: "text-emerald-700", tid: "report-stock-retail" },
-    { label: "Pharmacy sales · 30d", value: formatINR(summary.dispensing.revenue), icon: TrendingUp, tone: "text-violet-700", tid: "report-revenue" },
+    { label: "Stock value (cost)", value: formatINR(stock.cost_value), icon: Boxes, tone: "text-blue-700", tid: "report-stock-cost" },
+    { label: "Stock value (retail)", value: formatINR(stock.retail_value), icon: IndianRupee, tone: "text-emerald-700", tid: "report-stock-retail" },
+    { label: "Pharmacy sales · 30d", value: formatINR(dispensing.revenue), icon: TrendingUp, tone: "text-violet-700", tid: "report-revenue" },
     { label: "Expiry risk", value: formatINR(summary.expiry_risk_value), icon: CalendarX, tone: "text-rose-700", tid: "report-expiry-risk" },
   ];
 
@@ -60,11 +89,11 @@ export default function ReportsTab({ refreshKey }) {
             <h3 className="font-semibold text-slate-900 flex items-center gap-2 mb-4">
               <TrendingUp className="w-4 h-4 text-violet-600" /> Top medicines · 30 days
             </h3>
-            {summary.top_medicines.length === 0 ? (
+            {topMedicines.length === 0 ? (
               <div className="text-center py-8 text-sm text-slate-400 italic">Nothing dispensed in this period</div>
             ) : (
               <div className="space-y-2" data-testid="top-medicines">
-                {summary.top_medicines.map((m, i) => (
+                {topMedicines.map((m, i) => (
                   <div key={m.medicine_id} className="flex items-center justify-between gap-3 p-2.5 rounded-lg bg-slate-50">
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="w-6 h-6 rounded-full bg-violet-50 text-violet-700 text-xs font-bold flex items-center justify-center flex-shrink-0">
@@ -80,15 +109,15 @@ export default function ReportsTab({ refreshKey }) {
             <div className="mt-4 pt-4 border-t border-slate-100 grid grid-cols-3 gap-2 text-center">
               <div>
                 <div className="text-xs text-slate-500">Dispensed</div>
-                <div className="text-lg font-semibold text-slate-900" data-testid="report-dispensed-count">{summary.dispensing.count}</div>
+                <div className="text-lg font-semibold text-slate-900" data-testid="report-dispensed-count">{dispensing.count || 0}</div>
               </div>
               <div>
                 <div className="text-xs text-slate-500">GST collected</div>
-                <div className="text-lg font-semibold text-slate-900">{formatINR(summary.dispensing.gst_collected)}</div>
+                <div className="text-lg font-semibold text-slate-900">{formatINR(dispensing.gst_collected)}</div>
               </div>
               <div>
                 <div className="text-xs text-slate-500">Returns</div>
-                <div className="text-lg font-semibold text-slate-900">{summary.returns.count}</div>
+                <div className="text-lg font-semibold text-slate-900">{returns.count || 0}</div>
               </div>
             </div>
           </CardContent>
@@ -109,7 +138,7 @@ export default function ReportsTab({ refreshKey }) {
                   <div className="text-sm text-slate-400 italic">Everything is above its reorder level</div>
                 ) : (
                   <div className="space-y-1.5 max-h-44 overflow-auto" data-testid="low-stock-list">
-                    {alerts.low_stock.map((m) => (
+                    {(alerts?.low_stock || []).map((m) => (
                       <div key={m.medicine_id} className="flex items-center justify-between gap-2 p-2 rounded-md bg-slate-50"
                         data-testid={`low-stock-${m.medicine_id}`}>
                         <span className="text-sm text-slate-700 truncate">{m.name} {m.strength ? `· ${m.strength}` : ""}</span>

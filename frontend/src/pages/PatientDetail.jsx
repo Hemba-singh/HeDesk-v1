@@ -188,7 +188,9 @@ export default function PatientDetail() {
     );
   }
 
-  const { patient, visits = [], prescriptions = [] } = data;
+  const patient = data.patient || {};
+  const visits = Array.isArray(data.visits) ? data.visits : [];
+  const prescriptions = Array.isArray(data.prescriptions) ? data.prescriptions : [];
 
   const openRxView = (rx) => {
     setSelectedRx(rx);
@@ -198,7 +200,7 @@ export default function PatientDetail() {
   const deleteRx = async (id) => {
     if (!confirm("Delete this prescription?")) return;
     // Optimistic update — remove immediately from local state so card disappears
-    setData((prev) => prev ? { ...prev, prescriptions: prev.prescriptions.filter((r) => r.prescription_id !== id) } : prev);
+    setData((prev) => prev ? { ...prev, prescriptions: (prev.prescriptions || []).filter((r) => r.prescription_id !== id) } : prev);
     try {
       await api.delete(`/prescriptions/${id}`);
       toast.success("Prescription deleted");
@@ -234,7 +236,7 @@ export default function PatientDetail() {
         <CardContent className="p-6">
           <div className="flex items-start gap-4 flex-wrap">
             <div className="w-16 h-16 rounded-full bg-gradient-to-br from-blue-500 to-sky-400 text-white flex items-center justify-center text-2xl font-semibold">
-              {patient.name.charAt(0)}
+              {(patient.name || "?").charAt(0)}
             </div>
             <div className="flex-1 min-w-0">
               <h1 className="text-2xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }} data-testid="patient-name">
@@ -401,7 +403,7 @@ export default function PatientDetail() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-3 mb-1">
                         <div className="text-sm font-semibold text-slate-900">
-                          {rx.date || new Date(rx.created_at).toISOString().slice(0, 10)}
+                          {rx.date || (rx.created_at && !isNaN(new Date(rx.created_at)) ? new Date(rx.created_at).toISOString().slice(0, 10) : "—")}
                         </div>
                         <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 text-xs">
                           {rx.medicines?.length || 0} meds
@@ -485,22 +487,31 @@ export default function PatientDetail() {
 
 function PrescriptionImage({ fileId }) {
   const [blobUrl, setBlobUrl] = useState(null);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
     let revoke;
+    let cancelled = false;
+    setBlobUrl(null);
+    setLoadError(false);
     (async () => {
       try {
         const resp = await api.get(`/files/${fileId}`, { responseType: "blob" });
+        if (cancelled) return;
         const url = URL.createObjectURL(resp.data);
         revoke = url;
         setBlobUrl(url);
       } catch (e) {
         console.error(e);
+        if (!cancelled) setLoadError(true);
       }
     })();
-    return () => { if (revoke) URL.revokeObjectURL(revoke); };
+    return () => { cancelled = true; if (revoke) URL.revokeObjectURL(revoke); };
   }, [fileId]);
 
+  if (loadError) {
+    return <div className="text-xs text-red-600" data-testid="prescription-image-error">Could not load prescription image.</div>;
+  }
   if (!blobUrl) {
     return <div className="text-xs text-slate-400 flex items-center gap-2"><Loader2 className="w-3 h-3 animate-spin" /> Loading prescription...</div>;
   }

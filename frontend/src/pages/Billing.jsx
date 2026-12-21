@@ -39,7 +39,7 @@ export default function Billing() {
     setLoading(true);
     try {
       const inv = await api.get("/invoices", { params: { limit: 200 } });
-      setInvoices(inv.data.items || inv.data);
+      setInvoices(Array.isArray(inv.data) ? inv.data : (inv.data?.items || []));
     } catch (e) {
       toast.error("Failed to load billing");
     } finally {
@@ -60,7 +60,7 @@ export default function Billing() {
     }).catch(() => {});
     wa.status().then((s) => setWaConfigured(!!s.configured)).catch(() => {});
     api.get("/patients", { params: { limit: 200 } }).then(({ data }) => {
-      const list = data.items || data;
+      const list = Array.isArray(data) ? data : (data?.items || []);
       const map = {};
       list.forEach((p) => { map[p.patient_id] = p.phone; });
       setPatientPhones(map);
@@ -157,7 +157,7 @@ export default function Billing() {
         const u = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = u;
-        a.download = `invoice-${invoice_id.slice(-8)}.pdf`;
+        a.download = `invoice-${invoice_id?.slice(-8) || ""}.pdf`;
         a.click();
         URL.revokeObjectURL(u);
       })
@@ -172,7 +172,7 @@ export default function Billing() {
         const u = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = u;
-        a.download = `invoice-${invoice_id.slice(-8)}.docx`;
+        a.download = `invoice-${invoice_id?.slice(-8) || ""}.docx`;
         a.click();
         URL.revokeObjectURL(u);
       })
@@ -315,7 +315,7 @@ export default function Billing() {
                 {invoices.map((inv) => (
                   <TableRow key={inv.invoice_id} data-testid={`invoice-row-${inv.invoice_id}`}>
                     <TableCell className="font-mono text-xs text-slate-500">
-                      #{inv.invoice_id.slice(-8)}
+                      #{inv.invoice_id?.slice(-8) || ""}
                     </TableCell>
                     <TableCell className="font-medium">{inv.patient_name}</TableCell>
                     <TableCell className="text-sm text-slate-600">

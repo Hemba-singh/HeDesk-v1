@@ -29,7 +29,10 @@ export default function InventoryTab({ refreshKey, onStockChanged }) {
       const { data } = await api.get("/pharmacy/medicines", {
         params: { q: search || undefined, low_stock: lowOnly, limit: 200 },
       });
-      setItems(data.items || []);
+      setItems(data?.items || []);
+    } catch (e) {
+      const detail = e.response?.data?.detail;
+      toast.error(detail ? formatApiErrorDetail(detail) : "Could not load medicines");
     } finally {
       setLoading(false);
     }
@@ -40,16 +43,29 @@ export default function InventoryTab({ refreshKey, onStockChanged }) {
     return () => clearTimeout(t);
   }, [load, refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const loadBatches = async (medicineId) => {
+    // Clear any previous error marker so the spinner shows while retrying.
+    setBatches((b) => {
+      const next = { ...b };
+      delete next[medicineId];
+      return next;
+    });
+    try {
+      const { data } = await api.get(`/pharmacy/medicines/${medicineId}/batches`);
+      setBatches((b) => ({ ...b, [medicineId]: data?.items || [] }));
+    } catch (e) {
+      // Error marker (not undefined) so the row stops spinning and can retry.
+      setBatches((b) => ({ ...b, [medicineId]: { error: true } }));
+      const detail = e.response?.data?.detail;
+      toast.error(detail ? formatApiErrorDetail(detail) : "Could not load batches");
+    }
+  };
+
   const toggleBatches = async (medicineId) => {
     if (expanded === medicineId) { setExpanded(null); return; }
     setExpanded(medicineId);
-    if (!batches[medicineId]) {
-      try {
-        const { data } = await api.get(`/pharmacy/medicines/${medicineId}/batches`);
-        setBatches((b) => ({ ...b, [medicineId]: data.items || [] }));
-      } catch (e) {
-        toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not load batches");
-      }
+    if (!batches[medicineId] || batches[medicineId].error) {
+      loadBatches(medicineId);
     }
   };
 
@@ -152,6 +168,12 @@ export default function InventoryTab({ refreshKey, onStockChanged }) {
                     <div className="px-4 pb-4 bg-slate-50/60" data-testid={`medicine-batches-${m.medicine_id}`}>
                       {!batches[m.medicine_id] ? (
                         <div className="py-4 flex justify-center"><Loader2 className="w-4 h-4 animate-spin text-slate-400" /></div>
+                      ) : batches[m.medicine_id].error ? (
+                        <div className="py-3 flex items-center gap-3 text-sm text-slate-500" data-testid={`medicine-batches-error-${m.medicine_id}`}>
+                          <span>Could not load batches</span>
+                          <Button size="sm" variant="outline" className="h-7 text-xs"
+                            onClick={() => loadBatches(m.medicine_id)}>Retry</Button>
+                        </div>
                       ) : batches[m.medicine_id].length === 0 ? (
                         <div className="py-3 text-sm text-slate-400 italic">No batches received yet</div>
                       ) : (

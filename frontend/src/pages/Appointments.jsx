@@ -94,7 +94,7 @@ export default function Appointments() {
       const params = { start: start.toISOString(), end: end.toISOString() };
       if (doctorFilter !== "all") params.doctor_id = doctorFilter;
       const { data } = await api.get("/appointments", { params });
-      setAppointments(data);
+      setAppointments(Array.isArray(data) ? data : (data?.items || []));
     } catch (e) {
       toast.error("Failed to load appointments");
     } finally {
@@ -105,7 +105,7 @@ export default function Appointments() {
   const loadDoctors = async () => {
     try {
       const { data } = await api.get("/doctors");
-      setDoctors(data);
+      setDoctors(Array.isArray(data) ? data : (data?.items || []));
     } catch (e) { console.error(e); }
   };
 
@@ -161,7 +161,7 @@ export default function Appointments() {
   const updateStatus = async (id, status) => {
     try {
       await api.put(`/appointments/${id}/status`, { status });
-      toast.success(`Marked as ${status.replace("_", " ")}`);
+      toast.success(`Marked as ${(status || "").replace("_", " ")}`);
       load();
     } catch (e) { toast.error("Failed to update"); }
   };
@@ -207,7 +207,7 @@ export default function Appointments() {
   };
 
   const groupedByDay = appointments.reduce((acc, a) => {
-    const k = a.date_time.slice(0, 10);
+    const k = a.date_time?.slice(0, 10) || "";
     (acc[k] = acc[k] || []).push(a);
     return acc;
   }, {});
@@ -309,7 +309,7 @@ export default function Appointments() {
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-semibold text-slate-900">{fmtTime(a.date_time)}</span>
                             <Badge variant="outline" className={statusColors[a.status]}>
-                              {a.status.replace("_", " ")}
+                              {(a.status || "").replace("_", " ")}
                             </Badge>
                             {a.type === "walk_in" && (
                               <Badge variant="outline" className="bg-purple-50 border-purple-200 text-purple-700 gap-1" data-testid={`walkin-badge-${a.appointment_id}`}>
@@ -345,7 +345,7 @@ export default function Appointments() {
                         )}
                         {a.queue_status && (
                           <Badge variant="outline" className="bg-emerald-50 border-emerald-200 text-emerald-700 text-xs" data-testid={`queued-${a.appointment_id}`}>
-                            In queue · {a.queue_status.replace("_", " ")}
+                            In queue · {(a.queue_status || "").replace("_", " ")}
                           </Badge>
                         )}
                         {a.type !== "walk_in" && a.status === "scheduled" && (
@@ -406,11 +406,12 @@ function SlotGrid({ doctorId, date, durationMinutes, value, onChange }) {
   if (loading) return <div className="py-4 text-center"><Loader2 className="w-5 h-5 animate-spin text-blue-600 mx-auto" /></div>;
   if (!data) return null;
   if (data.on_leave) return <div className="p-4 text-center text-sm text-amber-700 bg-amber-50 rounded-lg border border-amber-200">Doctor is on leave this day.</div>;
-  if (data.slots.length === 0) return <div className="p-4 text-center text-sm text-slate-500 bg-slate-50 rounded-lg border border-slate-200">No working hours configured for this day.</div>;
+  const slots = Array.isArray(data.slots) ? data.slots : (data.slots || []);
+  if (slots.length === 0) return <div className="p-4 text-center text-sm text-slate-500 bg-slate-50 rounded-lg border border-slate-200">No working hours configured for this day.</div>;
 
   return (
     <div className="grid grid-cols-4 sm:grid-cols-5 gap-2 max-h-72 overflow-auto p-1" data-testid="slot-grid">
-      {data.slots.map((s) => {
+      {slots.map((s) => {
         const selected = value === s.time;
         const base = "px-2 py-2 text-sm rounded-md border transition-all text-center";
         if (!s.available) {
@@ -680,7 +681,7 @@ function RescheduleDialog({ target, doctors, onClose, onSaved }) {
     if (target) {
       setForm({
         doctor_id: target.doctor_id,
-        date: target.date_time.slice(0, 10),
+        date: target.date_time?.slice(0, 10) || "",
         time: "",
       });
       setError("");
@@ -715,7 +716,7 @@ function RescheduleDialog({ target, doctors, onClose, onSaved }) {
             <RotateCcw className="w-5 h-5 text-blue-600" /> Reschedule
           </DialogTitle>
           <DialogDescription>
-            {target && (<>Move {target.patient_name}'s appointment from {fmtTime(target.date_time)} on {target.date_time.slice(0, 10)} to a new slot.</>)}
+            {target && (<>Move {target.patient_name}'s appointment from {fmtTime(target.date_time)} on {target.date_time?.slice(0, 10) || ""} to a new slot.</>)}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3">

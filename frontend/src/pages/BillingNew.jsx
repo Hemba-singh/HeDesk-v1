@@ -105,19 +105,19 @@ export default function BillingNew() {
     const d = loadDraft(clinicId);
     if (d) {
       setPatient(d.patient || null);
-      setItems(d.items || []);
+      setItems(Array.isArray(d.items) ? d.items : []);
       setDiscount(d.discount || { kind: "amount", value: 0 });
       setTaxPct(d.taxPct || 0);
-      setPayments(d.payments || []);
+      setPayments(Array.isArray(d.payments) ? d.payments : []);
       if (d.patient) toast.info("Restored unsaved draft", { duration: 2500 });
     } else {
       api.get("/billing/draft").then(({ data }) => {
-        if (data && !data.empty && (data.patient || (data.items || []).length > 0)) {
+        if (data && !data.empty && (data.patient || (Array.isArray(data.items) && data.items.length > 0))) {
           setPatient(data.patient || null);
-          setItems(data.items || []);
+          setItems(Array.isArray(data.items) ? data.items : []);
           setDiscount(data.discount || { kind: "amount", value: 0 });
           setTaxPct(data.taxPct || 0);
-          setPayments(data.payments || []);
+          setPayments(Array.isArray(data.payments) ? data.payments : []);
           toast.info("Restored draft from another device", { duration: 2500 });
         }
       }).catch(() => {});
@@ -181,7 +181,7 @@ export default function BillingNew() {
   const filteredServices = useMemo(() => {
     if (!sq) return services;
     const ql = sq.toLowerCase();
-    return services.filter((s) => s.name.toLowerCase().includes(ql) || (s.code || "").toLowerCase().includes(ql));
+    return services.filter((s) => (s.name || "").toLowerCase().includes(ql) || (s.code || "").toLowerCase().includes(ql));
   }, [services, sq]);
 
   // ----- Actions -----
@@ -305,7 +305,7 @@ export default function BillingNew() {
 
   // ----- Duplicate previous -----
   const duplicateFromPrev = (prev) => {
-    if (prev?.items?.length) {
+    if (Array.isArray(prev?.items) && prev.items.length) {
       setItems(prev.items.map((it) => ({
         uid: `li_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
         service_id: it.service_id,

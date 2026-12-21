@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, formatApiErrorDetail } from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
 import { Card, CardContent } from "../components/ui/card";
@@ -33,6 +33,11 @@ export default function Schedules() {
   const [doctors, setDoctors] = useState([]);
   const [activeDoctorId, setActiveDoctorId] = useState("");
   const [schedule, setSchedule] = useState(null);
+  const [scheduleDoctorId, setScheduleDoctorId] = useState("");
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [scheduleError, setScheduleError] = useState("");
+  const [scheduleReloadKey, setScheduleReloadKey] = useState(0);
+  const scheduleRequestRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [newLeave, setNewLeave] = useState("");
@@ -41,10 +46,11 @@ export default function Schedules() {
     (async () => {
       try {
         const { data } = await api.get("/doctors");
-        setDoctors(data);
+        const list = Array.isArray(data) ? data : data?.items || [];
+        setDoctors(list);
         const initial = user?.role === "doctor"
           ? user.user_id
-          : data[0]?.user_id || "";
+          : list[0]?.user_id || "";
         setActiveDoctorId(initial);
       } catch (e) {
         toast.error("Failed to load doctors");
@@ -55,64 +61,109 @@ export default function Schedules() {
   }, [user]);
 
   useEffect(() => {
-    if (!activeDoctorId) return;
+    if (!activeDoctorId) {
+      scheduleRequestRef.current += 1;
+      setSchedule(null);
+      setScheduleDoctorId("");
+      setScheduleLoading(false);
+      setScheduleError("");
+      return;
+    }
+    const doctorId = activeDoctorId;
+    const requestId = ++scheduleRequestRef.current;
+    setSchedule(null);
+    setScheduleDoctorId("");
+    setScheduleLoading(true);
+    setScheduleError("");
     (async () => {
       try {
-        const { data } = await api.get(`/schedules/${activeDoctorId}`);
+        const { data } = await api.get(`/schedules/${doctorId}`);
+        if (scheduleRequestRef.current !== requestId) return; // stale response
         setSchedule(data);
+        setScheduleDoctorId(doctorId);
       } catch (e) {
+        if (scheduleRequestRef.current !== requestId) return; // stale response
+        setSchedule(null);
+        setScheduleDoctorId("");
+        setScheduleError("Failed to load this doctor's schedule. Please retry.");
         toast.error("Failed to load schedule");
+      } finally {
+        if (scheduleRequestRef.current === requestId) {
+          setScheduleLoading(false);
+        }
       }
     })();
-  }, [activeDoctorId]);
+  }, [activeDoctorId, scheduleReloadKey]);
 
   const canEdit = user?.role === "admin" || (user?.role === "doctor" && user?.user_id === activeDoctorId);
 
+  // Schedule is only usable once it has loaded for the selected doctor.
+  const scheduleLoaded = !!schedule && scheduleDoctorId === activeDoctorId && !scheduleLoading && !scheduleError;
+
+  const handleDoctorChange = (doctorId) => {
+    // Invalidate any in-flight request and clear the previous doctor's
+    // schedule immediately so it can never be shown/saved for the new one.
+    scheduleRequestRef.current += 1;
+    setSchedule(null);
+    setScheduleDoctorId("");
+    setScheduleError("");
+    setScheduleLoading(!!doctorId);
+    setNewLeave("");
+    setActiveDoctorId(doctorId);
+  };
+
   const addBlock = (dayKey) => {
-    setSchedule((s) => ({
+    if (!schedule) return;
+    setSchedule((s) => (s ? {
       ...s,
       weekly_hours: {
         ...(s.weekly_hours || {}),
         [dayKey]: [...((s.weekly_hours || {})[dayKey] || []), { start: "09:00", end: "13:00" }],
       },
-    }));
+    } : s));
   };
 
   const removeBlock = (dayKey, idx) => {
-    setSchedule((s) => ({
+    if (!schedule?.weekly_hours?.[dayKey]) return;
+    setSchedule((s) => (s?.weekly_hours?.[dayKey] ? {
       ...s,
       weekly_hours: {
         ...s.weekly_hours,
         [dayKey]: s.weekly_hours[dayKey].filter((_, i) => i !== idx),
       },
-    }));
+    } : s));
   };
 
   const updateBlock = (dayKey, idx, field, value) => {
-    setSchedule((s) => ({
+    if (!schedule?.weekly_hours?.[dayKey]) return;
+    setSchedule((s) => (s?.weekly_hours?.[dayKey] ? {
       ...s,
       weekly_hours: {
         ...s.weekly_hours,
         [dayKey]: s.weekly_hours[dayKey].map((b, i) => (i === idx ? { ...b, [field]: value } : b)),
       },
-    }));
+    } : s));
   };
 
   const addLeave = () => {
-    if (!newLeave) return;
+    if (!newLeave || !schedule || !scheduleLoaded) return;
     if ((schedule.leaves || []).includes(newLeave)) {
       toast.error("Date already added");
       return;
     }
-    setSchedule((s) => ({ ...s, leaves: [...(s.leaves || []), newLeave].sort() }));
+    setSchedule((s) => (s ? { ...s, leaves: [...(s.leaves || []), newLeave].sort() } : s));
     setNewLeave("");
   };
 
   const removeLeave = (d) => {
-    setSchedule((s) => ({ ...s, leaves: (s.leaves || []).filter((x) => x !== d) }));
+    if (!schedule) return;
+    setSchedule((s) => (s ? { ...s, leaves: (s.leaves || []).filter((x) => x !== d) } : s));
   };
 
   const save = async () => {
+    if (!schedule || !scheduleLoaded) return;
+    const doctorId = activeDoctorId;
+    const requestId = scheduleRequestRef.current;
     setSaving(true);
     try {
       const payload = {
@@ -120,8 +171,12 @@ export default function Schedules() {
         weekly_hours: schedule.weekly_hours,
         leaves: schedule.leaves,
       };
-      const { data } = await api.put(`/schedules/${activeDoctorId}`, payload);
-      setSchedule(data);
+      const { data } = await api.put(`/schedules/${doctorId}`, payload);
+      // Ignore the response if the doctor was switched while saving.
+      if (scheduleRequestRef.current === requestId) {
+        setSchedule(data);
+        setScheduleDoctorId(doctorId);
+      }
       toast.success("Schedule saved");
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Failed to save");
@@ -158,17 +213,31 @@ export default function Schedules() {
           </h1>
           <p className="text-sm text-slate-500 mt-1">Weekly hours, slot duration, and leave dates per doctor.</p>
         </div>
-        <Button onClick={save} disabled={!canEdit || saving} className="bg-blue-600 hover:bg-blue-700" data-testid="save-schedule-btn">
+        <Button onClick={save} disabled={!canEdit || saving || !scheduleLoaded} className="bg-blue-600 hover:bg-blue-700" data-testid="save-schedule-btn">
           {saving ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}
           Save changes
         </Button>
       </div>
 
+      {scheduleLoading && (
+        <div className="mb-6 flex items-center gap-2 text-sm text-slate-500" data-testid="schedule-loading">
+          <Loader2 className="w-4 h-4 animate-spin text-blue-600" /> Loading schedule…
+        </div>
+      )}
+      {scheduleError && !scheduleLoading && (
+        <div className="mb-6 p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm flex items-center justify-between flex-wrap gap-3" data-testid="schedule-error">
+          <span>{scheduleError}</span>
+          <Button size="sm" variant="outline" onClick={() => setScheduleReloadKey((k) => k + 1)} data-testid="schedule-retry-btn">
+            Retry
+          </Button>
+        </div>
+      )}
+
       <Card className="border-slate-200 mb-6">
         <CardContent className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <Label>Doctor</Label>
-            <Select value={activeDoctorId} onValueChange={setActiveDoctorId}>
+            <Select value={activeDoctorId} onValueChange={handleDoctorChange}>
               <SelectTrigger data-testid="schedule-doctor-select" className="mt-1.5">
                 <SelectValue placeholder="Select doctor" />
               </SelectTrigger>
@@ -183,8 +252,8 @@ export default function Schedules() {
             <Label>Slot duration (minutes)</Label>
             <Select
               value={String(schedule?.slot_duration_minutes || 30)}
-              onValueChange={(v) => setSchedule((s) => ({ ...s, slot_duration_minutes: parseInt(v) }))}
-              disabled={!canEdit}
+              onValueChange={(v) => setSchedule((s) => (s ? { ...s, slot_duration_minutes: parseInt(v) } : s))}
+              disabled={!canEdit || !scheduleLoaded}
             >
               <SelectTrigger data-testid="slot-duration-select" className="mt-1.5">
                 <SelectValue />
@@ -217,7 +286,7 @@ export default function Schedules() {
                         <Input
                           type="time" value={b.start}
                           onChange={(e) => updateBlock(day.key, idx, "start", e.target.value)}
-                          disabled={!canEdit}
+                          disabled={!canEdit || !scheduleLoaded}
                           className="w-32 h-9"
                           data-testid={`block-start-${day.key}-${idx}`}
                         />
@@ -225,7 +294,7 @@ export default function Schedules() {
                         <Input
                           type="time" value={b.end}
                           onChange={(e) => updateBlock(day.key, idx, "end", e.target.value)}
-                          disabled={!canEdit}
+                          disabled={!canEdit || !scheduleLoaded}
                           className="w-32 h-9"
                           data-testid={`block-end-${day.key}-${idx}`}
                         />
@@ -237,7 +306,7 @@ export default function Schedules() {
                       </div>
                     ))}
                     {canEdit && (
-                      <Button size="sm" variant="outline" onClick={() => addBlock(day.key)} className="h-8" data-testid={`add-block-${day.key}`}>
+                      <Button size="sm" variant="outline" onClick={() => addBlock(day.key)} disabled={!scheduleLoaded} className="h-8" data-testid={`add-block-${day.key}`}>
                         <Plus className="w-3.5 h-3.5 mr-1" /> Add block
                       </Button>
                     )}
@@ -254,8 +323,8 @@ export default function Schedules() {
           <h3 className="font-semibold text-slate-900 mb-4 flex items-center gap-2"><CalendarOff className="w-4 h-4 text-blue-600" /> Leave dates</h3>
           {canEdit && (
             <div className="flex items-center gap-2 mb-3">
-              <Input type="date" value={newLeave} onChange={(e) => setNewLeave(e.target.value)} className="w-44 h-9" data-testid="leave-date-input" />
-              <Button size="sm" onClick={addLeave} disabled={!newLeave} data-testid="add-leave-btn">
+              <Input type="date" value={newLeave} onChange={(e) => setNewLeave(e.target.value)} disabled={!scheduleLoaded} className="w-44 h-9" data-testid="leave-date-input" />
+              <Button size="sm" onClick={addLeave} disabled={!newLeave || !scheduleLoaded} data-testid="add-leave-btn">
                 <Plus className="w-3.5 h-3.5 mr-1" /> Add
               </Button>
             </div>

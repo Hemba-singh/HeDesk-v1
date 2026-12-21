@@ -45,6 +45,41 @@ def test_dashboard_summary_ist_and_parallel():
     assert "asyncio.gather" in s.split("dashboard_summary")[1]
 
 
+
+
+
+def test_no_infinite_spinner_gates():
+    for p in [
+        "frontend/src/components/pharmacy/ReportsTab.jsx",
+        "frontend/src/pages/PatientDetail.jsx",
+    ]:
+        s = read(p)
+        assert "loading || !summary" not in s
+        assert "loading || !data" not in s
+
+
+def test_error_boundary_wired():
+    assert "ErrorBoundary" in read("frontend/src/App.js")
+    assert "getDerivedStateFromError" in read(
+        "frontend/src/components/ErrorBoundary.jsx")
+
+
+def test_no_infinite_spinner_gates():
+    for p in [
+        "frontend/src/components/pharmacy/ReportsTab.jsx",
+        "frontend/src/pages/PatientDetail.jsx",
+    ]:
+        s = read(p)
+        assert "loading || !summary" not in s
+        assert "loading || !data" not in s
+
+
+def test_error_boundary_wired():
+    assert "ErrorBoundary" in read("frontend/src/App.js")
+    assert "getDerivedStateFromError" in read(
+        "frontend/src/components/ErrorBoundary.jsx")
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

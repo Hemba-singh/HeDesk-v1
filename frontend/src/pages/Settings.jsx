@@ -65,6 +65,8 @@ export default function Settings() {
   const [plan, setPlan] = useState(null);
   const [planExpiresAt, setPlanExpiresAt] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const fileRef = useRef(null);
@@ -72,6 +74,7 @@ export default function Settings() {
 
   const load = async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const { data } = await api.get("/clinic/settings");
       setForm({
@@ -102,7 +105,12 @@ export default function Settings() {
       });
       setPlan(data.current_plan || data.plan);
       setPlanExpiresAt(data.plan_expires_at);
+      setLoaded(true);
     } catch (e) {
+      // Keep Save disabled so the blank/default form can never wipe
+      // the real settings; surface an error with retry instead.
+      setLoaded(false);
+      setLoadError(formatApiErrorDetail(e.response?.data?.detail) || "Failed to load settings. Please retry.");
       toast.error("Failed to load settings");
     } finally {
       setLoading(false);
@@ -113,6 +121,7 @@ export default function Settings() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (!loaded) return;
     setSaving(true);
     setError("");
     try {
@@ -180,6 +189,7 @@ export default function Settings() {
   };
 
   const handleStatusSave = async () => {
+    if (!loaded) return;
     setSavingStatus(true);
     try {
       const { data } = await api.put("/clinic/status", {
@@ -203,11 +213,12 @@ export default function Settings() {
   };
 
   const handleSlugSave = async () => {
+    if (!loaded || (slugDraft || "").length < 3) return;
     setSavingSlug(true);
     try {
       const { data } = await api.put("/clinic/slug", { slug: slugDraft });
-      setSlug(data.slug);
-      setSlugDraft(data.slug);
+      setSlug(data.slug || slugDraft);
+      setSlugDraft(data.slug || slugDraft);
       toast.success("Microsite URL updated");
     } catch (e) {
       toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Failed");
@@ -227,6 +238,19 @@ export default function Settings() {
     return (
       <div className="flex justify-center py-20">
         <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
+      </div>
+    );
+  }
+
+  if (loadError || !loaded) {
+    return (
+      <div className="p-6 lg:p-10 max-w-4xl mx-auto fade-in" data-testid="settings-page">
+        <div className="p-6 rounded-lg bg-red-50 border border-red-200 text-center" data-testid="settings-load-error">
+          <p className="text-red-700 text-sm mb-4">{loadError || "Failed to load settings. Please retry."}</p>
+          <Button onClick={load} className="bg-blue-600 hover:bg-blue-700" data-testid="settings-retry-btn">
+            Retry
+          </Button>
+        </div>
       </div>
     );
   }
@@ -309,7 +333,7 @@ export default function Settings() {
             <div className="mt-1.5 flex items-center gap-2 flex-wrap">
               <div className="flex items-center gap-1 px-3 py-2 rounded-md bg-slate-100 border border-slate-200 text-sm text-slate-500 font-mono">
                 <Input
-                  value={slugDraft}
+                  value={slugDraft || ""}
                   onChange={(e) => setSlugDraft(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
                   maxLength={48}
                   placeholder="your-clinic"
@@ -319,12 +343,12 @@ export default function Settings() {
                 <span>.hedesk.help</span>
               </div>
               {slugDraft !== slug && (
-                <Button onClick={handleSlugSave} size="sm" disabled={savingSlug || slugDraft.length < 3} data-testid="save-slug-btn">
+                <Button onClick={handleSlugSave} size="sm" disabled={savingSlug || !loaded || (slugDraft || "").length < 3} data-testid="save-slug-btn">
                   {savingSlug ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Save className="w-3 h-3 mr-1" />} Save
                 </Button>
               )}
             </div>
-            {slugDraft.length > 0 && slugDraft.length < 3 && (
+            {(slugDraft || "").length > 0 && (slugDraft || "").length < 3 && (
               <p className="text-xs text-amber-600 mt-1.5">Slug must be at least 3 characters.</p>
             )}
           </div>
@@ -433,7 +457,7 @@ export default function Settings() {
             </>
           )}
           <div className="flex justify-end">
-            <Button type="button" onClick={handleStatusSave} disabled={savingStatus} className="bg-blue-600 hover:bg-blue-700" data-testid="status-save-btn">
+            <Button type="button" onClick={handleStatusSave} disabled={savingStatus || !loaded} className="bg-blue-600 hover:bg-blue-700" data-testid="status-save-btn">
               {savingStatus ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}
               Save status
             </Button>
@@ -728,7 +752,7 @@ export default function Settings() {
         )}
 
         <div className="flex justify-end">
-          <Button type="submit" disabled={saving} className="bg-blue-600 hover:bg-blue-700" data-testid="settings-save-btn">
+          <Button type="submit" disabled={saving || !loaded} className="bg-blue-600 hover:bg-blue-700" data-testid="settings-save-btn">
             {saving ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}
             Save changes
           </Button>

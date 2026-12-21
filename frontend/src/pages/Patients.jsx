@@ -130,12 +130,12 @@ export default function Patients() {
         // Server-side typeahead search: finds patients beyond any
         // fixed list cap (falls back to /patients?q= if needed).
         const results = await searchPatients(q, 50);
-        setPatients(results);
+        setPatients(Array.isArray(results) ? results : (results?.items || []));
         setTotalPatients(null);
       } else {
         const { data } = await api.get("/patients", { params: { limit: 50 } });
-        setPatients(data.items || data);
-        setTotalPatients(typeof data.total === "number" ? data.total : null);
+        setPatients(Array.isArray(data) ? data : (data?.items || []));
+        setTotalPatients(typeof data?.total === "number" ? data.total : null);
       }
     } catch (e) {
       toast.error("Failed to load patients");
@@ -396,10 +396,10 @@ function ImportDialog({ open, onOpenChange, onDone }) {
         {step === "preview" && preview && (
           <div className="space-y-4">
             <div className="grid grid-cols-4 gap-2 text-center">
-              <KPI label="Total" value={preview.summary.total} />
-              <KPI label="Valid" value={preview.summary.valid} color="text-emerald-700" />
-              <KPI label="Errors" value={preview.summary.errors} color="text-red-700" />
-              <KPI label="Duplicates" value={preview.summary.duplicates} color="text-amber-700" />
+              <KPI label="Total" value={preview.summary?.total ?? 0} />
+              <KPI label="Valid" value={preview.summary?.valid ?? 0} color="text-emerald-700" />
+              <KPI label="Errors" value={preview.summary?.errors ?? 0} color="text-red-700" />
+              <KPI label="Duplicates" value={preview.summary?.duplicates ?? 0} color="text-amber-700" />
             </div>
             <div className="max-h-72 overflow-auto rounded-lg border border-slate-200" data-testid="import-preview-rows">
               <Table>
@@ -413,15 +413,15 @@ function ImportDialog({ open, onOpenChange, onDone }) {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {preview.rows.map((r) => (
+                  {(preview.rows || []).map((r) => (
                     <TableRow key={r.index} data-testid={`import-row-${r.index}`}>
                       <TableCell className="text-slate-400 text-xs">{r.index + 1}</TableCell>
                       <TableCell className="font-medium">{r.name || <span className="text-red-500">—</span>}</TableCell>
                       <TableCell className="text-xs font-mono">{r.phone || <span className="text-red-500">—</span>}</TableCell>
                       <TableCell>{r.age ?? "—"}</TableCell>
                       <TableCell>
-                        {r.errors.length > 0 ? (
-                          <span className="text-xs text-red-600">{r.errors.join(", ")}</span>
+                        {(r.errors || []).length > 0 ? (
+                          <span className="text-xs text-red-600">{(r.errors || []).join(", ")}</span>
                         ) : r.duplicate_of ? (
                           <span className="text-xs text-amber-700">Duplicate of {r.duplicate_name}</span>
                         ) : (
@@ -433,10 +433,10 @@ function ImportDialog({ open, onOpenChange, onDone }) {
                 </TableBody>
               </Table>
             </div>
-            {preview.total_rows > preview.rows.length && (
-              <div className="text-xs text-slate-500">Showing first {preview.rows.length} of {preview.total_rows} rows. All will be imported.</div>
+            {preview.total_rows > (preview.rows || []).length && (
+              <div className="text-xs text-slate-500">Showing first {(preview.rows || []).length} of {preview.total_rows} rows. All will be imported.</div>
             )}
-            {preview.summary.duplicates > 0 && (
+            {(preview.summary?.duplicates ?? 0) > 0 && (
               <label className="flex items-center gap-2 text-sm cursor-pointer">
                 <input type="checkbox" checked={skipDup} onChange={(e) => setSkipDup(e.target.checked)} data-testid="skip-duplicates-checkbox" />
                 Skip duplicates (recommended)
@@ -444,9 +444,9 @@ function ImportDialog({ open, onOpenChange, onDone }) {
             )}
             <DialogFooter>
               <Button variant="outline" onClick={() => setStep("pick")}>Back</Button>
-              <Button onClick={runImport} disabled={loading || preview.summary.valid === 0} className="bg-blue-600 hover:bg-blue-700" data-testid="import-confirm-btn">
+              <Button onClick={runImport} disabled={loading || (preview.summary?.valid ?? 0) === 0} className="bg-blue-600 hover:bg-blue-700" data-testid="import-confirm-btn">
                 {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
-                Import {preview.summary.valid - (skipDup ? preview.summary.duplicates : 0)} patient(s)
+                Import {(preview.summary?.valid ?? 0) - (skipDup ? (preview.summary?.duplicates ?? 0) : 0)} patient(s)
               </Button>
             </DialogFooter>
           </div>

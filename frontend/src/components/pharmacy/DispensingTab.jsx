@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { api, formatINR } from "../../lib/api";
+import { api, formatApiErrorDetail, formatINR } from "../../lib/api";
 import { Card, CardContent } from "../ui/card";
 import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import {
   PackageCheck, Loader2, Undo2, FileText, Stethoscope, AlertTriangle, CheckCircle2,
 } from "lucide-react";
+import { toast } from "sonner";
 import DispenseDialog from "./DispenseDialog";
 import ReturnDialog from "./ReturnDialog";
 
@@ -27,12 +28,22 @@ export default function DispensingTab({ onStockChanged }) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [p, h] = await Promise.all([
+      const [p, h] = await Promise.allSettled([
         api.get("/pharmacy/prescriptions/pending", { params: { days: 3 } }),
         api.get("/pharmacy/dispensations", { params: { limit: 20 } }),
       ]);
-      setPending(p.data.items || []);
-      setHistory(h.data.items || []);
+      if (p.status === "fulfilled") {
+        setPending(p.value.data?.items || []);
+      } else {
+        const detail = p.reason?.response?.data?.detail;
+        toast.error(detail ? formatApiErrorDetail(detail) : "Could not load prescriptions to dispense");
+      }
+      if (h.status === "fulfilled") {
+        setHistory(h.value.data?.items || []);
+      } else {
+        const detail = h.reason?.response?.data?.detail;
+        toast.error(detail ? formatApiErrorDetail(detail) : "Could not load recent dispensing");
+      }
     } finally {
       setLoading(false);
     }
@@ -63,10 +74,11 @@ export default function DispensingTab({ onStockChanged }) {
           ) : (
             <div className="space-y-3">
               {pending.map((rx) => {
-                const shortages = rx.items.filter(
+                const rxItems = rx.items || [];
+                const shortages = rxItems.filter(
                   (i) => i.in_catalogue && Number(i.available_stock || 0) < Number(i.requested_quantity || 0)
                 );
-                const missing = rx.items.filter((i) => !i.in_catalogue);
+                const missing = rxItems.filter((i) => !i.in_catalogue);
                 return (
                   <div
                     key={rx.prescription_id}
@@ -80,7 +92,7 @@ export default function DispensingTab({ onStockChanged }) {
                           {rx.doctor_name} · {rx.date} {rx.diagnosis ? `· ${rx.diagnosis}` : ""}
                         </div>
                         <div className="flex flex-wrap gap-1.5 mt-2">
-                          {rx.items.map((i, idx) => (
+                          {rxItems.map((i, idx) => (
                             <Badge
                               key={idx}
                               variant="outline"
@@ -150,7 +162,7 @@ export default function DispensingTab({ onStockChanged }) {
                     <div className="text-sm font-medium text-slate-900 truncate">{d.patient_name}</div>
                     <div className="text-xs text-slate-400">
                       {(d.dispensed_at || d.created_at || "").slice(0, 16).replace("T", " ")} ·{" "}
-                      {d.items.filter((i) => i.dispensed_quantity > 0).length} item(s) · {formatINR(d.total)}
+                      {(d.items || []).filter((i) => i.dispensed_quantity > 0).length} item(s) · {formatINR(d.total)}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
@@ -162,7 +174,7 @@ export default function DispensingTab({ onStockChanged }) {
                         : "bg-slate-100 border-slate-200 text-slate-500"
                     }>
                       {d.status === "dispensed" ? <CheckCircle2 className="w-3 h-3 mr-1" /> : null}
-                      {d.status.replace("_", " ")}
+                      {(d.status || "").replace("_", " ")}
                     </Badge>
                     <Badge variant="outline" className={PAYMENT_BADGE[d.payment_status] || PAYMENT_BADGE.no_bill}>
                       {d.payment_status === "no_bill" ? "no bill" : d.payment_status}
