@@ -200,21 +200,69 @@ async def seed_demo():
 
 
 # ----------------------- File Upload -----------------------
+# Security (audit Critical 2): file type is decided by magic bytes only —
+# never the client filename extension or Content-Type, both of which an
+# attacker controls. SVG/HTML/scripts are not accepted at all, the stored
+# server-side `kind` (not a storage-path substring) decides public access,
+# and every file is re-sniffed on the way out so legacy rows uploaded before
+# this fix cannot be served as active content either.
+def _sniff_file(data: bytes):
+    """Return (ext, content_type) for an allowed file, else None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png", "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg", "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    if data.startswith(b"%PDF-"):
+        return "pdf", "application/pdf"
+    return None
+
+def _safe_original_filename(filename, fallback: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", (filename or "").replace("\\", "/").split("/")[-1])
+    return name.strip("._")[:120] or fallback
+
+def _serve_file(data: bytes, *, public: bool):
+    """Serve sniffed bytes with anti-XSS headers.
+
+    Raster images may render inline (logo/banner/prescription photo);
+    anything else — PDF included — is an attachment. Unknown legacy bytes
+    are served as an opaque download, never with a stored/client type.
+    """
+    sniffed = _sniff_file(data)
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cache-Control": "public, max-age=86400, immutable" if public else "private, no-store",
+    }
+    if sniffed and sniffed[1].startswith("image/"):
+        return FastResponse(content=data, media_type=sniffed[1], headers=headers)
+    ext = sniffed[0] if sniffed else "bin"
+    media_type = sniffed[1] if sniffed else "application/octet-stream"
+    headers["Content-Disposition"] = f'attachment; filename="file.{ext}"'
+    return FastResponse(content=data, media_type=media_type, headers=headers)
+
 @api_router.post("/upload/prescription")
 async def upload_prescription(file: UploadFile = File(...), user: dict = Depends(require_plan("prescription_uploads"))):
-    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "bin"
+    max_bytes = 10 * 1024 * 1024
+    # Read at most limit+1 bytes so an oversized upload is rejected without
+    # first loading the whole file into memory.
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
+    sniffed = _sniff_file(data)
+    if not sniffed:
+        raise HTTPException(status_code=400, detail="Prescription must be a PNG, JPG, WebP image or a PDF")
+    ext, content_type = sniffed
     file_id = uuid.uuid4().hex
     path = f"{APP_NAME}/prescriptions/{user['clinic_id']}/{file_id}.{ext}"
-    data = await file.read()
-    if len(data) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="File too large (max 10MB)")
-    content_type = file.content_type or "application/octet-stream"
     result = put_object(path, data, content_type)
     await db.files.insert_one({
         "file_id": file_id,
         "clinic_id": user["clinic_id"],
+        "kind": "prescription",
         "storage_path": result["path"],
-        "original_filename": file.filename,
+        "original_filename": _safe_original_filename(file.filename, f"prescription.{ext}"),
         "content_type": content_type,
         "size": result.get("size", len(data)),
         "is_deleted": False,
@@ -224,7 +272,6 @@ async def upload_prescription(file: UploadFile = File(...), user: dict = Depends
 
 @api_router.get("/files/{file_id}")
 async def get_file(file_id: str, request: Request):
-    # Allow both cookie and query param auth for img tags
     user = None
     try:
         user = await get_current_user(request)
@@ -235,8 +282,8 @@ async def get_file(file_id: str, request: Request):
     rec = await db.files.find_one({"file_id": file_id, "clinic_id": user["clinic_id"], "is_deleted": False}, {"_id": 0})
     if not rec:
         raise HTTPException(status_code=404, detail="File not found")
-    data, ct = get_object(rec["storage_path"])
-    return FastResponse(content=data, media_type=rec.get("content_type", ct))
+    data, _ct = get_object(rec["storage_path"])  # stored type is not trusted
+    return _serve_file(data, public=False)
 
 @api_router.get("/public/files/{file_id}")
 async def get_public_file(file_id: str):
@@ -244,10 +291,26 @@ async def get_public_file(file_id: str):
     rec = await db.files.find_one({"file_id": file_id, "is_deleted": False}, {"_id": 0})
     if not rec:
         raise HTTPException(status_code=404, detail="File not found")
-    # Only allow clinic-branded public assets (logos, microsite banners)
-    sp = rec.get("storage_path", "")
-    if "/logos/" not in sp and "/banners/" not in sp:
+    # Only server-tagged clinic branding is public. Legacy rows predate the
+    # `kind` field: those are public only while the owning clinic actually
+    # references the file as its logo/banner (never by path substring, which
+    # a crafted upload filename could forge).
+    kind = rec.get("kind")
+    if kind not in ("logo", "banner"):
+        if kind is not None:
+            raise HTTPException(status_code=403, detail="Not a public asset")
+        referenced = await db.clinics.find_one(
+            {"clinic_id": rec.get("clinic_id"),
+             "$or": [{"logo_file_id": file_id}, {"banner_file_id": file_id}]},
+            {"_id": 0, "clinic_id": 1})
+        if not referenced:
+            raise HTTPException(status_code=403, detail="Not a public asset")
+    data, _ct = get_object(rec["storage_path"])  # stored type is not trusted
+    # Public assets must be raster images; a legacy SVG logo (or anything
+    # else) is refused here rather than served as active content — the
+    # clinic re-uploads a PNG/JPG/WebP logo.
+    sniffed = _sniff_file(data)
+    if not sniffed or not sniffed[1].startswith("image/"):
         raise HTTPException(status_code=403, detail="Not a public asset")
-    data, ct = get_object(rec["storage_path"])
-    return FastResponse(content=data, media_type=rec.get("content_type", ct))
+    return _serve_file(data, public=True)
 

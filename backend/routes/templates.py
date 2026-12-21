@@ -39,7 +39,13 @@ WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 JINJA_VAR_RE = re.compile(r"{{\s*([^}]+?)\s*}}")
 JINJA_BLOCK_RE = re.compile(r"{%\s*([^%]+?)\s*%}")
 SOFFICE_BIN = os.environ.get("SOFFICE_BIN", "soffice")
-MAX_TEMPLATE_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_TEMPLATE_BYTES = 5 * 1024 * 1024  # 5 MB compressed upload cap
+# Zip-bomb / parser-DoS limits for the DOCX archive itself (High 14).
+MAX_DOCX_ENTRIES = 500
+MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024
+MAX_DOCX_MEMBER_BYTES = 15 * 1024 * 1024
+MAX_DOCX_XML_BYTES = 5 * 1024 * 1024
+MAX_DOCX_COMPRESSION_RATIO = 100  # per large member + whole archive
 
 
 # ----------------------- Helpers -----------------------
@@ -70,16 +76,100 @@ def _scan_xml_for_jinja(xml_bytes: bytes, placeholders: set, blocks: set):
             blocks.add(m.group(1).strip())
 
 
+def _read_zip_member_capped(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int) -> bytes:
+    """Read one member streaming, aborting past cap (never trust header sizes)."""
+    chunks, total = [], 0
+    with zf.open(info) as fh:
+        while True:
+            chunk = fh.read(64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > cap:
+                raise HTTPException(status_code=413, detail="Template document part too large")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _validate_docx_archive(data: bytes) -> None:
+    """Reject zip bombs, macros/OLE/ActiveX and external relationships.
+
+    External hyperlink rels are the one legitimate external reference in a
+    clinic template; every other external rel (attached template, external
+    image/OLE/sub-document, ...) can make LibreOffice fetch a URL or local
+    file (SSRF / file disclosure), so it is rejected. Run on upload AND
+    before every render/convert, so templates stored before this check
+    cannot reach docxtpl/LibreOffice either."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="Uploaded file is not a valid .docx archive")
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_DOCX_ENTRIES:
+            raise HTTPException(status_code=413, detail="Template has too many parts")
+        names = [i.filename for i in infos]
+        if "[Content_Types].xml" not in names or "word/document.xml" not in names:
+            raise HTTPException(status_code=400, detail="Uploaded file is not a valid .docx archive")
+        total_uncompressed = 0
+        for info in infos:
+            name = info.filename
+            lowered = name.lower()
+            if name.startswith(("/", "\\")) or ".." in name.split("/"):
+                raise HTTPException(status_code=400, detail="Template contains an unsafe path")
+            if info.flag_bits & 0x1:
+                raise HTTPException(status_code=400, detail="Encrypted templates are not supported")
+            if (lowered.endswith("vbaproject.bin") or "/embeddings/" in lowered
+                    or "/activex/" in lowered or lowered.startswith("word/vba")):
+                raise HTTPException(status_code=400, detail="Templates with macros or embedded objects are not supported")
+            if info.file_size > MAX_DOCX_MEMBER_BYTES:
+                raise HTTPException(status_code=413, detail="Template part too large")
+            total_uncompressed += info.file_size
+            if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                raise HTTPException(status_code=413, detail="Template expands to too large a document")
+            if info.file_size > 1024 * 1024 and \
+                    info.file_size / max(info.compress_size, 1) > MAX_DOCX_COMPRESSION_RATIO:
+                raise HTTPException(status_code=413, detail="Template compression ratio too high")
+        if len(data) and total_uncompressed / max(len(data), 1) > MAX_DOCX_COMPRESSION_RATIO \
+                and total_uncompressed > 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Template compression ratio too high")
+        for info in infos:
+            lowered = info.filename.lower()
+            if lowered == "[content_types].xml":
+                ct = _read_zip_member_capped(zf, info, MAX_DOCX_XML_BYTES).lower()
+                if b"macroenabled" in ct or b"vbaproject" in ct:
+                    raise HTTPException(status_code=400, detail="Macro-enabled templates are not supported")
+            elif lowered.endswith(".rels"):
+                raw = _read_zip_member_capped(zf, info, MAX_DOCX_XML_BYTES)
+                try:
+                    root = ET.fromstring(raw)
+                except ET.ParseError:
+                    raise HTTPException(status_code=400, detail="Template has invalid relationships")
+                for rel in root.iter():
+                    if not rel.tag.endswith("}Relationship"):
+                        continue
+                    target = rel.get("Target") or ""
+                    if target.lower().startswith(("file:", "\\")):
+                        raise HTTPException(status_code=400, detail="Template references a local file")
+                    if (rel.get("TargetMode") or "").lower() == "external" and \
+                            not (rel.get("Type") or "").endswith("/hyperlink"):
+                        raise HTTPException(status_code=400, detail="Template references external content")
+
+
 def extract_placeholders_from_docx_bytes(data: bytes) -> Dict[str, List[str]]:
     """Return {placeholders: [...], blocks: [...]} found in document.xml + headers/footers."""
+    _validate_docx_archive(data)
     placeholders: set = set()
     blocks: set = set()
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            for name in zf.namelist():
+            for info in zf.infolist():
+                name = info.filename
                 # main body, headers, footers
                 if name == "word/document.xml" or re.match(r"word/(header|footer)\d*\.xml$", name):
-                    _scan_xml_for_jinja(zf.read(name), placeholders, blocks)
+                    _scan_xml_for_jinja(
+                        _read_zip_member_capped(zf, info, MAX_DOCX_XML_BYTES),
+                        placeholders, blocks)
     except zipfile.BadZipFile:
         raise HTTPException(status_code=400, detail="Uploaded file is not a valid .docx archive")
     return {
@@ -96,6 +186,7 @@ def _new_sandboxed_env() -> Environment:
 
 def _render_docx_bytes(template_bytes: bytes, context: Dict[str, Any]) -> bytes:
     """Render a docxtpl template (provided as bytes) against the given context and return DOCX bytes."""
+    _validate_docx_archive(template_bytes)
     with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp_in:
         tmp_in.write(template_bytes)
         tmp_in_path = tmp_in.name
@@ -119,6 +210,7 @@ def _render_docx_bytes(template_bytes: bytes, context: Dict[str, Any]) -> bytes:
 def _convert_docx_to_pdf(docx_bytes: bytes, timeout_s: int = 60) -> bytes:
     """Convert DOCX -> PDF using headless LibreOffice. Returns PDF bytes.
     Raises 503 if LibreOffice is not installed (callers may catch and fall back to DOCX)."""
+    _validate_docx_archive(docx_bytes)
     if not shutil.which(SOFFICE_BIN):
         raise HTTPException(
             status_code=503,
@@ -133,14 +225,17 @@ def _convert_docx_to_pdf(docx_bytes: bytes, timeout_s: int = 60) -> bytes:
         user_install = f"-env:UserInstallation=file://{workdir}/lo_profile"
         cmd = [
             SOFFICE_BIN,
-            "--headless",
+            "--headless", "--norestore", "--nologo",
             user_install,
             "--convert-to", "pdf",
             "--outdir", workdir,
             docx_path,
         ]
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=timeout_s)
+            # Minimal env: no app secrets/config leak into the parser process.
+            proc = subprocess.run(cmd, capture_output=True, timeout=timeout_s,
+                                  env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                                       "HOME": workdir, "TMPDIR": workdir})
         except subprocess.TimeoutExpired:
             raise HTTPException(status_code=504, detail="PDF conversion timed out")
         if proc.returncode != 0:
@@ -424,11 +519,22 @@ async def upload_template(
 
     if not (file.filename or "").lower().endswith(".docx"):
         raise HTTPException(status_code=400, detail="Only .docx files are supported")
-    data = await file.read()
+    # Stream with a hard cap: never read an unbounded upload into RAM
+    # before checking its size (High 14).
+    if file.size is not None and file.size > MAX_TEMPLATE_BYTES:
+        raise HTTPException(status_code=413, detail=f"Template too large (max {MAX_TEMPLATE_BYTES // (1024*1024)} MB)")
+    chunks, total = [], 0
+    while True:
+        chunk = await file.read(64 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_TEMPLATE_BYTES:
+            raise HTTPException(status_code=413, detail=f"Template too large (max {MAX_TEMPLATE_BYTES // (1024*1024)} MB)")
+        chunks.append(chunk)
+    data = b"".join(chunks)
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
-    if len(data) > MAX_TEMPLATE_BYTES:
-        raise HTTPException(status_code=413, detail=f"Template too large (max {MAX_TEMPLATE_BYTES // (1024*1024)} MB)")
 
     # Validate docx-ness + extract placeholders
     info = extract_placeholders_from_docx_bytes(data)

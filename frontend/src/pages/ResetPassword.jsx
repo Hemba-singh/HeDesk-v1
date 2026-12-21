@@ -10,7 +10,7 @@ import PageMeta from "../components/PageMeta";
 
 export default function ResetPassword() {
   const [params] = useSearchParams();
-  const token = params.get("token");
+  const token = params.get("token") || new URLSearchParams(window.location.hash.replace(/^#/, "")).get("token");
   const navigate = useNavigate();
 
   const [password, setPassword] = useState("");

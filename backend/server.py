@@ -14,7 +14,7 @@ All API routes, models, helpers, and document generators live in:
 Refactor history: server.py was 3360 lines pre-refactor. See `server_old.py`
 (retained as rollback reference) and PRD.md for the migration log.
 """
-from core import app, api_router, db, client, logger, datetime, timezone, timedelta, _ensure_clinic_slug, get_clinic_plan, get_current_user, get_clinic_entitlements, TRIAL_READ_ONLY_DETAIL, TRIAL_DAYS, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY, WASENDER_API_KEY
+from core import app, api_router, db, client, logger, datetime, timezone, timedelta, _ensure_clinic_slug, get_clinic_plan, get_current_user, get_clinic_entitlements, TRIAL_READ_ONLY_DETAIL, TRIAL_DAYS, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY, WASENDER_API_KEY, client_ip, APP_ENV, IS_PRODUCTION, TRUST_PROXY
 from fastapi import HTTPException, Depends
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
@@ -134,8 +134,9 @@ _rl_hits = {}
 async def staff_rate_limit_middleware(request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path not in ("/api/health",) and "/stream" not in path:
-        ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-              or (request.client.host if request.client else "unknown"))
+        # client_ip honours X-Forwarded-For only when TRUST_PROXY is set;
+        # a spoofed header must not mint a fresh rate-limit bucket.
+        ip = client_ip(request)
         now = _time.monotonic(); window = now - 60
         hits = [t for t in _rl_hits.get(ip, []) if t > window]
         if len(hits) >= int(os.environ.get("STAFF_RATE_LIMIT_PER_MIN", "300")):
@@ -161,8 +162,50 @@ async def read_only_grace_middleware(request, call_next):
     return await call_next(request)
 
 
+# ----------------------- Security headers -----------------------
+# Added last so it is the outermost user middleware: headers land on every
+# response, including CORS preflights, 402 read-only and 429 rate-limit ones.
+# (Interactive docs are disabled in production in core.py; APP_ENV=development
+# re-enables them, and the CSP below is scoped to /api/ so dev docs still load.)
+@app.middleware("http")
+async def security_headers_middleware(request, call_next):
+    response = await call_next(request)
+    headers = response.headers
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    if not request.url.path.startswith("/api/public/"):
+        # Public files (logos/PDFs) may legitimately be embedded; everything
+        # else must never be framed (clickjacking on authenticated API).
+        headers.setdefault("X-Frame-Options", "DENY")
+    # no-referrer: token-bearing pages/links must not leak via Referer.
+    headers.setdefault("Referrer-Policy", "no-referrer")
+    headers.setdefault(
+        "Permissions-Policy",
+        "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    )
+    if (request.url.path.startswith("/api/")
+            and headers.get("content-type", "").startswith("application/json")):
+        # JSON is never a document to render/frame. Scoped to JSON so inline
+        # PDF/image file responses keep working (their own route sets CSP).
+        headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox",
+        )
+    if request.url.path.startswith(("/api/auth/", "/api/padmin")):
+        headers["Cache-Control"] = "no-store"
+    if IS_PRODUCTION:
+        headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if "server" in headers:
+        del headers["server"]
+    return response
+
+
 @app.on_event("startup")
 async def on_startup():
+    # Config summary (no secret values) so deploy logs show the security posture.
+    logger.info("Security config: APP_ENV=%s production=%s trust_proxy=%s docs=%s",
+                APP_ENV, IS_PRODUCTION, TRUST_PROXY,
+                "disabled" if IS_PRODUCTION else "enabled")
     # Index strategy: fast lookups by clinic_id (multi-tenant boundary)
     try:
         await db.users.create_index("user_id", unique=True)
@@ -285,6 +328,10 @@ async def on_startup():
             ("hospital_admissions", [("clinic_id",1),("patient_id",1)], {}),
             ("hospital_stock", [("clinic_id",1),("item_id",1)], {}),
             ("audit_logs", [("clinic_id",1),("created_at",-1)], {}),
+            ("whatsapp_messages", [("clinic_id",1),("sent_at",-1)], {}),
+            ("whatsapp_messages", [("clinic_id",1),("dedup_key",1),("sent_at",-1)], {}),
+            ("patient_phone_otps", [("patient_app_user_id",1),("created_at",-1)], {}),
+            ("patient_phone_otps", [("expires_at",1)], {"expireAfterSeconds":0}),
         ]
         for _coll,_keys,_kw in _cap_indexes:
             try: await db[_coll].create_index(_keys, **_kw)

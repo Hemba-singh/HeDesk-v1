@@ -12,6 +12,14 @@ import { toast } from "sonner";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 
+// Patient/clinic names are attacker-controlled text; anything interpolated
+// into the print window's HTML must be escaped (stored XSS, High 15).
+// el.innerHTML below is React-rendered (already escaped) — the title was not.
+const escapeHtml = (value) =>
+  String(value ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+
 export default function PrescriptionView({ open, onOpenChange, prescription, patient }) {
   const [clinic, setClinic] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -41,7 +49,7 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
       toast.error("Allow pop-ups to print");
       return;
     }
-    w.document.write(`<!doctype html><html><head><title>Prescription - ${prescription.patient_name || ""}</title>
+    w.document.write(`<!doctype html><html><head><title>Prescription - ${escapeHtml(prescription.patient_name || "")}</title>
       <style>
         * { box-sizing: border-box; }
         body { font-family: 'Inter', -apple-system, system-ui, sans-serif; margin: 24px; color: #0f172a; }

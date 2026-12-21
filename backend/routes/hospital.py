@@ -53,7 +53,9 @@ MODULE_ROLES = {
     "insurance": ("admin","doctor","receptionist","accountant"),
     "mis": ("admin","doctor","accountant"),
     "audit": ("admin","doctor","accountant"),
-    "settings": ("admin","doctor"),
+    # Settings WRITE is admin-only (roles/UPI/discount threshold live
+    # there); doctors keep read access via MODULE_READ_ROLES below.
+    "settings": ("admin",),
 }
 
 # Module -> roles allowed to READ (view lists/records). Wider than write
@@ -81,8 +83,12 @@ MODULE_READ_ROLES = {
 def require_module_read(module: str):
     async def _guard(user: dict = Depends(require_hospital)):
         settings = await _hospital_settings(user["clinic_id"])
-        write_roles = (settings.get("roles") or {}).get("module_roles", {}).get(module, MODULE_ROLES[module])
-        roles = tuple(MODULE_READ_ROLES[module]) + tuple(write_roles) + ("admin", "super_admin")
+        if module == "settings":
+            # Stored role matrix must never widen settings access.
+            roles = ("admin", "doctor", "super_admin")
+        else:
+            write_roles = (settings.get("roles") or {}).get("module_roles", {}).get(module, MODULE_ROLES[module])
+            roles = tuple(MODULE_READ_ROLES[module]) + tuple(write_roles) + ("admin", "super_admin")
         if normalize_role(user.get("role")) not in roles:
             raise HTTPException(403, f"Your role cannot access {module.replace('_',' ')}")
         return user
@@ -94,7 +100,12 @@ def require_module(module: str):
         # defaults; admin/super_admin always pass so nobody can lock the
         # hospital out of its own system.
         settings = await _hospital_settings(user["clinic_id"])
-        roles = (settings.get("roles") or {}).get("module_roles", {}).get(module, MODULE_ROLES[module])
+        if module == "settings":
+            # Admin-only write, ignoring any stored matrix that granted
+            # settings to doctor/other roles before this fix.
+            roles = ("admin", "super_admin")
+        else:
+            roles = (settings.get("roles") or {}).get("module_roles", {}).get(module, MODULE_ROLES[module])
         if normalize_role(user.get("role")) not in tuple(roles) + ("admin", "super_admin"):
             raise HTTPException(403, f"Your role cannot access {module.replace('_',' ')}")
         return user
@@ -232,6 +243,8 @@ def _validate_settings(settings):
             raise HTTPException(400, f"Unknown role(s) for {module}: {', '.join(bad)}")
         if "admin" not in roles:
             roles.append("admin")  # never lock the hospital admin out
+        if module == "settings":
+            roles[:] = ["admin"]  # settings write is admin-only, always
     return settings
 
 async def _format_uhid(cid, seq):
@@ -657,6 +670,7 @@ async def hospital_permissions(user:dict=Depends(require_hospital)):
     settings=await _hospital_settings(user["clinic_id"])
     module_roles={m:list(settings["roles"]["module_roles"].get(m, roles))
                   for m,roles in MODULE_ROLES.items()}
+    module_roles["settings"]=["admin"]  # write is admin-only regardless of stored matrix
     role = normalize_role(user.get("role"))
     return {"role":role, "role_label":ROLE_LABELS.get(role, role),
             "roles":[{"id":r,"label":ROLE_LABELS[r]} for r in HOSPITAL_ROLES if r != "super_admin"],
@@ -855,7 +869,7 @@ async def _setup_checklist(cid, settings):
     return {"items":items,"done":sum(i["done"] for i in items),"total":len(items)}
 
 @api_router.get("/hospital/settings")
-async def get_hospital_settings(user:dict=Depends(require_module("settings"))):
+async def get_hospital_settings(user:dict=Depends(require_module_read("settings"))):
     cid=user["clinic_id"]; settings=await _hospital_settings(cid)
     counts={}
     for key,coll in (("departments","hospital_departments"),("doctors","hospital_doctors"),
@@ -1702,6 +1716,17 @@ async def create_hospital_bill(body:HospitalBillIn, user:dict=Depends(require_mo
     payments=_payment_docs(body.payments,user)
     totals=_standalone_bill_totals(items,body.discount_amount,body.discount_percent,
                                    payments,body.referral_share_pct,body.runner_share_pct)
+    # Same approval rule as IPD discounts: a standalone bill must not
+    # bypass it with a >threshold discount (or referral/runner share,
+    # which is money out the same way). Non-approvers use the
+    # discount-request flow; admin/doctor may apply directly.
+    if user.get("role") not in ("admin","doctor","super_admin"):
+        threshold=float((await _hospital_settings(cid))["billing"]["discount_approval_pct"])
+        gross=totals["subtotal"]+totals["gst_total"]
+        discount_pct=(100*totals["discount"]/gross) if gross else 0
+        share_pct=float(body.referral_share_pct or 0)+float(body.runner_share_pct or 0)
+        if discount_pct>threshold or share_pct>threshold:
+            raise HTTPException(403,f"Discount/share above {threshold:g}% needs admin/doctor approval — raise a discount request")
     if totals["paid"]>totals["total"]+0.01:
         raise HTTPException(400,"Payments cannot exceed the bill total")
     bill_id=_id("hbill"); billed_at=_now(); claimed=[]
@@ -2132,6 +2157,24 @@ async def _can_see_billing(user):
         "billing", MODULE_ROLES["billing"])
     return user.get("role") in tuple(roles) + ("admin", "super_admin")
 
+async def _readable_modules(user):
+    """Modules this role may READ, per read matrix + stored write grants
+    (settings capped). Journey/home gate each data class on this, so e.g.
+    lab/accountant/pharmacist no longer receive the full clinical
+    journey just because money was hidden (High 7)."""
+    settings = await _hospital_settings(user["clinic_id"])
+    matrix = (settings.get("roles") or {}).get("module_roles") or {}
+    role = normalize_role(user.get("role"))
+    out = set()
+    for module, read_roles in MODULE_READ_ROLES.items():
+        if module == "settings":
+            roles = ("admin", "doctor", "super_admin")
+        else:
+            roles = tuple(read_roles) + tuple(matrix.get(module, MODULE_ROLES[module])) + ("admin", "super_admin")
+        if role in roles:
+            out.add(module)
+    return out
+
 @api_router.get("/hospital/journey/search")
 async def journey_search(q: str = Query("", min_length=1),
                          user: dict = Depends(require_hospital)):
@@ -2146,6 +2189,10 @@ async def journey_search(q: str = Query("", min_length=1),
         {"_id": 0, "patient_id": 1, "uhid": 1, "name": 1, "age": 1, "gender": 1,
          "phone": 1, "abha_id": 1, "allergies": 1, "created_at": 1},
     ).sort("created_at", -1).to_list(20)
+    readable = await _readable_modules(user)
+    if not ({"opd", "front_office"} & readable):
+        for item in items:
+            item.pop("allergies", None); item.pop("abha_id", None)
     return {"items": items}
 
 @api_router.get("/hospital/patients/{patient_id}/journey")
@@ -2154,22 +2201,34 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
     unified timeline across OPD, diagnostics, pharmacy, IPD and billing."""
     cid = user["clinic_id"]; patient = await _patient(cid, patient_id)
     can_bill = await _can_see_billing(user)
+    readable = await _readable_modules(user)
+    can_clinical = bool({"opd", "nursing"} & readable)
+    if not ({"opd", "front_office"} & readable):
+        for key in ("allergies", "abha_id", "aadhar_number", "address", "email"):
+            patient.pop(key, None)
 
     async def rows(coll, query=None, sort="created_at", limit=200):
         q = {"clinic_id": cid, "patient_id": patient_id}
         q.update(query or {})
         return await db[coll].find(q, {"_id": 0}).sort(sort, -1).to_list(limit)
 
-    tokens = await rows("hospital_tokens")
-    vitals = await rows("hospital_vitals")
-    consultations = await rows("hospital_consultations")
-    lab = await rows("hospital_lab_orders")
-    radiology = await rows("hospital_radiology_orders")
-    prescriptions = await rows("prescriptions")
+    tokens = await rows("hospital_tokens") if "front_office" in readable else []
+    vitals = await rows("hospital_vitals") if "opd" in readable else []
+    consultations = await rows("hospital_consultations") if "opd" in readable else []
+    lab = await rows("hospital_lab_orders") if "lab" in readable else []
+    radiology = await rows("hospital_radiology_orders") if "radiology" in readable else []
+    prescriptions = await rows("prescriptions") if ({"opd", "pharmacy"} & readable) else []
     for rx in prescriptions:
         rx.pop("share_token", None)
-    admissions = await rows("hospital_admissions", sort="admitted_at")
-    emergency = await rows("hospital_emergency")
+    admissions = await rows("hospital_admissions", sort="admitted_at") if "ipd" in readable else []
+    if not can_clinical:
+        for a in admissions:
+            a.pop("diagnosis", None)
+    if not can_bill:
+        for a in admissions:
+            for key in ("discount_amount", "discount_percent", "discount_reason"):
+                a.pop(key, None)
+    emergency = await rows("hospital_emergency") if "emergency" in readable else []
     invoices = await rows("invoices") if can_bill else []
     for inv in invoices:
         inv.pop("share_token", None)
@@ -2182,12 +2241,12 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
             {"clinic_id": cid, "admission_id": {"$in": adm_ids}}, {"_id": 0}
         ).sort("created_at", -1).to_list(200)
 
-    nursing = await adm_rows("hospital_nursing_notes")
-    mar = await adm_rows("hospital_mar")
-    rounds = await adm_rows("hospital_rounds")
-    ot = await adm_rows("hospital_ot_bookings")
-    discharges = await adm_rows("hospital_discharge_summaries")
-    transfers = await adm_rows("hospital_transfers")
+    nursing = await adm_rows("hospital_nursing_notes") if "nursing" in readable else []
+    mar = await adm_rows("hospital_mar") if "nursing" in readable else []
+    rounds = await adm_rows("hospital_rounds") if "nursing" in readable else []
+    ot = await adm_rows("hospital_ot_bookings") if "ot" in readable else []
+    discharges = await adm_rows("hospital_discharge_summaries") if can_clinical else []
+    transfers = await adm_rows("hospital_transfers") if "ipd" in readable else []
 
     beds = await db.hospital_beds.find(
         {"clinic_id": cid}, {"_id": 0, "bed_id": 1, "label": 1}).to_list(1000)
@@ -2372,6 +2431,7 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
 async def hospital_home(user: dict = Depends(require_hospital)):
     """Role home screen data: the queue each role starts their shift with."""
     cid = user["clinic_id"]; role = user.get("role")
+    readable = await _readable_modules(user)
     settings = await _hospital_settings(cid)
     today = _local_today(settings)
     try:
@@ -2386,7 +2446,7 @@ async def hospital_home(user: dict = Depends(require_hospital)):
         return await db[coll].find(q, {"_id": 0}).sort(sort, direction).to_list(limit)
 
     tokens = await items("hospital_tokens", {"clinic_id": cid, "date": today},
-                         "token_number", 1, 200)
+                         "token_number", 1, 200) if "front_office" in readable else []
     now = datetime.now(timezone.utc)
     for t in tokens:
         try:
@@ -2396,9 +2456,12 @@ async def hospital_home(user: dict = Depends(require_hospital)):
             t["wait_minutes"] = None
     emergency = await items("hospital_emergency",
                             {"clinic_id": cid, "status": {"$in": ["waiting", "stabilising"]}},
-                            "created_at", 1, 50)
+                            "created_at", 1, 50) if "emergency" in readable else []
     admissions = await items("hospital_admissions",
-                             {"clinic_id": cid, "status": "admitted"}, "admitted_at", 1, 200)
+                             {"clinic_id": cid, "status": "admitted"}, "admitted_at", 1, 200) if "ipd" in readable else []
+    if not ({"opd", "nursing"} & readable):
+        for a in admissions:
+            a.pop("diagnosis", None)
     beds = await items("hospital_beds", {"clinic_id": cid}, "label", 1, 1000)
     bed_labels = {b["bed_id"]: b.get("label") for b in beds}
     for a in admissions:
@@ -2412,23 +2475,23 @@ async def hospital_home(user: dict = Depends(require_hospital)):
     lab_pending = await items("hospital_lab_orders",
                               {"clinic_id": cid, "status": {"$in":
                                ["ordered", "sample_collected", "processing"]}},
-                              "created_at", 1, 50)
+                              "created_at", 1, 50) if "lab" in readable else []
     lab_reported = await items("hospital_lab_orders",
                                {"clinic_id": cid, "status": {"$in": ["completed", "critical"]},
-                                "created_at": {"$gte": day_start}}, "created_at", -1, 20)
+                                "created_at": {"$gte": day_start}}, "created_at", -1, 20) if "lab" in readable else []
     rad_pending = await items("hospital_radiology_orders",
                               {"clinic_id": cid, "status": {"$in":
-                               ["ordered", "scheduled", "done"]}}, "created_at", 1, 50)
+                               ["ordered", "scheduled", "done"]}}, "created_at", 1, 50) if "radiology" in readable else []
     mar_due = await items("hospital_mar", {"clinic_id": cid, "status": "scheduled"},
-                          "scheduled_at", 1, 50)
-    handovers = await items("hospital_handovers", {"clinic_id": cid}, "created_at", -1, 5)
-    ot_today = [o for o in await items("hospital_ot_bookings",
+                          "scheduled_at", 1, 50) if "nursing" in readable else []
+    handovers = await items("hospital_handovers", {"clinic_id": cid}, "created_at", -1, 5) if "nursing" in readable else []
+    ot_today = [o for o in (await items("hospital_ot_bookings",
                                        {"clinic_id": cid, "status": {"$in":
-                                        ["scheduled", "in_progress"]}}, "scheduled_at", 1, 50)
+                                        ["scheduled", "in_progress"]}}, "scheduled_at", 1, 50) if "ot" in readable else [])
                 if (o.get("scheduled_at") or "")[:10] <= today]
     rx_recent = await items("prescriptions",
                             {"clinic_id": cid, "created_at": {"$gte": day_start}},
-                            "created_at", -1, 50)
+                            "created_at", -1, 50) if ({"opd", "pharmacy"} & readable) else []
     for rx in rx_recent:
         rx.pop("share_token", None)
 

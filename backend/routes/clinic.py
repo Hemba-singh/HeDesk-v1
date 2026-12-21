@@ -7,9 +7,37 @@ import os, uuid, io, csv, re, hmac, hashlib, secrets, asyncio, jwt, bcrypt, requ
 from typing import Optional, List
 from pydantic import BaseModel
 
-# ----------------------- Team Management (Admin/Doctor) -----------------------
+# ----------------------- Team Management (Admin/Owner only) -----------------------
+# Security (audit High 6): a non-owner doctor must not be able to create an
+# admin, promote themselves, or delete the owner. Only a clinic admin or the
+# clinic owner (clinics.owner_id — the signup user, who may hold the doctor
+# role on a trial) may manage the team.
+async def _clinic_owner_id(clinic_id: str):
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"_id": 0, "owner_id": 1})
+    return (clinic or {}).get("owner_id")
+
+async def require_team_admin(user: dict = Depends(get_current_user)):
+    if user.get("role") in ("admin", "super_admin") or user.get("is_owner") is True:
+        return user
+    if user.get("clinic_id") and user["clinic_id"] != "super":
+        if await _clinic_owner_id(user["clinic_id"]) == user.get("user_id"):
+            return user
+    raise HTTPException(status_code=403, detail="Only a clinic admin or the clinic owner can manage the team")
+
+async def _assert_doctor_seat_available(clinic_id: str, ent: dict):
+    """Plan doctor_accounts limit: None = unlimited, int = max doctor seats."""
+    limit = ent["features"].get("doctor_accounts")
+    if isinstance(limit, int):
+        doctor_count = await db.users.count_documents({"clinic_id": clinic_id, "role": "doctor"})
+        if doctor_count >= limit:
+            raise HTTPException(
+                status_code=402,
+                detail=f"Your plan includes {limit} doctor account{'s' if limit != 1 else ''}. "
+                       "Upgrade to Pro for unlimited doctors.",
+            )
+
 @api_router.get("/team/members")
-async def list_team_members(user: dict = Depends(require_admin_or_doctor)):
+async def list_team_members(user: dict = Depends(require_team_admin)):
     members = await db.users.find(
         {"clinic_id": user["clinic_id"]},
         {"_id": 0, "password_hash": 0},
@@ -17,24 +45,16 @@ async def list_team_members(user: dict = Depends(require_admin_or_doctor)):
     return members
 
 @api_router.post("/team/members")
-async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(require_admin_or_doctor)):
+async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(require_team_admin)):
     email = payload.email.lower().strip()
     existing = await db.users.find_one({"email": email})
     if existing:
         raise HTTPException(status_code=400, detail="A user with this email already exists")
     if len(payload.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
-    # doctor_accounts limit: None = unlimited, int = max doctor seats on the plan
     ent = await get_clinic_entitlements(user["clinic_id"])
-    limit = ent["features"].get("doctor_accounts")
-    if isinstance(limit, int) and payload.role == "doctor":
-        doctor_count = await db.users.count_documents({"clinic_id": user["clinic_id"], "role": "doctor"})
-        if doctor_count >= limit:
-            raise HTTPException(
-                status_code=402,
-                detail=f"Your plan includes {limit} doctor account{'s' if limit != 1 else ''}. "
-                       "Upgrade to Pro for unlimited doctors.",
-            )
+    if payload.role == "doctor":
+        await _assert_doctor_seat_available(user["clinic_id"], ent)
     new_user_id = f"user_{uuid.uuid4().hex[:12]}"
     await db.users.insert_one({
         "user_id": new_user_id,
@@ -49,11 +69,12 @@ async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(requir
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
     member = await db.users.find_one({"user_id": new_user_id}, {"_id": 0, "password_hash": 0})
+    await log_audit(user, "team.member_created", "user", new_user_id, {"role": payload.role})
     return member
 
 
 @api_router.put("/team/members/{member_user_id}")
-async def update_team_member(member_user_id: str, payload: TeamMemberUpdate, user: dict = Depends(require_admin_or_doctor)):
+async def update_team_member(member_user_id: str, payload: TeamMemberUpdate, user: dict = Depends(require_team_admin)):
     target = await db.users.find_one({"user_id": member_user_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Team member not found")
@@ -62,12 +83,44 @@ async def update_team_member(member_user_id: str, payload: TeamMemberUpdate, use
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
-    await db.users.update_one({"user_id": member_user_id}, {"$set": updates})
+    owner_id = await _clinic_owner_id(user["clinic_id"])
+    actor_is_owner = owner_id is not None and user.get("user_id") == owner_id
+    new_role = updates.get("role")
+    if member_user_id == owner_id:
+        # The owner can only be modified by themselves, and can never be
+        # demoted out of admin/doctor (that would lock them out of their
+        # own clinic). Name changes by the owner are fine.
+        if not actor_is_owner:
+            raise HTTPException(status_code=403, detail="The clinic owner cannot be modified by another team member")
+        if new_role is not None and new_role not in ("admin", "doctor"):
+            raise HTTPException(status_code=403, detail="The clinic owner must keep an admin or doctor role")
+        if new_role == "doctor" and target.get("role") != "doctor":
+            ent = await get_clinic_entitlements(user["clinic_id"])
+            await _assert_doctor_seat_available(user["clinic_id"], ent)
+        if target.get("role") == "admin" and new_role not in (None, "admin"):
+            admin_count = await db.users.count_documents({"clinic_id": user["clinic_id"], "role": "admin"})
+            if admin_count <= 1:
+                raise HTTPException(status_code=403, detail="Cannot demote the last admin; promote another admin first")
+    elif new_role is not None and new_role != target.get("role"):
+        if member_user_id == user.get("user_id") and not actor_is_owner:
+            raise HTTPException(status_code=403, detail="You cannot change your own role; ask another admin or the owner")
+        if target.get("role") == "admin":
+            admin_count = await db.users.count_documents({"clinic_id": user["clinic_id"], "role": "admin"})
+            if admin_count <= 1:
+                raise HTTPException(status_code=403, detail="Cannot demote the last admin; promote another admin first")
+        if new_role == "doctor":
+            # Seat limit applies on role change too, not just on create.
+            ent = await get_clinic_entitlements(user["clinic_id"])
+            await _assert_doctor_seat_available(user["clinic_id"], ent)
+    await db.users.update_one(
+        {"user_id": member_user_id, "clinic_id": user["clinic_id"]}, {"$set": updates})
     member = await db.users.find_one({"user_id": member_user_id}, {"_id": 0, "password_hash": 0})
+    await log_audit(user, "team.member_updated", "user", member_user_id,
+                    {"role_from": target.get("role"), "role_to": new_role or target.get("role")})
     return member
 
 @api_router.delete("/team/members/{member_user_id}")
-async def remove_team_member(member_user_id: str, user: dict = Depends(require_admin_or_doctor)):
+async def remove_team_member(member_user_id: str, user: dict = Depends(require_team_admin)):
     if member_user_id == user["user_id"]:
         raise HTTPException(status_code=400, detail="You cannot remove yourself")
     target = await db.users.find_one({"user_id": member_user_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
@@ -75,7 +128,14 @@ async def remove_team_member(member_user_id: str, user: dict = Depends(require_a
         raise HTTPException(status_code=404, detail="Team member not found")
     if target.get("role") == "super_admin":
         raise HTTPException(status_code=403, detail="Cannot remove super admin")
+    if member_user_id == await _clinic_owner_id(user["clinic_id"]):
+        raise HTTPException(status_code=403, detail="The clinic owner cannot be removed")
+    if target.get("role") == "admin":
+        admin_count = await db.users.count_documents({"clinic_id": user["clinic_id"], "role": "admin"})
+        if admin_count <= 1:
+            raise HTTPException(status_code=403, detail="Cannot remove the last admin; promote another admin first")
     await db.users.delete_one({"user_id": member_user_id, "clinic_id": user["clinic_id"]})
+    await log_audit(user, "team.member_removed", "user", member_user_id, {"role": target.get("role")})
     return {"ok": True}
 
 
@@ -114,69 +174,82 @@ async def update_clinic_settings(payload: ClinicSettingsUpdate, user: dict = Dep
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
+    # A logo/banner pointer may only reference this clinic's own uploaded
+    # branding file — never another clinic's file or a prescription upload
+    # (which would otherwise become publicly fetchable as a "logo").
+    current = await db.clinics.find_one(
+        {"clinic_id": user["clinic_id"]}, {"_id": 0, "logo_file_id": 1, "banner_file_id": 1}) or {}
+    for field, kind in (("logo_file_id", "logo"), ("banner_file_id", "banner")):
+        file_id = updates.get(field)
+        if file_id and file_id != current.get(field):
+            rec = await db.files.find_one(
+                {"file_id": file_id, "clinic_id": user["clinic_id"], "is_deleted": False},
+                {"_id": 0, "kind": 1})
+            if not rec or rec.get("kind") not in (kind, None):
+                raise HTTPException(status_code=400, detail=f"Invalid {kind} file")
     await db.clinics.update_one({"clinic_id": user["clinic_id"]}, {"$set": updates})
     clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0})
     return clinic
+
+# Security (audit Critical 2): uploads are typed by magic bytes only.
+# The client filename extension and Content-Type are never trusted, SVG is
+# not accepted (script-bearing), and the stored `kind` — set here on the
+# server — is what later decides whether a file may be served publicly.
+def _sniff_image(data: bytes):
+    """Return (ext, content_type) for a real raster image, else None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png", "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg", "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp", "image/webp"
+    return None
+
+def _safe_original_filename(filename, fallback: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", (filename or "").replace("\\", "/").split("/")[-1])
+    return name.strip("._")[:120] or fallback
+
+async def _store_clinic_image(file: UploadFile, user: dict, kind: str, max_bytes: int):
+    # Read at most limit+1 bytes so an oversized upload is rejected without
+    # first loading the whole file into memory.
+    data = await file.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"{kind.capitalize()} too large (max {max_bytes // (1024 * 1024)}MB)")
+    sniffed = _sniff_image(data)
+    if not sniffed:
+        raise HTTPException(status_code=400, detail=f"{kind.capitalize()} must be a PNG, JPG or WebP image (SVG is not accepted)")
+    ext, content_type = sniffed
+    file_id = uuid.uuid4().hex
+    path = f"{APP_NAME}/{kind}s/{user['clinic_id']}/{file_id}.{ext}"
+    result = put_object(path, data, content_type)
+    await db.files.insert_one({
+        "file_id": file_id,
+        "clinic_id": user["clinic_id"],
+        "kind": kind,
+        "storage_path": result["path"],
+        "original_filename": _safe_original_filename(file.filename, f"{kind}.{ext}"),
+        "content_type": content_type,
+        "size": result.get("size", len(data)),
+        "is_deleted": False,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    await db.clinics.update_one(
+        {"clinic_id": user["clinic_id"]},
+        {"$set": {f"{kind}_file_id": file_id}},
+    )
+    return {"file_id": file_id}
 
 @api_router.post("/clinic/logo")
 async def upload_clinic_logo(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
-    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "png"
-    if ext not in ("png", "jpg", "jpeg", "webp", "svg"):
-        raise HTTPException(status_code=400, detail="Logo must be png/jpg/webp/svg")
-    file_id = uuid.uuid4().hex
-    path = f"{APP_NAME}/logos/{user['clinic_id']}/{file_id}.{ext}"
-    data = await file.read()
-    if len(data) > 5 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Logo too large (max 5MB)")
-    content_type = file.content_type or "image/png"
-    result = put_object(path, data, content_type)
-    await db.files.insert_one({
-        "file_id": file_id,
-        "clinic_id": user["clinic_id"],
-        "storage_path": result["path"],
-        "original_filename": file.filename,
-        "content_type": content_type,
-        "size": result.get("size", len(data)),
-        "is_deleted": False,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    })
-    await db.clinics.update_one(
-        {"clinic_id": user["clinic_id"]},
-        {"$set": {"logo_file_id": file_id}},
-    )
-    return {"file_id": file_id}
+    return await _store_clinic_image(file, user, "logo", 5 * 1024 * 1024)
 
 @api_router.post("/clinic/banner")
 async def upload_clinic_banner(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
-    ext = file.filename.split(".")[-1].lower() if "." in file.filename else "png"
-    if ext not in ("png", "jpg", "jpeg", "webp"):
-        raise HTTPException(status_code=400, detail="Banner must be png/jpg/webp")
-    file_id = uuid.uuid4().hex
-    path = f"{APP_NAME}/banners/{user['clinic_id']}/{file_id}.{ext}"
-    data = await file.read()
-    if len(data) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Banner too large (max 10MB)")
-    content_type = file.content_type or "image/png"
-    result = put_object(path, data, content_type)
-    await db.files.insert_one({
-        "file_id": file_id,
-        "clinic_id": user["clinic_id"],
-        "storage_path": result["path"],
-        "original_filename": file.filename,
-        "content_type": content_type,
-        "size": result.get("size", len(data)),
-        "is_deleted": False,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    })
-    await db.clinics.update_one(
-        {"clinic_id": user["clinic_id"]},
-        {"$set": {"banner_file_id": file_id}},
-    )
-    return {"file_id": file_id}
+    return await _store_clinic_image(file, user, "banner", 10 * 1024 * 1024)
 
 
 # ----------------------- Clinic Status -----------------------

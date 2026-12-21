@@ -17,15 +17,55 @@ import hmac
 import hashlib
 import razorpay
 import re
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 # Refund status vocabulary used identically on every screen
 REFUND_OPEN = ("processing", "pending")
 REFUND_COUNTED = ("processing", "pending", "completed")
+REFUND_TERMINAL = ("completed", "failed")
 
 
 def _iso(dt: datetime) -> str:
     return dt.isoformat()
+
+
+async def _reserve_refund(session_id: str, amount: float, amount_paid: float) -> bool:
+    """Atomically reserve `amount` against the payment (High 13).
+
+    The check-then-insert in the handler let two concurrent refunds both
+    pass the balance check. Instead the payment row carries a
+    refund_reserved_amount counter and reservation is ONE conditional
+    $inc: it only applies while reserved + amount <= amount paid, so
+    concurrent requests serialise on that document. Legacy payments
+    (no counter yet) are seeded once from the counted refunds; the
+    conditional $inc still decides between racing seeders. A crash
+    between reserve and insert leaks the reservation (fail-closed:
+    blocks further refunds rather than double-paying)."""
+    already = await _refunded_amount(session_id)
+    await db.payment_transactions.update_one(
+        {"session_id": session_id, "refund_reserved_amount": {"$exists": False}},
+        {"$set": {"refund_reserved_amount": already}},
+    )
+    claimed = await db.payment_transactions.find_one_and_update(
+        {"session_id": session_id, "payment_status": "paid",
+         "$expr": {"$lte": [
+             {"$add": [{"$ifNull": ["$refund_reserved_amount", 0]}, amount]},
+             amount_paid + 0.005]}},  # float tolerance, amounts are 2dp
+        {"$inc": {"refund_reserved_amount": amount}},
+        return_document=ReturnDocument.AFTER,
+    )
+    return claimed is not None
+
+
+async def _release_refund_reservation(session_id: str, amount: float) -> None:
+    """Give a reservation back. Call ONLY on a guarded transition into
+    failed (or a duplicate-insert rollback) so it can never run twice
+    for the same refund and free balance a completed refund consumed."""
+    await db.payment_transactions.update_one(
+        {"session_id": session_id},
+        {"$inc": {"refund_reserved_amount": -amount}},
+    )
 
 
 async def _refunded_amount(session_id: str) -> float:
@@ -120,12 +160,25 @@ async def padmin_refund_payment(session_id: str, body: RefundRequest, request: R
     if txn.get("payment_status") != "paid":
         raise HTTPException(status_code=400, detail="Only a paid payment can be refunded")
 
+    # Idempotent replay: same key returns the original refund untouched,
+    # before any balance is reserved again.
+    if body.idempotency_key:
+        existing = await db.subscription_refunds.find_one(
+            {"idempotency_key": body.idempotency_key}, {"_id": 0})
+        if existing:
+            if existing.get("payment_session_id") != session_id:
+                raise HTTPException(status_code=409,
+                                    detail="Idempotency key already used for another payment")
+            return {"ok": True, "duplicate": True, "refund": existing}
+
     amount_paid = round(float(txn.get("amount", 0) or 0), 2)
     already = await _refunded_amount(session_id)
     refundable = round(amount_paid - already, 2)
     if refundable <= 0:
         raise HTTPException(status_code=409, detail="This payment has already been fully refunded")
     amount = round(float(body.amount), 2) if body.amount else refundable
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Refund amount must be positive")
     if amount > refundable:
         raise HTTPException(
             status_code=400,
@@ -165,12 +218,21 @@ async def padmin_refund_payment(session_id: str, body: RefundRequest, request: R
             "Recorded for the books only — this payment has no gateway reference, "
             "so the money must be returned outside the app."
         )
+    # Atomic reservation BEFORE insert/gateway: this, not the balance
+    # check above, is what stops concurrent refunds over-refunding.
+    if not await _reserve_refund(session_id, amount, amount_paid):
+        raise HTTPException(status_code=409,
+                            detail="This payment has already been fully refunded")
     try:
         await db.subscription_refunds.insert_one(dict(doc))
     except DuplicateKeyError:
+        await _release_refund_reservation(session_id, amount)
         existing = await db.subscription_refunds.find_one(
             {"idempotency_key": doc["idempotency_key"]}, {"_id": 0})
         return {"ok": True, "duplicate": True, "refund": existing}
+    except Exception:
+        await _release_refund_reservation(session_id, amount)
+        raise
 
     if gateway_backed:
         try:
@@ -196,16 +258,22 @@ async def padmin_refund_payment(session_id: str, body: RefundRequest, request: R
             }
             if status == "completed":
                 update["completed_at"] = _iso(datetime.now(timezone.utc))
-            await db.subscription_refunds.update_one({"refund_id": refund_id}, {"$set": update})
+            # Guarded: only a still-open refund may move; a terminal
+            # state already recorded (e.g. by webhook) is never flipped.
+            await db.subscription_refunds.update_one(
+                {"refund_id": refund_id, "status": {"$in": list(REFUND_OPEN)}},
+                {"$set": update})
             doc.update(update)
         except Exception as e:
             message = str(e)[:500]
             logger.error(f"Razorpay refund failed for {gateway_payment_id}: {message}")
-            await db.subscription_refunds.update_one(
-                {"refund_id": refund_id},
+            failed = await db.subscription_refunds.update_one(
+                {"refund_id": refund_id, "status": {"$in": list(REFUND_OPEN)}},
                 {"$set": {"status": "failed", "failure_reason": message,
                           "updated_at": _iso(datetime.now(timezone.utc))}},
             )
+            if failed.modified_count:
+                await _release_refund_reservation(session_id, amount)
             doc.update({"status": "failed", "failure_reason": message})
 
     await log_admin_action(
@@ -245,7 +313,17 @@ async def padmin_sync_refund(refund_id: str, request: Request,
               "updated_at": _iso(datetime.now(timezone.utc))}
     if status == "completed":
         update["completed_at"] = _iso(datetime.now(timezone.utc))
-    await db.subscription_refunds.update_one({"refund_id": refund_id}, {"$set": update})
+    # Terminal-state guard: a completed refund can never flip to failed
+    # (which would free its balance for a second refund).
+    moved = await db.subscription_refunds.update_one(
+        {"refund_id": refund_id, "status": {"$in": list(REFUND_OPEN)}},
+        {"$set": update})
+    if not moved.modified_count:
+        fresh = await db.subscription_refunds.find_one({"refund_id": refund_id}, {"_id": 0})
+        return {"ok": True, "refund": fresh, "synced": False}
+    if status == "failed":
+        await _release_refund_reservation(
+            refund["payment_session_id"], float(refund.get("amount") or 0))
     return {"ok": True, "refund": {**refund, **update}, "synced": True}
 
 
@@ -340,14 +418,26 @@ async def razorpay_webhook(request: Request):
     if not event.startswith("refund.") or not gateway_refund_id:
         return {"received": True, "ignored": True}
 
-    status = {"refund.processed": "completed", "refund.failed": "failed"}.get(event, "pending")
+    # Only processed/failed move a refund, and only from an open state:
+    # out-of-order delivery (failed after processed) must not flip a
+    # completed refund to failed and free its balance (High 13).
+    status = {"refund.processed": "completed", "refund.failed": "failed"}.get(event)
+    if not status:
+        return {"received": True, "ignored": True}
     update = {"status": status, "gateway_status": entity.get("status"),
               "updated_at": _iso(datetime.now(timezone.utc))}
     if status == "completed":
         update["completed_at"] = _iso(datetime.now(timezone.utc))
     if status == "failed":
         update["failure_reason"] = (entity.get("notes") or {}).get("reason") or "Gateway reported failure"
+    refund = await db.subscription_refunds.find_one(
+        {"gateway_refund_id": gateway_refund_id}, {"_id": 0})
     result = await db.subscription_refunds.update_one(
-        {"gateway_refund_id": gateway_refund_id}, {"$set": update}
+        {"gateway_refund_id": gateway_refund_id,
+         "status": {"$in": list(REFUND_OPEN)}},
+        {"$set": update},
     )
+    if status == "failed" and result.modified_count and refund:
+        await _release_refund_reservation(
+            refund["payment_session_id"], float(refund.get("amount") or 0))
     return {"received": True, "matched": result.matched_count}

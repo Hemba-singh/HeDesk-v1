@@ -4,6 +4,7 @@ from datetime import datetime, timezone, timedelta
 from fastapi import HTTPException, Depends, Request, Response, UploadFile, File, Query
 from fastapi.responses import StreamingResponse, Response as FastResponse
 import os, uuid, io, csv, re, hmac, hashlib, secrets, asyncio, jwt, bcrypt, requests, resend, razorpay
+import html as _html_lib
 from typing import Optional, List
 from pydantic import BaseModel
 
@@ -11,10 +12,35 @@ from pydantic import BaseModel
 # DB-backed so limits survive restarts. Records failed logins and
 # signup/forgot-password attempts; rows expire via TTL index on expires_at.
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    # X-Forwarded-For is only honoured when TRUST_PROXY is set (core.client_ip);
+    # otherwise it is client-spoofable and would defeat these rate limits.
+    return client_ip(request)
+
+
+def _is_super_admin(user: dict) -> bool:
+    return bool(user) and (user.get("role") == "super_admin" or user.get("is_super_admin") is True)
+
+
+_SUPER_ADMIN_LOGIN_DETAIL = (
+    "Super-admin accounts must sign in via the platform control panel "
+    "(adm.hedesk.help), not the clinic login."
+)
+
+_dummy_password_hash = None
+
+
+async def _verify_password_or_dummy(password: str, user) -> bool:
+    """Verify against the user's hash, or a dummy hash when there is no user /
+    no password, so login timing does not reveal whether an email exists."""
+    global _dummy_password_hash
+    hashed = (user or {}).get("password_hash")
+    if not hashed:
+        if _dummy_password_hash is None:
+            _dummy_password_hash = await hash_password_async(secrets.token_urlsafe(32))
+        hashed = _dummy_password_hash
+        await verify_password_async(password, hashed)
+        return False
+    return await verify_password_async(password, hashed)
 
 async def _auth_attempt_count(scope: str, email: str, ip: str, window_minutes: int) -> int:
     since = (datetime.now(timezone.utc) - timedelta(minutes=window_minutes)).isoformat()
@@ -64,6 +90,11 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
 
+    # Trial-farming signal only (never blocks signup: a shared/owner phone can
+    # be legitimate) — flagged on the clinic for admin review.
+    trial_phone_reused = bool(await db.users.find_one(
+        {"phone": phone}, {"_id": 0, "user_id": 1}))
+
     referral_code = re.sub(r"[^A-Za-z0-9_-]", "", payload.referral_code or "")[:40].upper()
     clinic_id = f"clinic_{uuid.uuid4().hex[:12]}"
     user_id = f"user_{uuid.uuid4().hex[:12]}"
@@ -79,6 +110,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "intended_plan": "hospital" if payload.account_type == "hospital" else "pro",
         "referral_code": referral_code or None,
         "phone": phone,
+        "trial_phone_reused": trial_phone_reused,
         "plan": "trial",
         "trial_expires_at": (datetime.now(timezone.utc) + timedelta(days=TRIAL_DAYS)).isoformat(),
         "status": "open",
@@ -98,12 +130,13 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
         "tour_seen": False,
         "clinic_id": clinic_id,
         "provider": "email",
+        "token_version": 0,
         "created_at": now_iso,
         "last_login_at": now_iso,
     })
 
     await _send_verification_email(user_id, email, payload.name)
-    token = create_access_token(user_id, email)
+    token = create_access_token(user_id, email, token_version=0)
     set_auth_cookie(response, token)
 
     return {
@@ -126,16 +159,21 @@ async def login(payload: LoginRequest, response: Response, request: Request):
     if await _auth_attempt_count("login_failed", email, ip, 15) >= 10:
         raise HTTPException(status_code=429, detail="Too many failed login attempts. Please try again in 15 minutes.")
     user = await db.users.find_one({"email": email})
-    if not user or not user.get("password_hash") or not await verify_password_async(payload.password, user["password_hash"]):
+    if not await _verify_password_or_dummy(payload.password, user):
         await _record_auth_attempt("login_failed", email, ip)
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    if _is_super_admin(user):
+        # Platform admins use the padmin control panel (own lockout/idle
+        # controls); the clinic login must not mint a super-admin session.
+        # Checked only after the password verifies, so it leaks nothing.
+        raise HTTPException(status_code=403, detail=_SUPER_ADMIN_LOGIN_DETAIL)
     await db.auth_attempts.delete_many({"scope": "login_failed", "email": email})
     now_iso = datetime.now(timezone.utc).isoformat()
     await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"last_login_at": now_iso}})
     if user.get("clinic_id") and user["clinic_id"] != "super":
         await db.clinics.update_one({"clinic_id": user["clinic_id"]}, {"$set": {"last_login_at": now_iso}})
 
-    token = create_access_token(user["user_id"], email)
+    token = create_access_token(user["user_id"], email, token_version=user_token_version(user))
     set_auth_cookie(response, token)
 
     return {
@@ -153,7 +191,9 @@ async def login(payload: LoginRequest, response: Response, request: Request):
 async def logout(response: Response, request: Request):
     session_token = request.cookies.get("session_token")
     if session_token:
-        await db.user_sessions.delete_one({"session_token": session_token})
+        await db.user_sessions.delete_many({"$or": [
+            {"session_token_hash": hashlib.sha256(session_token.encode()).hexdigest()},
+            {"session_token": session_token}]})
     clear_auth_cookies(response)
     return {"ok": True}
 
@@ -229,8 +269,15 @@ async def google_session(request: Request, response: Response):
         phone = ""  # Google signup: phone optional, ignore invalid
     if not session_id:
         raise HTTPException(status_code=400, detail="Missing session_id")
+    ip = _client_ip(request)
+    # Email unknown until the provider responds; key the bucket by IP in both
+    # fields (an empty email would match every record in this scope).
+    if await _auth_attempt_count("google_session", f"ip:{ip}", ip, 60) >= 30:
+        raise HTTPException(status_code=429, detail="Too many Google sign-in attempts. Please try again later.")
+    await _record_auth_attempt("google_session", f"ip:{ip}", ip)
     try:
-        resp = requests.get(
+        resp = await asyncio.to_thread(
+            requests.get,
             "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
             headers={"X-Session-ID": session_id},
             timeout=15,
@@ -241,13 +288,36 @@ async def google_session(request: Request, response: Response):
         logger.error(f"Google session-data failed: {e}")
         raise HTTPException(status_code=400, detail="Google authentication failed")
 
-    email = data["email"].lower()
+    if not isinstance(data, dict) or not data.get("email") or not data.get("session_token"):
+        raise HTTPException(status_code=400, detail="Google authentication failed")
+    email = str(data["email"]).lower().strip()
     name = data.get("name", email.split("@")[0])
     picture = data.get("picture", "")
     session_token = data["session_token"]
 
+    # Pre-hijacking guard: never trust/link an email the provider has not
+    # verified. If the provider payload carries no verified flag at all this
+    # fails closed (Google UI is retired; email signup/login is unaffected).
+    _verified_raw = next((data[k] for k in ("email_verified", "verified_email", "emailVerified")
+                          if k in data), None)
+    provider_email_verified = _verified_raw is True or str(_verified_raw).lower() in ("true", "1", "yes")
+    if not provider_email_verified:
+        raise HTTPException(status_code=403, detail="Google account email is not verified. Please verify it with Google, or sign in with email and password.")
+
     existing = await db.users.find_one({"email": email})
     if existing:
+        if _is_super_admin(existing):
+            raise HTTPException(status_code=403, detail=_SUPER_ADMIN_LOGIN_DETAIL)
+        # Auto-link only into an account that itself proved ownership of the
+        # email. An unverified password signup with this email must not be
+        # taken over (or silently merged) via Google: reject and let the
+        # owner sign in with their password and verify first. Legacy Google-
+        # created accounts (provider=google, pre-flag) are the same identity
+        # method, so they are not a pre-hijack vector.
+        existing_verified = existing.get("email_verified") is True or (
+            "email_verified" not in existing and existing.get("provider") == "google")
+        if not existing_verified:
+            raise HTTPException(status_code=403, detail="An account with this email exists but is not verified. Sign in with your password and verify your email before using Google sign-in.")
         user_id = existing["user_id"]
         clinic_id = existing["clinic_id"]
         account_type = existing.get("account_type") or "clinic"
@@ -279,13 +349,16 @@ async def google_session(request: Request, response: Response):
             "tour_seen": False,
             "clinic_id": clinic_id,
             "provider": "google",
+            "token_version": 0,
             "created_at": now_iso,
         })
 
     expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     await db.user_sessions.insert_one({
         "user_id": user_id,
-        "session_token": session_token,
+        # Hash at rest: a DB leak must not yield live session cookies.
+        "session_token_hash": hashlib.sha256(str(session_token).encode()).hexdigest(),
+        "token_version": user_token_version(existing) if existing else 0,
         "expires_at": expires_at.isoformat(),
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
@@ -347,12 +420,15 @@ async def forgot_password(payload: ForgotPasswordRequest, request: Request):
         # (host-header injection would send victims to an attacker's site).
         # Never log the link/token.
         origin = os.environ.get("APP_BASE_URL", "https://hedesk.help").rstrip("/")
-        reset_link = f"{origin}/reset-password?token={token}"
+        # Fragment, not query string: fragments are never sent to servers or
+        # captured in analytics page URLs / Referer headers. The reset page
+        # must read location.hash (keeping ?token= as a legacy fallback).
+        reset_link = f"{origin}/reset-password#token={token}"
 
         html = f"""
         <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
           <h2 style="color: #0F172A;">Reset your hedesk password</h2>
-          <p style="color: #475569;">Hi {user.get('name', 'there')},</p>
+          <p style="color: #475569;">Hi {_html_lib.escape(str(user.get('name') or 'there'))},</p>
           <p style="color: #475569;">We received a request to reset your password. Click the button below to choose a new one. This link expires in 1 hour.</p>
           <p style="margin: 32px 0;">
             <a href="{reset_link}" style="background: #2563EB; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: 600;">Reset password</a>
@@ -373,9 +449,13 @@ async def reset_password(payload: ResetPasswordRequest):
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
     token_hash = hashlib.sha256(payload.token.encode()).hexdigest()
     # token_hash is current; plain "token" fallback covers links issued
-    # before this change (they expire within 1 hour anyway).
-    record = await db.password_reset_tokens.find_one(
-        {"used": False, "$or": [{"token_hash": token_hash}, {"token": payload.token}]}, {"_id": 0})
+    # before this change (they expire within 1 hour anyway). Claim atomically
+    # (used False->True in one operation) so a link cannot be replayed by
+    # two concurrent requests.
+    record = await db.password_reset_tokens.find_one_and_update(
+        {"used": False, "$or": [{"token_hash": token_hash}, {"token": payload.token}]},
+        {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}},
+        projection={"_id": 0})
     if not record:
         raise HTTPException(status_code=400, detail="Invalid or expired reset link")
     expires_at = record["expires_at"]
@@ -391,8 +471,11 @@ async def reset_password(payload: ResetPasswordRequest):
         {"user_id": record["user_id"]},
         {"$set": {"password_hash": new_hash}},
     )
-    await db.password_reset_tokens.update_one(
-        {"used": False, "$or": [{"token_hash": token_hash}, {"token": payload.token}]},
+    # Revoke every existing session (JWTs via token_version, Google sessions
+    # deleted) and invalidate any other outstanding reset links.
+    await bump_token_version(record["user_id"])
+    await db.password_reset_tokens.update_many(
+        {"user_id": record["user_id"], "used": False},
         {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}},
     )
     return {"ok": True, "message": "Password updated successfully."}
@@ -411,10 +494,12 @@ async def _send_verification_email(user_id: str, email: str, name: str):
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
     origin = os.environ.get("APP_BASE_URL", "https://hedesk.help").rstrip("/")
-    link = f"{origin}/verify-email?token={token}"
+    # Fragment token (see reset link): never in server logs/analytics/Referer.
+    # The verify page must read location.hash (?token= legacy fallback).
+    link = f"{origin}/verify-email#token={token}"
     html = f"""<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;">
       <h2 style="color:#0F172A;">Verify your HeDesk email</h2>
-      <p style="color:#475569;">Hi {name or 'there'}, welcome to HeDesk. Confirm this email so trial and billing updates reach you. Link expires in 24 hours.</p>
+      <p style="color:#475569;">Hi {_html_lib.escape(str(name or 'there'))}, welcome to HeDesk. Confirm this email so trial and billing updates reach you. Link expires in 24 hours.</p>
       <p style="margin:32px 0;"><a href="{link}" style="background:#2563EB;color:white;padding:12px 24px;text-decoration:none;border-radius:8px;font-weight:600;">Verify email</a></p>
       <p style="color:#94A3B8;font-size:13px;">If you didn't sign up, ignore this email.</p></div>"""
     await send_email(email, "Verify your HeDesk email", html)
@@ -425,8 +510,10 @@ class VerifyEmailRequest(BaseModel):
 @api_router.post("/auth/verify-email")
 async def verify_email(payload: VerifyEmailRequest):
     token_hash = hashlib.sha256(payload.token.encode()).hexdigest()
-    record = await db.email_verification_tokens.find_one(
-        {"token_hash": token_hash, "used": False}, {"_id": 0})
+    record = await db.email_verification_tokens.find_one_and_update(
+        {"token_hash": token_hash, "used": False},
+        {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}},
+        projection={"_id": 0})
     if not record:
         raise HTTPException(status_code=400, detail="Invalid or already-used verification link")
     expires_at = record["expires_at"]
@@ -438,8 +525,6 @@ async def verify_email(payload: VerifyEmailRequest):
         raise HTTPException(status_code=400, detail="Verification link expired. Sign in and resend.")
     await db.users.update_one({"user_id": record["user_id"]},
         {"$set": {"email_verified": True, "email_verified_at": datetime.now(timezone.utc).isoformat()}})
-    await db.email_verification_tokens.update_one({"token_hash": token_hash},
-        {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}})
     return {"ok": True, "message": "Email verified."}
 
 @api_router.post("/auth/resend-verification")

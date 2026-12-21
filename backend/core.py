@@ -33,7 +33,39 @@ from emergentintegrations.payments.stripe.checkout import (
     CheckoutSessionRequest,
 )
 
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+
 # ----------------------- Config -----------------------
+# Fail closed on environment: unset means production (docs off, secret
+# warnings on). Local/preview runs that want /docs set APP_ENV=development.
+APP_ENV = (os.environ.get('APP_ENV') or os.environ.get('ENVIRONMENT')
+           or os.environ.get('ENV') or 'production').strip().lower()
+IS_PRODUCTION = APP_ENV in ('prod', 'production')
+
+# X-Forwarded-For is client-spoofable unless a trusted proxy in front of us
+# strips/overwrites it (or appends the real peer). Only honour it when the
+# operator opts in with TRUST_PROXY: "true" (proxy overwrites XFF; take the
+# first entry) or a hop count like "1" (proxy appends; take that many entries
+# from the right, so a spoofed leftmost value is ignored). Default: socket
+# peer only. NOTE: behind a proxy with TRUST_PROXY unset, every client shares
+# the proxy IP for rate limits — set TRUST_PROXY in that deployment.
+_trust_proxy_raw = os.environ.get('TRUST_PROXY', '').strip().lower()
+_TRUST_PROXY_HOPS = int(_trust_proxy_raw) if _trust_proxy_raw.isdigit() else 0
+TRUST_PROXY = _trust_proxy_raw in ('true', 'yes', 'on') or _TRUST_PROXY_HOPS > 0
+
+
+def client_ip(request: Request) -> str:
+    """Rate-limit identity. Never trust XFF unless TRUST_PROXY is set."""
+    if TRUST_PROXY:
+        fwd = [p.strip() for p in request.headers.get('x-forwarded-for', '').split(',') if p.strip()]
+        if fwd:
+            if _TRUST_PROXY_HOPS:
+                return fwd[-min(_TRUST_PROXY_HOPS, len(fwd))]
+            return fwd[0]
+    return request.client.host if request.client else 'unknown'
+
+
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url, maxPoolSize=int(os.environ.get('MONGO_MAX_POOL','50')), minPoolSize=5, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000, socketTimeoutMS=20000, retryWrites=True)
 db = client[os.environ['DB_NAME']]
@@ -53,7 +85,28 @@ WASENDER_BASE_URL = os.environ.get('WASENDER_BASE_URL', 'https://wasenderapi.com
 MSG91_TEMPLATE_ID = os.environ.get('MSG91_TEMPLATE_ID', '')
 MSG91_SENDER_ID = os.environ.get('MSG91_SENDER_ID', '')
 PATIENT_APP_API_KEY = os.environ.get('PATIENT_APP_API_KEY', '')
-PATIENT_JWT_SECRET = os.environ.get('PATIENT_JWT_SECRET', JWT_SECRET + '_patient')
+# Patient tokens must not share the staff JWT secret (cross-type confusion).
+# Preferred: a distinct PATIENT_JWT_SECRET in the environment. Fallback keeps
+# the legacy derived value so existing patient sessions are NOT invalidated
+# by this change, but it is derived from JWT_SECRET, so a JWT_SECRET leak
+# compromises patient tokens too — set a distinct secret (doing so logs
+# patient-app users out once) and rotate. Warn loudly instead of failing
+# closed, which would break the patient API in prod if the env var is absent.
+_patient_secret_env = os.environ.get('PATIENT_JWT_SECRET', '')
+if _patient_secret_env and _patient_secret_env != JWT_SECRET:
+    PATIENT_JWT_SECRET = _patient_secret_env
+else:
+    PATIENT_JWT_SECRET = JWT_SECRET + '_patient'
+    logger.warning(
+        'PATIENT_JWT_SECRET %s; using value derived from JWT_SECRET. '
+        'Set a distinct PATIENT_JWT_SECRET in production.',
+        'is identical to JWT_SECRET' if _patient_secret_env else 'is not set')
+if len(JWT_SECRET) < 32:
+    logger.warning('JWT_SECRET is shorter than 32 characters; use a long random secret.')
+if not TRUST_PROXY:
+    logger.warning('TRUST_PROXY is not set: X-Forwarded-For is ignored and rate '
+                   'limits use the socket peer IP. Set TRUST_PROXY only behind a '
+                   'proxy that strips/appends X-Forwarded-For itself.')
 
 if RESEND_API_KEY:
     resend.api_key = RESEND_API_KEY
@@ -109,10 +162,14 @@ STORAGE_URL = "https://integrations.emergentagent.com/objstore/api/v1/storage"
 STORAGE_BACKEND = os.environ.get('STORAGE_BACKEND', 'auto').strip().lower()
 LOCAL_STORAGE_DIR = Path(os.environ.get('LOCAL_STORAGE_DIR', str(ROOT_DIR / 'uploads')))
 
-logger = logging.getLogger(__name__)
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
-
-app = FastAPI(title="hedesk API")
+# No interactive docs / OpenAPI schema in production (route + model map for
+# attackers). APP_ENV=development re-enables them locally.
+app = FastAPI(
+    title="hedesk API",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
+)
 api_router = APIRouter(prefix="/api")
 
 # ----------------------- Storage helpers -----------------------
@@ -222,12 +279,35 @@ async def hash_password_async(password: str) -> str:
 async def verify_password_async(plain: str, hashed: str) -> bool:
     return await asyncio.to_thread(verify_password, plain, hashed)
 
-def create_access_token(user_id: str, email: str) -> str:
+def user_token_version(user: dict) -> int:
+    """Session-revocation counter. Legacy users/tokens have no field = 0, so
+    existing sessions survive this deploy; bumping it (password reset/change)
+    invalidates every previously issued access token and Google session."""
+    try:
+        return int((user or {}).get("token_version") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+async def bump_token_version(user_id: str) -> None:
+    """Revoke all sessions for a user: JWTs carry the old tv and Google
+    session rows are deleted. Call on password reset/change and on any
+    suspected compromise. (Plain logout does not bump: other devices the
+    user is legitimately signed in on stay signed in.)"""
+    await db.users.update_one({"user_id": user_id}, {"$inc": {"token_version": 1}})
+    await db.user_sessions.delete_many({"user_id": user_id})
+
+
+def create_access_token(user_id: str, email: str, token_version: int = 0) -> str:
+    now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
         "email": email,
-        "exp": datetime.now(timezone.utc) + timedelta(hours=12),
+        "iat": now,
+        "exp": now + timedelta(hours=12),
         "type": "access",
+        "tv": int(token_version or 0),
+        "jti": secrets.token_urlsafe(16),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
@@ -260,7 +340,12 @@ async def assert_clinic_active(user: dict) -> dict:
     clinic = await db.clinics.find_one(
         {"clinic_id": clinic_id}, {"_id": 0, "suspended": 1, "suspension_reason": 1}
     )
-    if clinic and clinic.get("suspended"):
+    if not clinic:
+        # Fail closed: a staff account pointing at a deleted/never-created
+        # clinic must not keep working (entitlements already treat a missing
+        # clinic as expired/read-only).
+        raise HTTPException(status_code=403, detail="Clinic account not found. Please contact support@hedesk.help.")
+    if clinic.get("suspended"):
         reason = clinic.get("suspension_reason")
         detail = SUSPENDED_MESSAGE + (f" Reason: {reason}" if reason else "")
         raise HTTPException(status_code=403, detail=detail)
@@ -276,6 +361,16 @@ async def get_current_user(request: Request) -> dict:
             if payload.get("type") == "access":
                 user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
                 if user:
+                    # Revocation: token tv must match the user's current
+                    # token_version (legacy tokens/users both default to 0).
+                    # Raise rather than fall through to the Google session
+                    # cookie, which must not resurrect a revoked session.
+                    try:
+                        token_tv = int(payload.get("tv") or 0)
+                    except (TypeError, ValueError):
+                        token_tv = -1
+                    if token_tv != user_token_version(user):
+                        raise HTTPException(status_code=401, detail="Session revoked. Please sign in again.")
                     return await assert_clinic_active(user)
             elif payload.get("type") == "impersonation":
                 # Support login-as: JWT alone is never enough. A live,
@@ -336,16 +431,31 @@ async def get_current_user(request: Request) -> dict:
             session_token = auth_header[7:]
 
     if session_token:
-        session_doc = await db.user_sessions.find_one({"session_token": session_token}, {"_id": 0})
+        # Sessions are stored hashed (a DB leak must not yield live session
+        # cookies); the plaintext fallback only covers rows issued before
+        # this change, which expire within 7 days.
+        session_hash = hashlib.sha256(session_token.encode()).hexdigest()
+        session_doc = await db.user_sessions.find_one(
+            {"$or": [{"session_token_hash": session_hash},
+                     {"session_token": session_token}]}, {"_id": 0})
         if session_doc:
-            expires_at = session_doc["expires_at"]
-            if isinstance(expires_at, str):
-                expires_at = datetime.fromisoformat(expires_at)
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-            if expires_at >= datetime.now(timezone.utc):
+            try:
+                expires_at = session_doc["expires_at"]
+                if isinstance(expires_at, str):
+                    expires_at = datetime.fromisoformat(expires_at)
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+            except (KeyError, TypeError, ValueError):
+                expires_at = None
+            if expires_at and expires_at >= datetime.now(timezone.utc):
                 user = await db.users.find_one({"user_id": session_doc["user_id"]}, {"_id": 0, "password_hash": 0})
                 if user:
+                    try:
+                        session_tv = int(session_doc.get("token_version") or 0)
+                    except (TypeError, ValueError):
+                        session_tv = -1
+                    if session_tv != user_token_version(user):
+                        raise HTTPException(status_code=401, detail="Session revoked. Please sign in again.")
                     return await assert_clinic_active(user)
 
     raise HTTPException(status_code=401, detail="Not authenticated")
@@ -650,10 +760,15 @@ FEATURE_LABELS = {
 
 async def get_clinic_features(clinic_id: Optional[str]) -> dict:
     base = {f: True for f in PLATFORM_FEATURES}
-    if not clinic_id or clinic_id == "super":
+    if clinic_id == "super":
         return base
+    if not clinic_id:
+        # Fail closed: no clinic = no modules (was all-on).
+        return {f: False for f in PLATFORM_FEATURES}
     clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"_id": 0, "features": 1})
-    for key, value in ((clinic or {}).get("features") or {}).items():
+    if not clinic:
+        return {f: False for f in PLATFORM_FEATURES}
+    for key, value in (clinic.get("features") or {}).items():
         if key in base and isinstance(value, bool):
             base[key] = value
     return base
@@ -661,7 +776,7 @@ async def get_clinic_features(clinic_id: Optional[str]) -> dict:
 
 async def assert_feature_enabled(clinic_id: Optional[str], feature: str):
     features = await get_clinic_features(clinic_id)
-    if not features.get(feature, True):
+    if not features.get(feature, False):
         raise HTTPException(
             status_code=403,
             detail=f"{FEATURE_LABELS.get(feature, feature)} is switched off for this clinic.",
@@ -696,6 +811,7 @@ PLAN_UPGRADE_DETAIL = {
 
 _ent_cache = {}
 _ENT_TTL = 45.0
+_paid_no_expiry_warned = set()
 async def get_clinic_entitlements(clinic_id: str) -> dict:
     import time as _time
     hit = _ent_cache.get(clinic_id)
@@ -722,11 +838,16 @@ async def _get_clinic_entitlements_uncached(clinic_id: str) -> dict:
         {"_id": 0, "plan": 1, "plan_expires_at": 1, "trial_expires_at": 1, "created_at": 1, "account_type": 1},
     )
     if not clinic:
+        # Fail closed (also covers clinic_id=None/unknown): a missing clinic
+        # row is expired/read-only, never full Pro.
         return {"plan": "expired", "features": {k: False for k in PLAN_FEATURES["pro"]},
-                "trial_expires_at": None, "plan_expires_at": None, "read_only": True}
+                "trial_expires_at": None, "plan_expires_at": None, "read_only": True,
+                "entitlement_warning": "clinic_not_found"}
 
     now = datetime.now(timezone.utc)
-    plan = clinic.get("plan") or "trial"
+    # No silent trial default: a row with no plan only counts as trial when it
+    # actually carries a trial expiry; anything else is unknown -> expired.
+    plan = clinic.get("plan") or ("trial" if clinic.get("trial_expires_at") else None)
     expires_at = clinic.get("plan_expires_at")
     trial_expires_at = clinic.get("trial_expires_at")
 
@@ -750,10 +871,23 @@ async def _get_clinic_entitlements_uncached(clinic_id: str) -> dict:
     paid_lapsed = plan in ("basic", "pro", "hospital") and paid_dt is not None and paid_dt < now
 
     trial_active = plan == "trial" and trial_dt is not None and trial_dt >= now
+    entitlement_warning = None
 
     if plan in ("basic", "pro", "hospital") and not paid_lapsed:
         features = dict(PLAN_FEATURES[plan])
         read_only = False
+        if paid_dt is None:
+            # Grandfathered, deliberately not fail-closed: a paid plan with
+            # no plan_expires_at (legacy/manual activation) keeps working so
+            # a paying clinic is never cut off by a data gap, but it is
+            # flagged + logged once per clinic so it can be backfilled with
+            # a real expiry (after which normal lapse rules apply). Trial /
+            # unknown / missing-clinic states above/below fail closed.
+            entitlement_warning = "paid_plan_missing_expiry"
+            if clinic_id not in _paid_no_expiry_warned:
+                _paid_no_expiry_warned.add(clinic_id)
+                logger.warning("Clinic %s is on paid plan %r with no plan_expires_at; "
+                               "grandfathered as active — backfill an expiry.", clinic_id, plan)
     elif trial_active:
         # Hospital signups trial the Hospital tier (₹1,399/mo after trial);
         # clinic signups trial Pro. Legacy accounts default to clinic.
@@ -766,7 +900,7 @@ async def _get_clinic_entitlements_uncached(clinic_id: str) -> dict:
         features = {k: False for k in PLAN_FEATURES["pro"]}
         read_only = True
         plan = "expired"
-    else:  # paid plan lapsed
+    else:  # paid plan lapsed, or unknown/missing plan: fail closed
         features = {k: False for k in PLAN_FEATURES["pro"]}
         read_only = True
         plan = "expired"
@@ -778,6 +912,7 @@ async def _get_clinic_entitlements_uncached(clinic_id: str) -> dict:
         "trial_expires_at": trial_dt.isoformat() if trial_dt else None,
         "plan_expires_at": paid_dt.isoformat() if paid_dt else None,
         "read_only": read_only,
+        "entitlement_warning": entitlement_warning,
     }
 
 
@@ -794,11 +929,14 @@ async def require_plan_feature(clinic_id: str, feature: str):
     ent = await get_clinic_entitlements(clinic_id)
     if ent["read_only"]:
         raise HTTPException(status_code=402, detail=TRIAL_READ_ONLY_DETAIL)
-    allowed = ent["features"].get(feature)
+    if feature not in ent["features"]:
+        # Unknown feature name must fail closed, not silently allow.
+        raise HTTPException(status_code=402, detail=PLAN_UPGRADE_DETAIL.get(feature, "Upgrade required."))
+    allowed = ent["features"][feature]
     if allowed is False:
         raise HTTPException(status_code=402, detail=PLAN_UPGRADE_DETAIL.get(feature, "Upgrade required."))
-    if isinstance(allowed, int):  # e.g. doctor_accounts limit — caller enforces count
-        return ent
+    # True, an int limit (doctor_accounts — caller enforces count), or None
+    # (unlimited doctor_accounts on pro/hospital) all allow.
     return ent
 
 

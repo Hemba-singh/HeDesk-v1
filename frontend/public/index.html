@@ -30,14 +30,43 @@
         <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400;14..32,450;14..32,500;14..32,600;14..32,700;14..32,800&display=swap" rel="stylesheet" />
 
 
+        <!-- Analytics must never see auth tokens (High 5): reset/verify
+             links carry ?token=, and GA/PostHog would otherwise record the
+             full URL. On token pages analytics is not loaded at all; on
+             other pages sensitive query params are stripped from the
+             page_location / event URLs sent. The URL itself is NOT
+             rewritten, so the app can still read its token. -->
+        <script>
+            window.__hedeskSensitiveParams = ["token","code","access_token","refresh_token","reset_token","verification_token","verify_token","otp","password"];
+            window.__hedeskAnalyticsBlocked =
+                /(reset-password|verify-email|email-verification|auth\/callback|oauth|magic-link|accept-invite)/i.test(window.location.pathname) ||
+                window.__hedeskSensitiveParams.some(function (k) {
+                    return new URLSearchParams(window.location.search).has(k);
+                });
+            window.__hedeskSanitizeUrl = function (url) {
+                return String(url || "").replace(
+                    /([?&](?:token|code|access_token|refresh_token|reset_token|verification_token|verify_token|otp|password)=)[^&#]*/gi,
+                    "$1[redacted]");
+            };
+        </script>
+
         <!-- Google tag (gtag.js) -->
-           <script async src="https://www.googletagmanager.com/gtag/js?id=G-B33HX5CFRH"></script>
            <script>
             window.dataLayer = window.dataLayer || [];
             function gtag(){dataLayer.push(arguments);}
-            gtag('js', new Date());
-
-            gtag('config', 'G-B33HX5CFRH');
+            if (window.__hedeskAnalyticsBlocked) {
+                window["ga-disable-G-B33HX5CFRH"] = true;
+            } else {
+                var gaScript = document.createElement("script");
+                gaScript.async = true;
+                gaScript.src = "https://www.googletagmanager.com/gtag/js?id=G-B33HX5CFRH";
+                document.head.appendChild(gaScript);
+                gtag('js', new Date());
+                gtag('config', 'G-B33HX5CFRH', {
+                    page_location: window.__hedeskSanitizeUrl(window.location.href),
+                    page_path: window.location.pathname,
+                });
+            }
             </script>
 
         <!--
@@ -132,7 +161,7 @@
                     }),
                     (e.__SV = 1));
             })(document, window.posthog || []);
-            posthog.init("phc_xAvL2Iq4tFmANRE7kzbKwaSqp1HJjN7x48s3vr0CMjs", {
+            if (!window.__hedeskAnalyticsBlocked) posthog.init("phc_xAvL2Iq4tFmANRE7kzbKwaSqp1HJjN7x48s3vr0CMjs", {
                 api_host: "https://us.i.posthog.com",
                 person_profiles: "identified_only", // or 'always' to create profiles for anonymous users as well,
                 // Patient data must never be recorded: session replay is
@@ -140,6 +169,18 @@
                 // any future recording must mask all text and inputs.
                 disable_session_recording: true,
                 autocapture: false,
+                // Scrub token params from any URL property (incl. SPA
+                // navigations onto a token page after init elsewhere).
+                before_send: function (event) {
+                    if (event && event.properties) {
+                        ["$current_url", "$referrer", "$initial_referrer"].forEach(function (k) {
+                            if (event.properties[k]) {
+                                event.properties[k] = window.__hedeskSanitizeUrl(event.properties[k]);
+                            }
+                        });
+                    }
+                    return event;
+                },
                 session_recording: {
                     recordCrossOriginIframes: false,
                     capturePerformance: false,

@@ -9,7 +9,7 @@ export default function VerifyEmail() {
   const [state, setState] = useState("loading");
   const [msg, setMsg] = useState("");
   useEffect(() => {
-    const token = params.get("token");
+    const token = params.get("token") || new URLSearchParams(window.location.hash.replace(/^#/, "")).get("token");
     if (!token) { setState("error"); setMsg("Missing verification token."); return; }
     api.post("/auth/verify-email", { token })
       .then(() => setState("ok"))
