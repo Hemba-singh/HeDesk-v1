@@ -190,8 +190,8 @@ function Reveal({ children, className = "", delay = 0, y = 28 }) {
     <motion.div
       ref={ref}
       className={className}
-      initial={{ opacity: 0, y }}
-      animate={inView ? { opacity: 1, y: 0 } : { opacity: 0, y }}
+      initial={{ y }}
+      animate={inView ? { y: 0 } : { y }}
       transition={{ duration: 0.75, delay, ease: [0.22, 1, 0.36, 1] }}
     >
       {children}
@@ -227,8 +227,8 @@ function Hero() {
       <div className="max-w-6xl mx-auto hero-inner">
         <motion.div
           className="hero-copy"
-          initial={{ opacity: 0, y: 28 }}
-          animate={{ opacity: 1, y: 0 }}
+          initial={{ y: 28 }}
+          animate={{ y: 0 }}
           transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}
         >
           <div className="hero-eyebrow">
@@ -272,8 +272,8 @@ function Hero() {
 
         <motion.div
           className="hero-dashboard"
-          initial={{ opacity: 0, y: 80, scale: 0.94 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
+          initial={{ y: 80, scale: 0.94 }}
+          animate={{ y: 0, scale: 1 }}
           transition={{ duration: 1, delay: 0.15, ease: [0.22, 1, 0.36, 1] }}
           whileHover={{ y: -8, scale: 1.008 }}
           style={{ transformPerspective: 1200 }}
@@ -385,7 +385,7 @@ function StatsBar() {
     { label: "minutes to set up", value: 60, prefix: "<", suffix: "" },
   ];
   return (
-    <motion.div initial={{opacity:0,y:24}} whileInView={{opacity:1,y:0}} viewport={{once:true,amount:0.2}} transition={{duration:.7,ease:[.22,1,.36,1]}} className="stats-section" style={{ borderTop:`1px solid ${T.border}`,borderBottom:`1px solid ${T.border}`,margin:"0 0",padding:"40px 24px" }}>
+    <motion.div initial={{y:24}} whileInView={{y:0}} viewport={{once:true,amount:0.05}} transition={{duration:.7,ease:[.22,1,.36,1]}} className="stats-section" style={{ borderTop:`1px solid ${T.border}`,borderBottom:`1px solid ${T.border}`,margin:"0 0",padding:"40px 24px" }}>
       <div className="max-w-6xl mx-auto grid grid-cols-2 md:grid-cols-4 gap-8">
         {stats.map(s=>(
           <div key={s.label}>
@@ -417,7 +417,7 @@ const FEATURES = [
 
 function Features() {
   return (
-    <motion.section className="features-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="features" style={{ padding:"96px 24px" }}>
+    <motion.section className="features-section" initial={{ y: 28 }} whileInView={{ y: 0 }} viewport={{ once: true, amount: 0.05 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="features" style={{ padding:"96px 24px" }}>
       <div className="max-w-6xl mx-auto">
         {/* Header — left aligned, not centered */}
         <div style={{ maxWidth:560,marginBottom:64 }}>
@@ -472,7 +472,7 @@ function Features() {
 /* ─── MICROSITE ──────────────────────────────────────────── */
 function Microsite() {
   return (
-    <motion.section className="microsite-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="microsite" style={{ padding:"80px 24px",background:T.surface,borderTop:`1px solid ${T.border}`,borderBottom:`1px solid ${T.border}` }}>
+    <motion.section className="microsite-section" initial={{ y: 28 }} whileInView={{ y: 0 }} viewport={{ once: true, amount: 0.05 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="microsite" style={{ padding:"80px 24px",background:T.surface,borderTop:`1px solid ${T.border}`,borderBottom:`1px solid ${T.border}` }}>
       <Reveal className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
         <div>
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
@@ -558,7 +558,7 @@ const STEPS = [
 
 function Workflow() {
   return (
-    <motion.section className="workflow-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} style={{ padding:"96px 24px" }}>
+    <motion.section className="workflow-section" initial={{ y: 28 }} whileInView={{ y: 0 }} viewport={{ once: true, amount: 0.05 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} style={{ padding:"96px 24px" }}>
       <div className="max-w-4xl mx-auto">
         <div style={{ maxWidth:500,marginBottom:56 }}>
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
@@ -613,7 +613,7 @@ const REVIEWS = [
 
 function Testimonials() {
   return (
-    <motion.section className="testimonials-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="reviews" style={{ padding:"80px 0",background:T.surface,borderTop:`1px solid ${T.border}` }}>
+    <motion.section className="testimonials-section" initial={{ y: 28 }} whileInView={{ y: 0 }} viewport={{ once: true, amount: 0.05 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="reviews" style={{ padding:"80px 0",background:T.surface,borderTop:`1px solid ${T.border}` }}>
       <div className="testimonials-heading" style={{ maxWidth:1152,margin:"0 auto",paddingLeft:24 }}>
         <div style={{ maxWidth:480,marginBottom:48 }}>
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
@@ -675,7 +675,7 @@ const PLANS = [
 
 function Pricing() {
   return (
-    <motion.section className="pricing-section" initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="pricing" style={{ padding:"96px 24px" }}>
+    <motion.section className="pricing-section" initial={{ y: 28 }} whileInView={{ y: 0 }} viewport={{ once: true, amount: 0.05 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} id="pricing" style={{ padding:"96px 24px" }}>
       <div className="max-w-5xl mx-auto">
         <div style={{ maxWidth:480,marginBottom:56 }}>
           <div style={{ display:"flex",alignItems:"center",gap:12,marginBottom:16 }}>
@@ -767,7 +767,7 @@ function Pricing() {
 /* ─── FINAL CTA ──────────────────────────────────────────── */
 function FinalCTA() {
   return (
-    <motion.section initial={{ opacity: 0, y: 28 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.12 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} style={{ padding:"80px 24px",background:T.surface,borderTop:`1px solid ${T.border}` }}>
+    <motion.section initial={{ y: 28 }} whileInView={{ y: 0 }} viewport={{ once: true, amount: 0.05 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }} style={{ padding:"80px 24px",background:T.surface,borderTop:`1px solid ${T.border}` }}>
       <div className="max-w-5xl mx-auto">
         <motion.div whileHover={{y:-4}} transition={{type:"spring",stiffness:300,damping:24}} className="final-cta-card" style={{ background:`linear-gradient(135deg, ${T.blue}30, #6366F120)`,
           border:`1px solid ${T.blue}40`,borderRadius:24,padding:"64px 48px",
@@ -1358,7 +1358,7 @@ const GLASS_CSS = `
 export default function Landing() {
   useEffect(()=>{ document.documentElement.style.scrollBehavior="smooth"; return()=>{ document.documentElement.style.scrollBehavior=""; }; },[]);
   return (
-    <div style={{ minHeight:"100vh",color:T.text }} data-testid="landing-root">
+    <div style={{ minHeight:"100vh",color:T.text,background:T.bg,position:"relative",isolation:"isolate" }} data-testid="landing-root">
       <style>{GLASS_CSS}</style>
       <PageMeta
         title="HeDesk — Clinic Management Software for Indian Doctors"

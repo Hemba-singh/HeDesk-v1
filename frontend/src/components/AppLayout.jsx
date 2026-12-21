@@ -92,6 +92,9 @@ export default function AppLayout({ children }) {
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  // Never carry a dim overlay (mobile drawer / search dialog) across
+  // navigation — a leftover backdrop makes the next page look dimmed.
+  useEffect(() => { setMobileOpen(false); setSearchOpen(false); }, [location.pathname]);
   const [profileOpen, setProfileOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);

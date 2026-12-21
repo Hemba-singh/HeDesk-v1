@@ -344,6 +344,60 @@ async def assert_clinic_active(user: dict) -> dict:
         {"clinic_id": clinic_id}, {"_id": 0, "suspended": 1, "suspension_reason": 1}
     )
     if not clinic:
+        # Orphaned owner repair (live issue 2026-12-21): legacy/manual
+        # accounts (e.g. an internal hospital login converted before
+        # hospital signup existed) can carry account_type + clinic_id on
+        # the user doc with no matching clinics doc. The fail-closed 403
+        # below locked such an owner out of every endpoint while login
+        # still succeeded, which looked like session loss. There is no
+        # clinic-delete route (platform admin only suspends), so a missing
+        # doc is a data inconsistency, not a deletion to resurrect: heal
+        # it once, owner-like roles only, with a trial anchored to the
+        # account's own created_at (extended once to now+TRIAL_DAYS only
+        # if that anchor is already past, so the dashboard can load; the
+        # healed doc then exists and this can never repeat). Staff roles
+        # still fail closed below.
+        if (user.get("role") in ("admin", "doctor")
+                and user.get("account_type") in ("clinic", "hospital")):
+            now = datetime.now(timezone.utc)
+            created = None
+            try:
+                created = datetime.fromisoformat(
+                    str(user.get("created_at")).replace("Z", "+00:00"))
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                created = None
+            trial_end = (created + timedelta(days=TRIAL_DAYS)) if created else None
+            extended = trial_end is None or trial_end < now
+            if extended:
+                trial_end = now + timedelta(days=TRIAL_DAYS)
+            healed = {
+                "clinic_id": clinic_id,
+                "name": user.get("clinic_name") or user.get("name") or "HeDesk account",
+                "slug": await _unique_slug(user.get("clinic_name") or user.get("name") or "clinic"),
+                "owner_id": user.get("user_id"),
+                "account_type": user["account_type"],
+                "intended_plan": "hospital" if user["account_type"] == "hospital" else "pro",
+                "phone": user.get("phone") or "",
+                "plan": "trial",
+                "trial_expires_at": trial_end.isoformat(),
+                "status": "open",
+                "created_at": (created or now).isoformat(),
+                "healed_missing_clinic": True,
+                "healed_at": now.isoformat(),
+                "healed_trial_extended": extended,
+            }
+            await db.clinics.update_one(
+                {"clinic_id": clinic_id}, {"$setOnInsert": healed}, upsert=True)
+            try:
+                _ent_cache.pop(clinic_id, None)
+            except NameError:
+                pass
+            logger.warning(
+                "Healed missing clinic doc for clinic_id=%s user=%s account_type=%s",
+                clinic_id, user.get("user_id"), user["account_type"])
+            return user
         # Fail closed: a staff account pointing at a deleted/never-created
         # clinic must not keep working (entitlements already treat a missing
         # clinic as expired/read-only).

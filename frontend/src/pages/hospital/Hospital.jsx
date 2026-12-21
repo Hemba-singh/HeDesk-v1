@@ -59,13 +59,16 @@ const patch = (url, body, msg, reload) => mutate("patch", url, body, msg, reload
 function useLoad(loader, deps = []) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const reload = useCallback(async () => {
     setLoading(true);
+    setError(null);
     try {
       const d = await loader();
       setData(d);
       return d;
     } catch (e) {
+      setError(errMsg(e, "Could not load"));
       if (e?.response?.status !== 402) toast.error(errMsg(e, "Could not load"));
       return null;
     } finally {
@@ -74,7 +77,7 @@ function useLoad(loader, deps = []) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   useEffect(() => { reload(); }, [reload]);
-  return { data, loading, reload, setData };
+  return { data, loading, error, reload, setData };
 }
 
 function useFormState(init) {
@@ -631,9 +634,14 @@ const HOME_META = {
 };
 
 function RoleHomeTab({ go }) {
-  const { data, loading, reload } = useLoad(() => getData("/hospital/home"));
+  const { data, loading, error, reload } = useLoad(() => getData("/hospital/home"));
   if (loading && !data) return <Spinner />;
-  if (!data) return <Empty text="Could not load Dashboard." />;
+  if (!data) return (
+    <div className="space-y-3 py-6">
+      <Empty text={error || "Could not load Dashboard."} />
+      <Button size="sm" variant="outline" onClick={reload}>Retry</Button>
+    </div>
+  );
   const home = data.home || "doctor";
   const meta = HOME_META[home] || HOME_META.doctor;
   const c = data.counts || {};

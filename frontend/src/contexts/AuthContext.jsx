@@ -12,7 +12,12 @@ export function AuthProvider({ children }) {
       const { data } = await api.get("/auth/me");
       setUser(data);
     } catch (e) {
-      setUser(null);
+      // Only a real 401 means the session is gone. A 403 (clinic
+      // suspended/not found) or a transient network/5xx failure must
+      // not wipe a just-logged-in user and bounce them to /login as if
+      // the session was lost; keep the in-memory user and let the
+      // page surface the actual error.
+      if (e?.response?.status === 401) setUser(null);
     } finally {
       setLoading(false);
     }

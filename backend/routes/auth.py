@@ -167,6 +167,10 @@ async def login(payload: LoginRequest, response: Response, request: Request):
         # controls); the clinic login must not mint a super-admin session.
         # Checked only after the password verifies, so it leaks nothing.
         raise HTTPException(status_code=403, detail=_SUPER_ADMIN_LOGIN_DETAIL)
+    # Check/heal the org before minting a session: previously login
+    # succeeded for an orphaned account and every later call 403'd,
+    # which presented as the session being lost on reload.
+    await assert_clinic_active(user)
     await db.auth_attempts.delete_many({"scope": "login_failed", "email": email})
     now_iso = datetime.now(timezone.utc).isoformat()
     await db.users.update_one({"user_id": user["user_id"]}, {"$set": {"last_login_at": now_iso}})
