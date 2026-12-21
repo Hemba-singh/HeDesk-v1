@@ -754,14 +754,16 @@ export default function Settings() {
           </CardHeader>
           <CardContent className="space-y-5">
             <p className="text-sm text-slate-500">
-              Upload your own letterhead header/footer and signature. They are applied automatically
+              Upload your own letterhead sheet, header/footer and signature. They are applied automatically
               to generated invoice/bill and prescription PDFs and printouts. A custom Word template
-              (Document templates) still takes priority when set as default.
+              should contain only patient/required placeholders (no clinic header) — it prints
+              on top of your letterhead sheet.
             </p>
             {defaultTemplateTypes.length > 0 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="letterhead-template-warning">
-                A default Word template ({defaultTemplateTypes.join(", ")}) is active — it overrides
-                this letterhead on generated PDFs. Remove the default in Document templates to use the letterhead.
+                A default Word template ({defaultTemplateTypes.join(", ")}) is active — its content
+                prints on your letterhead sheet. Keep only patient/required placeholders in it
+                (no clinic name/address header) so the header does not print twice.
               </div>
             )}
             <label className="flex items-center gap-3 text-sm cursor-pointer">

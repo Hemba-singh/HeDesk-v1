@@ -88,6 +88,31 @@ class BackgroundStatic(unittest.TestCase):
         self.assertIn("/clinic/letterhead/background", hospital)
 
 
+class NoHeaderPlaceholders(unittest.TestCase):
+    def test_cheatsheet_patient_required_only(self):
+        t = read("frontend/src/pages/DocumentTemplates.jsx")
+        cheatsheet = t[t.index("PLACEHOLDER_CHEATSHEET"):t.index("export default")]
+        self.assertNotIn("clinic.", cheatsheet)
+        self.assertIn("{{ patient.name }}", cheatsheet)
+        self.assertIn("no clinic header", t.lower())
+
+    def test_clinic_header_warning_only_with_own_letterhead(self):
+        src = read("backend/routes/templates.py")
+        src = src[src.index("KNOWN_PLACEHOLDER_ATTRS"):src.index("def _read_zip_member_capped")]
+        g = {"re": re}
+        exec("from typing import Dict, List\n" + src, g)
+        info = {"placeholders": ["clinic.name", "patient.name"], "blocks": []}
+        w = g["placeholder_warnings"](info, has_own_letterhead=True)
+        self.assertTrue(any("letterhead already has" in x
+                            for x in w["placeholder_warnings"]))
+        w2 = g["placeholder_warnings"](info, has_own_letterhead=False)
+        self.assertFalse(any("letterhead already has" in x
+                             for x in w2["placeholder_warnings"]))
+        info2 = {"placeholders": ["patient.name", "doctor.name"], "blocks": []}
+        w3 = g["placeholder_warnings"](info2, has_own_letterhead=True)
+        self.assertEqual(w3["placeholder_warnings"], [])
+
+
 class BackgroundPdf(unittest.TestCase):
     def setUp(self):
         try:
@@ -147,6 +172,28 @@ class BackgroundPdf(unittest.TestCase):
             INVOICE, CLINIC, PATIENT, None,
             {"background": b"%PDF-not-a-real-pdf"}, "A4")
         self.assertIn("INVOICE", self._text(pdf))
+
+    def test_apply_background_to_template_pdf(self):
+        # DOCX-template style content PDF (patient details only, no header)
+        # prints on the own letterhead sheet.
+        from reportlab.pdfgen import canvas
+        from reportlab.lib.pagesizes import A4
+        buf = io.BytesIO()
+        c = canvas.Canvas(buf, pagesize=A4)
+        c.drawString(40, A4[1] - 140, "Patient: Sample Patient")
+        c.showPage(); c.save()
+        out = self.g["apply_letterhead_background_to_pdf"](
+            buf.getvalue(), CLINIC, {"background": _letterhead_pdf(self.g)})
+        text = self._text(out)
+        self.assertIn("O.B.S. HOSPITAL LETTERHEAD", text)
+        self.assertIn("Patient: Sample Patient", text)
+        # Image letterhead also applies; no background = unchanged.
+        out2 = self.g["apply_letterhead_background_to_pdf"](
+            buf.getvalue(), CLINIC, {"background": _png(2480, 3508, (255, 240, 240))})
+        self.assertIn("Patient: Sample Patient", self._text(out2))
+        self.assertEqual(
+            self.g["apply_letterhead_background_to_pdf"](buf.getvalue(), CLINIC, {}),
+            buf.getvalue())
 
     def test_overlay_margins_defaults(self):
         from reportlab.lib.units import mm

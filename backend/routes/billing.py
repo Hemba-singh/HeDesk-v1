@@ -894,6 +894,41 @@ def _merge_pdf_background(content_pdf, background_pdf, width, height):
         logger.warning(f"Letterhead PDF background merge failed: {e}")
         return content_pdf
 
+def apply_letterhead_background_to_pdf(pdf_bytes, clinic, images):
+    """Print an already-generated PDF (e.g. custom DOCX template with only
+    patient/required placeholders, no clinic header) on the clinic's own
+    full-page letterhead sheet. Page size comes from the content PDF.
+    Fail-soft: returns the input unchanged on any problem."""
+    bg = _letterhead_background(clinic, images)
+    if not bg or not pdf_bytes:
+        return pdf_bytes
+    try:
+        from pypdf import PdfReader
+        page = PdfReader(io.BytesIO(pdf_bytes)).pages[0]
+        width = float(page.mediabox.width)
+        height = float(page.mediabox.height)
+        if bg.startswith(b"%PDF-"):
+            return _merge_pdf_background(pdf_bytes, bg, width, height)
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO()
+        c = canvas.Canvas(buf, pagesize=(width, height))
+        if not _draw_background_image(c, bg, width, height):
+            return pdf_bytes
+        c.showPage(); c.save()
+        return _merge_pdf_background(pdf_bytes, buf.getvalue(), width, height)
+    except Exception as e:
+        logger.warning(f"Letterhead background apply failed: {e}")
+        return pdf_bytes
+
+async def with_letterhead_background(pdf_bytes, clinic_id):
+    """Async wrapper: load clinic + letterhead, overlay sheet if set."""
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"_id": 0}) or {}
+    if not clinic.get("letterhead_background_file_id"):
+        return pdf_bytes
+    images = await _load_letterhead_images(clinic)
+    return await asyncio.to_thread(
+        apply_letterhead_background_to_pdf, pdf_bytes, clinic, images)
+
 def _finish_document(c, buf, clinic, images, width, height):
     c.showPage(); c.save(); buf.seek(0)
     pdf = buf.read()
@@ -1197,6 +1232,7 @@ async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_bil
             ctx = await build_invoice_context(invoice_id, user["clinic_id"])
             docx_bytes = await asyncio.to_thread(_render_docx_bytes, tpl_bytes, ctx)
             pdf_bytes = await asyncio.to_thread(_convert_docx_to_pdf, docx_bytes)
+            pdf_bytes = await with_letterhead_background(pdf_bytes, user["clinic_id"])
             return StreamingResponse(
                 io.BytesIO(pdf_bytes),
                 media_type="application/pdf",
@@ -1445,6 +1481,7 @@ async def public_invoice_pdf(token: str):
             ctx = await build_invoice_context(inv["invoice_id"], inv["clinic_id"])
             docx_bytes = await asyncio.to_thread(_render_docx_bytes, tpl_bytes, ctx)
             pdf_bytes = await asyncio.to_thread(_convert_docx_to_pdf, docx_bytes)
+            pdf_bytes = await with_letterhead_background(pdf_bytes, inv["clinic_id"])
             return StreamingResponse(
                 io.BytesIO(pdf_bytes),
                 media_type="application/pdf",

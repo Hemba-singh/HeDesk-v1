@@ -272,7 +272,16 @@ def _placeholder_is_known(expr: str, loop_vars: set) -> bool:
     return False
 
 
-def placeholder_warnings(info: Dict[str, List[str]]) -> Dict[str, List[str]]:
+CLINIC_HEADER_PLACEHOLDERS = {
+    "clinic.name", "clinic.address", "clinic.phone", "clinic.email",
+    "clinic.gstin", "clinic.website", "clinic.license_number",
+    "clinic.registration_number", "clinic.reg_no", "clinic.tagline",
+    "clinic_name", "clinic_address", "clinic_phone", "clinic_email",
+    "clinic_gstin",
+}
+
+def placeholder_warnings(info: Dict[str, List[str]],
+                         has_own_letterhead: bool = False) -> Dict[str, List[str]]:
     """Unknown-placeholder detection for upload feedback."""
     loop_vars = set()
     for block in info.get("blocks", []):
@@ -293,6 +302,17 @@ def placeholder_warnings(info: Dict[str, List[str]]) -> Dict[str, List[str]]:
             "No placeholders detected — this document will print exactly as "
             "uploaded, with no patient/clinic data filled in. Add tags like "
             "{{ patient.name }} (see Placeholder guide).")
+    if has_own_letterhead:
+        header_tags = [e for e in info.get("placeholders", [])
+                       if re.sub(r"\s+", "", e).lower() in CLINIC_HEADER_PLACEHOLDERS]
+        if header_tags:
+            warnings.append(
+                "Clinic header placeholder(s) found: "
+                + ", ".join("{{ " + e + " }}" for e in header_tags[:8])
+                + ". Your own letterhead already has the clinic header — "
+                "remove these and keep only patient/required details "
+                "(patient, doctor, medicines/items, amounts) so the header "
+                "does not print twice.")
     if unknown:
         warnings.append(
             "Unknown placeholder(s) will print blank: "
@@ -928,7 +948,11 @@ async def upload_template(
     # The normalised bytes are stored so preview/print match the count.
     data = _normalize_docx_placeholders(data)
     info = extract_placeholders_from_docx_bytes(data)
-    warnings = placeholder_warnings(info)
+    clinic = await db.clinics.find_one(
+        {"clinic_id": user["clinic_id"]},
+        {"_id": 0, "letterhead_background_file_id": 1}) or {}
+    warnings = placeholder_warnings(
+        info, has_own_letterhead=bool(clinic.get("letterhead_background_file_id")))
 
     doc_type_n = _slug_doc_type(doc_type)
     if not doc_type_n:
@@ -1065,6 +1089,8 @@ async def preview_template(template_id: str, format: str = Query("docx"), user: 
     base_name = re.sub(r"[^A-Za-z0-9_-]+", "-", tpl["name"]) or "preview"
     if fmt == "pdf":
         pdf = await asyncio.to_thread(_convert_docx_to_pdf, rendered_docx)
+        from routes.billing import with_letterhead_background
+        pdf = await with_letterhead_background(pdf, user["clinic_id"])
         return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
                                  headers={"Content-Disposition": f'attachment; filename={base_name}-preview.pdf'})
     return StreamingResponse(io.BytesIO(rendered_docx),
@@ -1109,6 +1135,8 @@ async def render_template(template_id: str, payload: RenderRequest, user: dict =
     base_name = re.sub(r"[^A-Za-z0-9_-]+", "-", tpl["name"]) or "document"
     if fmt == "pdf":
         pdf = await asyncio.to_thread(_convert_docx_to_pdf, docx_bytes)
+        from routes.billing import with_letterhead_background
+        pdf = await with_letterhead_background(pdf, user["clinic_id"])
         return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
                                  headers={"Content-Disposition": f'attachment; filename={base_name}.pdf'})
     return StreamingResponse(io.BytesIO(docx_bytes),

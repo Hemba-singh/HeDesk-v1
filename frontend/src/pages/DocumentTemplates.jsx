@@ -20,18 +20,17 @@ import { toast } from "sonner";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
 
+// Patient/required details only — no clinic header placeholders.
+// The clinic/hospital header already comes from the uploaded own
+// letterhead sheet (Settings → Letterhead), so templates must not
+// repeat clinic name/address/phone.
 const PLACEHOLDER_CHEATSHEET = [
-  { key: "{{ clinic.name }}", desc: "Clinic name" },
-  { key: "{{ clinic.address }}", desc: "Clinic address" },
-  { key: "{{ clinic.phone }}", desc: "Clinic phone" },
-  { key: "{{ clinic.gstin }}", desc: "GSTIN" },
   { key: "{{ patient.name }}", desc: "Patient name" },
   { key: "{{ patient.age }}", desc: "Patient age" },
   { key: "{{ patient.gender }}", desc: "Patient gender" },
+  { key: "{{ patient.phone }}", desc: "Patient phone" },
   { key: "{{ doctor.name }}", desc: "Doctor name" },
   { key: "{{ doctor.reg_no }}", desc: "Doctor registration no." },
-  { key: "{{ patient.phone }}", desc: "Patient phone" },
-  { key: "{{ clinic.email }}", desc: "Clinic email" },
   { key: "{{ today }}", desc: "Today's date (YYYY-MM-DD)" },
   // Prescription
   { key: "{{ diagnosis }}", desc: "Prescription diagnosis", scope: "prescription" },
@@ -188,7 +187,7 @@ export default function DocumentTemplates() {
             Document templates
           </h1>
           <p className="text-slate-600 mt-1 max-w-2xl">
-            Upload your own Word documents with placeholders like <span className="font-mono text-xs px-1 py-0.5 rounded bg-slate-100">{"{{ patient.name }}"}</span>. We fill in real data and convert to PDF when you print or share.
+            Upload your own Word documents with patient/required placeholders like <span className="font-mono text-xs px-1 py-0.5 rounded bg-slate-100">{"{{ patient.name }}"}</span> — no clinic header, your letterhead sheet already has it. We fill in real data and print on your letterhead when you print or share.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -478,7 +477,10 @@ function HelpDialog({ open, onOpenChange }) {
         <DialogHeader>
           <DialogTitle style={{ fontFamily: "Manrope" }}>Placeholder guide</DialogTitle>
           <DialogDescription>
-            Copy these tags into your .docx in Word or LibreOffice. Short styles like {"{patient_name}"} and {"[patient.name]"} also work; unknown tags print blank and are flagged on upload.
+            Copy these tags into your .docx in Word or LibreOffice. Only patient/required
+            details — no clinic header tags: your uploaded letterhead sheet already carries
+            the clinic/hospital header, and the template prints on top of it. Set the Word
+            top margin below your letterhead header (e.g. 42mm). Short styles like {"{patient_name}"} and {"[patient.name]"} also work; unknown tags print blank and are flagged on upload.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-2 pt-2">

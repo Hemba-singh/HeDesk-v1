@@ -119,6 +119,8 @@ async def get_prescription_pdf(prescription_id: str, user: dict = Depends(get_cu
             ctx = await build_prescription_context(prescription_id, user["clinic_id"])
             docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
             pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            from routes.billing import with_letterhead_background
+            pdf_bytes = await with_letterhead_background(pdf_bytes, user["clinic_id"])
             return Response(
                 content=pdf_bytes,
                 media_type="application/pdf",
@@ -243,6 +245,8 @@ async def public_prescription_pdf(token: str):
             ctx = await build_prescription_context(rx["prescription_id"], rx["clinic_id"])
             docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
             pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            from routes.billing import with_letterhead_background
+            pdf_bytes = await with_letterhead_background(pdf_bytes, rx["clinic_id"])
             return Response(
                 content=pdf_bytes,
                 media_type="application/pdf",
