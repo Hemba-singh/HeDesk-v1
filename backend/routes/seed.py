@@ -296,9 +296,21 @@ async def get_public_file(file_id: str):
     # references the file as its logo/banner (never by path substring, which
     # a crafted upload filename could forge).
     kind = rec.get("kind")
-    if kind not in ("logo", "banner"):
-        if kind is not None:
+    # Branding/letterhead assets are public only while the owning clinic
+    # actually references the file in the matching pointer field.
+    kind_field = {"logo": "logo_file_id", "banner": "banner_file_id",
+                  "letterhead_header": "letterhead_header_file_id",
+                  "letterhead_footer": "letterhead_footer_file_id",
+                  "signature": "signature_file_id"}
+    if kind in kind_field:
+        referenced = await db.clinics.find_one(
+            {"clinic_id": rec.get("clinic_id"), kind_field[kind]: file_id},
+            {"_id": 0, "clinic_id": 1})
+        if not referenced:
             raise HTTPException(status_code=403, detail="Not a public asset")
+    elif kind is not None:
+        raise HTTPException(status_code=403, detail="Not a public asset")
+    else:
         referenced = await db.clinics.find_one(
             {"clinic_id": rec.get("clinic_id"),
              "$or": [{"logo_file_id": file_id}, {"banner_file_id": file_id}]},

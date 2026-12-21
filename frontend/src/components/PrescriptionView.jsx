@@ -68,6 +68,7 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
         .signature { margin-top: 48px; text-align: right; font-size: 13px; color: #475569; }
         .signature .line { border-top: 1px solid #cbd5e1; width: 200px; margin-left: auto; padding-top: 4px; }
         .footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid #e2e8f0; font-size: 10px; color: #94a3b8; text-align: center; }
+        @page { size: ${pageSize}; margin: 12mm; }
         @media print { body { margin: 0; } }
       </style></head><body>${el.innerHTML}</body></html>`);
     w.document.close();
@@ -108,6 +109,15 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
   };
 
   const meds = prescription.medicines || [];
+  const lh = clinic?.letterhead_enabled !== false;
+  const primary = clinic?.primary_color || "#2563eb";
+  const secondary = clinic?.secondary_color || primary;
+  const fileUrl = (id) => (id ? `${BACKEND_URL}/api/public/files/${id}` : null);
+  const headerImg = lh ? fileUrl(clinic?.letterhead_header_file_id) : null;
+  const footerImg = lh ? fileUrl(clinic?.letterhead_footer_file_id) : null;
+  const signatureImg = lh ? fileUrl(clinic?.signature_file_id) : null;
+  const logoImg = lh ? fileUrl(clinic?.logo_file_id) : null;
+  const pageSize = clinic?.document_page_size === "A5" ? "A5" : "A4";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -128,19 +138,32 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
 
         {/* Printable area */}
         <div id="rx-printable-area" className="bg-white p-6 rounded-lg border border-slate-200">
-          <div className="header" style={{ borderBottom: "3px solid #2563eb", paddingBottom: 12, marginBottom: 18, display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16 }}>
-            <div>
+          {headerImg ? (
+            <div style={{ marginBottom: 14 }}>
+              <img src={headerImg} alt="Clinic letterhead" style={{ width: "100%", maxHeight: 110, objectFit: "contain" }} />
+              <div style={{ borderBottom: `3px solid ${primary}`, marginTop: 8 }} />
+              {clinic?.letterhead_header_text && (
+                <div style={{ fontSize: 12, color: "#475569", textAlign: "center", marginTop: 6 }}>{clinic.letterhead_header_text}</div>
+              )}
+            </div>
+          ) : (
+          <div className="header" style={{ borderBottom: `3px solid ${primary}`, paddingBottom: 12, marginBottom: 18, display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16 }}>
+            <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+              {logoImg && <img src={logoImg} alt="Clinic logo" style={{ width: 52, height: 52, objectFit: "contain" }} />}
+              <div>
               <h1 style={{ margin: "0 0 4px 0", fontSize: 24 }}>{clinic?.name || "Clinic"}</h1>
               <div className="info" style={{ fontSize: 12, color: "#475569", lineHeight: 1.5 }}>
-                {clinic?.address && <div>{clinic.address}</div>}
+                {(clinic?.letterhead_header_text || clinic?.address) && <div>{clinic.letterhead_header_text || clinic.address}</div>}
                 {clinic?.phone && <div>Phone: {clinic.phone}</div>}
                 {clinic?.license_number && <div>Reg / License: {clinic.license_number}</div>}
               </div>
+              </div>
             </div>
             <div style={{ textAlign: "right" }}>
-              <span className="Rx" style={{ fontFamily: "Times New Roman, serif", fontSize: 32, fontWeight: 700, color: "#2563eb" }}>℞</span>
+              <span className="Rx" style={{ fontFamily: "Times New Roman, serif", fontSize: 32, fontWeight: 700, color: primary }}>℞</span>
             </div>
           </div>
+          )}
 
           <div className="meta" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, fontSize: 13, marginBottom: 16 }}>
             <div>
@@ -191,20 +214,26 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
           </table>
 
           {prescription.notes && (
-            <div className="notes" style={{ marginTop: 18, padding: 12, background: "#f8fafc", borderLeft: "3px solid #2563eb", fontSize: 13, color: "#334155" }}>
+            <div className="notes" style={{ marginTop: 18, padding: 12, background: "#f8fafc", borderLeft: `3px solid ${primary}`, fontSize: 13, color: "#334155" }}>
               <strong>Notes:</strong> {prescription.notes}
             </div>
           )}
 
-          <div className="signature" style={{ marginTop: 48, textAlign: "right", fontSize: 13, color: "#475569" }}>
+          <div className="signature" style={{ marginTop: 36, textAlign: "right", fontSize: 13, color: "#475569" }}>
+            {signatureImg && <img src={signatureImg} alt="Doctor signature" style={{ height: 52, objectFit: "contain", marginLeft: "auto" }} />}
             <div className="line" style={{ borderTop: "1px solid #cbd5e1", width: 200, marginLeft: "auto", paddingTop: 4 }}>
               {prescription.doctor_name}
+              {prescription.doctor_reg_no && <div style={{ fontSize: 11 }}>Reg: {prescription.doctor_reg_no}</div>}
             </div>
           </div>
 
-          <div className="footer" style={{ marginTop: 32, paddingTop: 12, borderTop: "1px solid #e2e8f0", fontSize: 10, color: "#94a3b8", textAlign: "center" }}>
-            Generated by HeDesk · This is a computer-generated prescription
+          {footerImg ? (
+            <img src={footerImg} alt="Clinic letterhead footer" style={{ width: "100%", maxHeight: 80, objectFit: "contain", marginTop: 24 }} />
+          ) : (
+          <div className="footer" style={{ marginTop: 32, paddingTop: 12, borderTop: `2px solid ${secondary}`, fontSize: 10, color: "#94a3b8", textAlign: "center" }}>
+            {clinic?.letterhead_footer_text || "Generated by HeDesk · This is a computer-generated prescription"}
           </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

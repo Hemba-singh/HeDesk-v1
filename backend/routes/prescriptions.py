@@ -131,13 +131,14 @@ async def get_prescription_pdf(prescription_id: str, user: dict = Depends(get_cu
     except Exception as e:
         logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
 
-    from routes.billing import _generate_prescription_pdf_bytes
+    from routes.billing import _generate_prescription_pdf_bytes, _load_letterhead_images
     patient = await db.patients.find_one({"patient_id": rx.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
     clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
     doctor = None
     if rx.get("doctor_id"):
         doctor = await db.users.find_one({"user_id": rx["doctor_id"]}, {"_id": 0, "password_hash": 0})
-    pdf_bytes = _generate_prescription_pdf_bytes(rx, clinic, patient, doctor)
+    images = await _load_letterhead_images(clinic)
+    pdf_bytes = await asyncio.to_thread(_generate_prescription_pdf_bytes, rx, clinic, patient, doctor, images)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -209,6 +210,14 @@ async def public_prescription(token: str):
             "phone": clinic.get("phone", ""),
             "license_number": clinic.get("license_number", ""),
             "logo_file_id": clinic.get("logo_file_id"),
+            "letterhead_header_file_id": clinic.get("letterhead_header_file_id"),
+            "letterhead_footer_file_id": clinic.get("letterhead_footer_file_id"),
+            "signature_file_id": clinic.get("signature_file_id"),
+            "primary_color": clinic.get("primary_color"),
+            "secondary_color": clinic.get("secondary_color"),
+            "letterhead_footer_text": clinic.get("letterhead_footer_text", ""),
+            "document_page_size": clinic.get("document_page_size", "A4"),
+            "letterhead_enabled": clinic.get("letterhead_enabled", True),
         },
     }
 
@@ -240,13 +249,14 @@ async def public_prescription_pdf(token: str):
     except Exception as e:
         logger.warning(f"Custom prescription template render failed, falling back to built-in: {e}")
 
-    from routes.billing import _generate_prescription_pdf_bytes
+    from routes.billing import _generate_prescription_pdf_bytes, _load_letterhead_images
     patient = await db.patients.find_one({"patient_id": rx.get("patient_id"), "clinic_id": rx["clinic_id"]}, {"_id": 0}) or {}
     clinic = await db.clinics.find_one({"clinic_id": rx["clinic_id"]}, {"_id": 0}) or {}
     doctor = None
     if rx.get("doctor_id"):
         doctor = await db.users.find_one({"user_id": rx["doctor_id"]}, {"_id": 0, "password_hash": 0})
-    pdf_bytes = _generate_prescription_pdf_bytes(rx, clinic, patient, doctor)
+    images = await _load_letterhead_images(clinic)
+    pdf_bytes = await asyncio.to_thread(_generate_prescription_pdf_bytes, rx, clinic, patient, doctor, images)
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

@@ -754,6 +754,15 @@ class ClinicSettingsUpdate(BaseModel):
     logo_file_id: Optional[str] = None
     banner_file_id: Optional[str] = None
     primary_color: Optional[str] = None  # hex string like "#2563EB"
+    # Letterhead for invoice/bill/prescription documents
+    secondary_color: Optional[str] = None
+    letterhead_header_file_id: Optional[str] = None
+    letterhead_footer_file_id: Optional[str] = None
+    signature_file_id: Optional[str] = None
+    letterhead_header_text: Optional[str] = None
+    letterhead_footer_text: Optional[str] = None
+    document_page_size: Optional[Literal["A4", "A5"]] = None
+    letterhead_enabled: Optional[bool] = None
     tagline: Optional[str] = None
     pdf_theme: Optional[Literal["classic", "modern", "bold"]] = None
     upi_vpa: Optional[str] = None  # e.g. "clinic@upi"

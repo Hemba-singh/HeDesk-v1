@@ -181,9 +181,21 @@ async def update_clinic_settings(payload: ClinicSettingsUpdate, user: dict = Dep
     # A logo/banner pointer may only reference this clinic's own uploaded
     # branding file — never another clinic's file or a prescription upload
     # (which would otherwise become publicly fetchable as a "logo").
+    for cfield in ("primary_color", "secondary_color"):
+        if updates.get(cfield) and not re.fullmatch(r"#[0-9A-Fa-f]{6}", str(updates[cfield])):
+            raise HTTPException(status_code=400, detail=f"{cfield} must be a hex color like #2563EB")
+    for tfield in ("letterhead_header_text", "letterhead_footer_text"):
+        if updates.get(tfield) is not None:
+            updates[tfield] = str(updates[tfield])[:200]
     current = await db.clinics.find_one(
-        {"clinic_id": user["clinic_id"]}, {"_id": 0, "logo_file_id": 1, "banner_file_id": 1}) or {}
-    for field, kind in (("logo_file_id", "logo"), ("banner_file_id", "banner")):
+        {"clinic_id": user["clinic_id"]},
+        {"_id": 0, "logo_file_id": 1, "banner_file_id": 1,
+         "letterhead_header_file_id": 1, "letterhead_footer_file_id": 1,
+         "signature_file_id": 1}) or {}
+    for field, kind in (("logo_file_id", "logo"), ("banner_file_id", "banner"),
+                        ("letterhead_header_file_id", "letterhead_header"),
+                        ("letterhead_footer_file_id", "letterhead_footer"),
+                        ("signature_file_id", "signature")):
         file_id = updates.get(field)
         if file_id and file_id != current.get(field):
             rec = await db.files.find_one(
@@ -254,6 +266,36 @@ async def upload_clinic_banner(file: UploadFile = File(...), user: dict = Depend
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
     return await _store_clinic_image(file, user, "banner", 10 * 1024 * 1024)
+
+# Letterhead assets: full-width header/footer strips + signature image.
+# Stored kinds are server-set; clinic pointer fields are
+# letterhead_header_file_id / letterhead_footer_file_id / signature_file_id.
+_LETTERHEAD_KINDS = {
+    "header": ("letterhead_header", 10 * 1024 * 1024),
+    "footer": ("letterhead_footer", 10 * 1024 * 1024),
+    "signature": ("signature", 5 * 1024 * 1024),
+    "logo": ("logo", 5 * 1024 * 1024),
+}
+
+@api_router.post("/clinic/letterhead/{asset}")
+async def upload_letterhead_asset(asset: str, file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    if asset not in _LETTERHEAD_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown letterhead asset")
+    kind, max_bytes = _LETTERHEAD_KINDS[asset]
+    return await _store_clinic_image(file, user, kind, max_bytes)
+
+@api_router.delete("/clinic/letterhead/{asset}")
+async def remove_letterhead_asset(asset: str, user: dict = Depends(require_admin_or_doctor)):
+    if user["clinic_id"] == "super":
+        raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    if asset not in _LETTERHEAD_KINDS:
+        raise HTTPException(status_code=404, detail="Unknown letterhead asset")
+    kind, _ = _LETTERHEAD_KINDS[asset]
+    await db.clinics.update_one(
+        {"clinic_id": user["clinic_id"]}, {"$set": {f"{kind}_file_id": None}})
+    return {"ok": True, "asset": asset}
 
 
 # ----------------------- Clinic Status -----------------------

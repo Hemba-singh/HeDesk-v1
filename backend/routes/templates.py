@@ -261,6 +261,10 @@ def _clinic_ctx(clinic: dict) -> Dict[str, Any]:
         "license_number": clinic.get("license_number", ""),
         "tagline": clinic.get("tagline", ""),
         "primary_color": clinic.get("primary_color", "#2563EB"),
+        "secondary_color": clinic.get("secondary_color", ""),
+        "letterhead_header_text": clinic.get("letterhead_header_text", ""),
+        "letterhead_footer_text": clinic.get("letterhead_footer_text", ""),
+        "document_page_size": clinic.get("document_page_size", "A4"),
         "upi_vpa": clinic.get("upi_vpa", ""),
     }
 

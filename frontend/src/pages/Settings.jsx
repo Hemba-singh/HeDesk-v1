@@ -49,7 +49,15 @@ export default function Settings() {
     reg_no: "",
     specialty: "",
     signature: "",
+    secondary_color: "#0F172A",
+    letterhead_header_text: "",
+    letterhead_footer_text: "",
+    document_page_size: "A4",
+    letterhead_enabled: true,
   });
+  const [letterheadIds, setLetterheadIds] = useState({ header: null, footer: null, signature: null });
+  const [previewDoc, setPreviewDoc] = useState("invoice");
+  const letterheadRefs = { header: useRef(null), footer: useRef(null), signature: useRef(null) };
   const [logoFileId, setLogoFileId] = useState(null);
   const [bannerFileId, setBannerFileId] = useState(null);
   const [statusForm, setStatusForm] = useState({
@@ -92,6 +100,16 @@ export default function Settings() {
         reg_no: data.reg_no || data.doctor_reg_no || "",
         specialty: data.specialty || data.doctor_specialty || "",
         signature: data.signature || data.doctor_signature || "",
+        secondary_color: data.secondary_color || "#0F172A",
+        letterhead_header_text: data.letterhead_header_text || "",
+        letterhead_footer_text: data.letterhead_footer_text || "",
+        document_page_size: data.document_page_size || "A4",
+        letterhead_enabled: data.letterhead_enabled !== false,
+      });
+      setLetterheadIds({
+        header: data.letterhead_header_file_id || null,
+        footer: data.letterhead_footer_file_id || null,
+        signature: data.signature_file_id || null,
       });
       setLogoFileId(data.logo_file_id || null);
       setBannerFileId(data.banner_file_id || null);
@@ -142,6 +160,9 @@ export default function Settings() {
         delete rest.doctor_reg_no;
         delete rest.doctor_specialty;
         delete rest.doctor_signature;
+        delete rest.secondary_color; delete rest.letterhead_header_text;
+        delete rest.letterhead_footer_text; delete rest.document_page_size;
+        delete rest.letterhead_enabled;
         await api.put("/clinic/settings", rest);
         toast.warning("Settings saved, but doctor registration/specialty/signature are not supported yet");
         load();
@@ -185,6 +206,47 @@ export default function Settings() {
       toast.success("Banner uploaded");
     } catch (e2) {
       toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Upload failed");
+    }
+  };
+
+  const handleLetterheadUpload = async (asset, e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const { data } = await api.post(`/clinic/letterhead/${asset}`, fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setLetterheadIds((s) => ({ ...s, [asset]: data.file_id }));
+      toast.success(`${asset[0].toUpperCase() + asset.slice(1)} uploaded — applied to invoices & prescriptions`);
+    } catch (e2) {
+      toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Upload failed");
+    }
+  };
+
+  const handleLetterheadRemove = async (asset) => {
+    try {
+      await api.delete(`/clinic/letterhead/${asset}`);
+      setLetterheadIds((s) => ({ ...s, [asset]: null }));
+      toast.success("Removed");
+    } catch (e2) {
+      toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Remove failed");
+    }
+  };
+
+  const openLetterheadPreviewPdf = async () => {
+    try {
+      const res = await fetch(
+        `${BACKEND_URL}/api/clinic/letterhead/preview?doc=${previewDoc}&page_size=${form.document_page_size}`,
+        { credentials: "include" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const url = URL.createObjectURL(await res.blob());
+      window.open(url, "_blank");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e2) {
+      toast.error("Preview failed — save settings first, then retry");
     }
   };
 
@@ -628,6 +690,182 @@ export default function Settings() {
                 </Button>
                 <p className="text-xs text-slate-400 mt-2">PNG, JPG, WebP, or SVG. Max 5MB. Appears on invoices and shared links.</p>
               </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-slate-200 mb-6" data-testid="letterhead-card">
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
+              <FileText className="w-5 h-5 text-slate-500" /> Letterhead — invoice, bill &amp; prescription
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <p className="text-sm text-slate-500">
+              Upload your own letterhead header/footer and signature. They are applied automatically
+              to generated invoice/bill and prescription PDFs and printouts. A custom Word template
+              (Document templates) still takes priority when set as default.
+            </p>
+            <label className="flex items-center gap-3 text-sm cursor-pointer">
+              <input type="checkbox" checked={form.letterhead_enabled}
+                onChange={(e) => setForm({ ...form, letterhead_enabled: e.target.checked })}
+                data-testid="letterhead-enabled" className="w-4 h-4" />
+              Use letterhead on documents
+            </label>
+
+            <div className="grid md:grid-cols-3 gap-4">
+              {[
+                { asset: "header", label: "Header image", hint: "Full-width strip, e.g. 2480×350px PNG/JPG. Max 10MB.", wide: true },
+                { asset: "footer", label: "Footer image", hint: "Full-width strip, e.g. 2480×250px PNG/JPG. Max 10MB.", wide: true },
+                { asset: "signature", label: "Signature image", hint: "Transparent PNG works best. Max 5MB.", wide: false },
+              ].map(({ asset, label, hint, wide }) => (
+                <div key={asset}>
+                  <Label>{label}</Label>
+                  <div className={`mt-1.5 ${wide ? "h-20" : "h-20"} rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden`}>
+                    {letterheadIds[asset] ? (
+                      <img src={`${BACKEND_URL}/api/public/files/${letterheadIds[asset]}`} alt={label}
+                        className="w-full h-full object-contain" data-testid={`letterhead-${asset}-preview`} />
+                    ) : (
+                      <span className="text-xs text-slate-400">No {asset}</span>
+                    )}
+                  </div>
+                  <input ref={letterheadRefs[asset]} type="file" accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => handleLetterheadUpload(asset, e)} className="hidden"
+                    data-testid={`letterhead-${asset}-input`} />
+                  <div className="flex gap-2 mt-2">
+                    <Button type="button" variant="outline" size="sm"
+                      onClick={() => letterheadRefs[asset].current?.click()}
+                      data-testid={`letterhead-${asset}-upload-btn`}>
+                      <Upload className="w-4 h-4 mr-1" /> {letterheadIds[asset] ? "Replace" : "Upload"}
+                    </Button>
+                    {letterheadIds[asset] && (
+                      <Button type="button" variant="ghost" size="sm" className="text-red-600"
+                        onClick={() => handleLetterheadRemove(asset)}
+                        data-testid={`letterhead-${asset}-remove-btn`}>Remove</Button>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1.5">{hint}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <Label>Header text (optional)</Label>
+                <Input value={form.letterhead_header_text} maxLength={200}
+                  onChange={(e) => setForm({ ...form, letterhead_header_text: e.target.value })}
+                  placeholder="e.g. Regd. No. 12345 · Open Mon–Sat 9am–8pm"
+                  className="mt-1.5 h-11" data-testid="letterhead-header-text" />
+              </div>
+              <div>
+                <Label>Footer text (optional)</Label>
+                <Input value={form.letterhead_footer_text} maxLength={200}
+                  onChange={(e) => setForm({ ...form, letterhead_footer_text: e.target.value })}
+                  placeholder="e.g. Thank you · Emergency: 98765 43210"
+                  className="mt-1.5 h-11" data-testid="letterhead-footer-text" />
+              </div>
+              <div>
+                <Label>Secondary color</Label>
+                <div className="mt-1.5 flex items-center gap-3">
+                  <input type="color" value={form.secondary_color}
+                    onChange={(e) => setForm({ ...form, secondary_color: e.target.value.toUpperCase() })}
+                    className="h-11 w-14 rounded-md cursor-pointer border border-slate-200"
+                    data-testid="letterhead-secondary-color" />
+                  <Input value={form.secondary_color} maxLength={7}
+                    onChange={(e) => setForm({ ...form, secondary_color: e.target.value.toUpperCase() })}
+                    className="h-11 font-mono uppercase" />
+                </div>
+                <p className="text-xs text-slate-400 mt-1.5">Accent line/footer color. Primary color is in Branding below.</p>
+              </div>
+              <div>
+                <Label>Document page size</Label>
+                <div className="mt-1.5 flex gap-2">
+                  {["A4", "A5"].map((size) => (
+                    <Button key={size} type="button" size="sm"
+                      variant={form.document_page_size === size ? "default" : "outline"}
+                      className={form.document_page_size === size ? "bg-blue-600 hover:bg-blue-700" : ""}
+                      onClick={() => setForm({ ...form, document_page_size: size })}
+                      data-testid={`letterhead-pagesize-${size}`}>{size}</Button>
+                  ))}
+                </div>
+                <p className="text-xs text-slate-400 mt-1.5">A5 suits prescription pads; A4 suits invoices.</p>
+              </div>
+            </div>
+
+            {/* Live preview */}
+            <div>
+              <div className="flex items-center gap-2 flex-wrap mb-2">
+                <Label>Preview</Label>
+                {["invoice", "prescription"].map((d) => (
+                  <Button key={d} type="button" size="sm"
+                    variant={previewDoc === d ? "default" : "outline"}
+                    className={previewDoc === d ? "bg-blue-600 hover:bg-blue-700" : ""}
+                    onClick={() => setPreviewDoc(d)} data-testid={`letterhead-preview-${d}`}>
+                    {d === "invoice" ? "Invoice / Bill" : "Prescription"}
+                  </Button>
+                ))}
+                <Button type="button" size="sm" variant="outline" onClick={openLetterheadPreviewPdf}
+                  data-testid="letterhead-preview-pdf-btn">Open sample PDF</Button>
+                <span className="text-xs text-slate-400">Save changes first for the PDF.</span>
+              </div>
+              <div className="mx-auto bg-white border border-slate-300 shadow-sm overflow-hidden flex flex-col"
+                style={{ width: form.document_page_size === "A5" ? 300 : 420, maxWidth: "100%", aspectRatio: "210 / 297" }}
+                data-testid="letterhead-live-preview">
+                {form.letterhead_enabled && letterheadIds.header ? (
+                  <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.header}`} alt="Letterhead header"
+                    className="w-full object-contain" style={{ maxHeight: "14%" }} />
+                ) : (
+                  <div className="px-4 py-3 text-white flex items-center gap-3" style={{ backgroundColor: form.primary_color }}>
+                    {form.letterhead_enabled && logoFileId && (
+                      <img src={`${BACKEND_URL}/api/public/files/${logoFileId}`} alt="Logo" className="h-9 w-9 object-contain bg-white/90 rounded" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-bold truncate">{form.name || `${org} name`}</div>
+                      <div className="text-[11px] opacity-90 truncate">{form.letterhead_header_text || form.address || "Address"}</div>
+                      <div className="text-[11px] opacity-90">{form.phone && `Phone: ${form.phone}`}</div>
+                    </div>
+                  </div>
+                )}
+                <div className="h-1" style={{ backgroundColor: form.secondary_color }} />
+                <div className="px-4 py-3 text-[12px] text-slate-700 flex-1">
+                  {previewDoc === "invoice" ? (
+                    <>
+                      <div className="flex justify-between"><strong className="text-slate-900">INVOICE</strong><span className="text-emerald-600 font-bold">PAID</span></div>
+                      <div className="mt-2">Bill To<br /><strong>Sample Patient</strong></div>
+                      <div className="mt-3 bg-slate-100 px-2 py-1 flex justify-between font-semibold"><span>Description</span><span>Amount</span></div>
+                      <div className="px-2 py-1 flex justify-between border-b"><span>Consultation</span><span>Rs 600.00</span></div>
+                      <div className="px-2 py-2 flex justify-between font-bold"><span>Total</span><span style={{ color: form.primary_color }}>Rs 600.00</span></div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex justify-between"><span className="text-2xl font-bold" style={{ color: form.primary_color }}>Rx</span><span>Date: today</span></div>
+                      <div><strong>Patient: Sample Patient</strong><br />32 yrs | Female</div>
+                      <div className="mt-2"><strong>Diagnosis:</strong> Sample diagnosis</div>
+                      <div className="mt-3 bg-slate-100 px-2 py-1 font-semibold">Medicine · Dosage · Frequency · Duration</div>
+                      <div className="px-2 py-1 border-b">Paracetamol 500mg · 1 tablet · Twice daily · 5 days</div>
+                    </>
+                  )}
+                  <div className="text-right mt-6">
+                    {form.letterhead_enabled && letterheadIds.signature && (
+                      <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.signature}`} alt="Signature"
+                        className="h-10 object-contain ml-auto" />
+                    )}
+                    <div className="border-t border-slate-300 w-36 ml-auto pt-1 text-[11px]">
+                      {previewDoc === "invoice" ? "Authorised signatory" : "Doctor"}
+                    </div>
+                  </div>
+                </div>
+                {form.letterhead_enabled && letterheadIds.footer ? (
+                  <img src={`${BACKEND_URL}/api/public/files/${letterheadIds.footer}`} alt="Letterhead footer"
+                    className="w-full object-contain" style={{ maxHeight: "10%" }} />
+                ) : (
+                  <div className="px-4 py-2 text-[11px] text-slate-500 flex justify-between border-t-2" style={{ borderColor: form.secondary_color }}>
+                    <span className="truncate">{form.letterhead_footer_text || form.tagline || "Thank you for choosing us!"}</span>
+                    <span>Generated by HeDesk</span>
+                  </div>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-2 text-center">{form.document_page_size} preview — actual PDF uses the same letterhead, colors and page size.</p>
             </div>
           </CardContent>
         </Card>

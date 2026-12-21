@@ -50,6 +50,14 @@ export default function PublicInvoice() {
   }
 
   const { invoice, clinic, patient, visit } = data;
+  const lh = clinic.letterhead_enabled !== false;
+  const primary = clinic.primary_color || "#2563eb";
+  const secondary = clinic.secondary_color || primary;
+  const fileUrl = (id) => (id ? `${BACKEND_URL}/api/public/files/${id}` : null);
+  const headerImg = lh ? fileUrl(clinic.letterhead_header_file_id) : null;
+  const footerImg = lh ? fileUrl(clinic.letterhead_footer_file_id) : null;
+  const signatureImg = lh ? fileUrl(clinic.signature_file_id) : null;
+  const logoImg = lh ? fileUrl(clinic.logo_file_id) : null;
   const isPaid = invoice.status === "paid";
 
   return (
@@ -57,9 +65,14 @@ export default function PublicInvoice() {
       <div className="max-w-3xl mx-auto">
         <div className="bg-white rounded-2xl shadow-lg shadow-slate-300/30 overflow-hidden border border-slate-200">
           {/* Header */}
-          <div className="bg-gradient-to-r from-blue-600 to-sky-600 text-white p-8">
+          {headerImg && (
+            <img src={headerImg} alt="Clinic letterhead" className="w-full max-h-36 object-contain bg-white" />
+          )}
+          <div className="text-white p-8" style={{ background: `linear-gradient(to right, ${primary}, ${secondary})` }}>
             <div className="flex items-start justify-between gap-4 flex-wrap">
-              <div>
+              <div className="flex items-start gap-4">
+                {logoImg && <img src={logoImg} alt="Clinic logo" className="h-14 w-14 object-contain bg-white/90 rounded-lg p-1" />}
+                <div>
                 <h1 className="text-3xl font-bold tracking-tight" style={{ fontFamily: "Manrope" }} data-testid="invoice-clinic-name">
                   {clinic.name}
                 </h1>
@@ -75,6 +88,8 @@ export default function PublicInvoice() {
                     </span>
                   )}
                   {clinic.gstin && <span>GSTIN: {clinic.gstin}</span>}
+                </div>
+                {clinic.letterhead_header_text && <div className="text-sm text-blue-50 mt-1">{clinic.letterhead_header_text}</div>}
                 </div>
               </div>
               <div className="text-right">
@@ -152,6 +167,20 @@ export default function PublicInvoice() {
                 )}
               </div>
             )}
+
+            {signatureImg && (
+              <div className="mt-8 text-right">
+                <img src={signatureImg} alt="Authorised signature" className="h-14 object-contain ml-auto" />
+                <div className="border-t border-slate-300 w-44 ml-auto pt-1 text-xs text-slate-500">Authorised signatory</div>
+              </div>
+            )}
+            {footerImg ? (
+              <img src={footerImg} alt="Clinic letterhead footer" className="w-full max-h-24 object-contain mt-8" />
+            ) : clinic.letterhead_footer_text ? (
+              <div className="mt-8 pt-3 text-center text-xs text-slate-500" style={{ borderTop: `2px solid ${secondary}` }}>
+                {clinic.letterhead_footer_text}
+              </div>
+            ) : null}
 
             {/* Actions */}
             <div className="mt-8 pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
