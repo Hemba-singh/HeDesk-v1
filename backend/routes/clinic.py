@@ -155,7 +155,13 @@ async def get_clinic_settings(user: dict = Depends(get_current_user)):
     if not clinic.get("slug"):
         clinic["slug"] = await _ensure_clinic_slug(clinic)
     plan = await get_clinic_plan(user["clinic_id"])
-    return {**clinic, "current_plan": plan}
+    # A default Word template overrides letterhead PDFs; surface it so the
+    # Settings card can warn instead of letterhead silently not applying.
+    default_templates = await db.document_templates.distinct(
+        "doc_type", {"clinic_id": user["clinic_id"], "is_default": True,
+                     "is_deleted": {"$ne": True}})
+    return {**clinic, "current_plan": plan,
+            "default_template_types": sorted(default_templates)}
 
 @api_router.put("/clinic/slug")
 async def update_clinic_slug(payload: ClinicSlugUpdate, user: dict = Depends(require_admin_or_doctor)):
@@ -249,11 +255,17 @@ async def _store_clinic_image(file: UploadFile, user: dict, kind: str, max_bytes
         "is_deleted": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
-    await db.clinics.update_one(
-        {"clinic_id": user["clinic_id"]},
-        {"$set": {f"{kind}_file_id": file_id}},
-    )
-    return {"file_id": file_id}
+    updates = {f"{kind}_file_id": file_id}
+    if kind in ("letterhead_header", "letterhead_footer", "signature"):
+        # Uploading a letterhead asset means the clinic wants it used;
+        # a previously saved letterhead_enabled=false must not silently
+        # keep documents letterhead-free.
+        updates["letterhead_enabled"] = True
+    res = await db.clinics.update_one(
+        {"clinic_id": user["clinic_id"]}, {"$set": updates})
+    if not res.matched_count:
+        raise HTTPException(status_code=404, detail="Clinic not found")
+    return {"file_id": file_id, "letterhead_enabled": updates.get("letterhead_enabled")}
 
 @api_router.post("/clinic/logo")
 async def upload_clinic_logo(file: UploadFile = File(...), user: dict = Depends(require_admin_or_doctor)):

@@ -57,6 +57,8 @@ export default function Settings() {
   });
   const [letterheadIds, setLetterheadIds] = useState({ header: null, footer: null, signature: null });
   const [previewDoc, setPreviewDoc] = useState("invoice");
+  const [defaultTemplateTypes, setDefaultTemplateTypes] = useState([]);
+  const [savingLetterhead, setSavingLetterhead] = useState(false);
   const letterheadRefs = { header: useRef(null), footer: useRef(null), signature: useRef(null) };
   const [logoFileId, setLogoFileId] = useState(null);
   const [bannerFileId, setBannerFileId] = useState(null);
@@ -111,6 +113,7 @@ export default function Settings() {
         footer: data.letterhead_footer_file_id || null,
         signature: data.signature_file_id || null,
       });
+      setDefaultTemplateTypes(Array.isArray(data.default_template_types) ? data.default_template_types : []);
       setLogoFileId(data.logo_file_id || null);
       setBannerFileId(data.banner_file_id || null);
       setSlug(data.slug || "");
@@ -160,9 +163,6 @@ export default function Settings() {
         delete rest.doctor_reg_no;
         delete rest.doctor_specialty;
         delete rest.doctor_signature;
-        delete rest.secondary_color; delete rest.letterhead_header_text;
-        delete rest.letterhead_footer_text; delete rest.document_page_size;
-        delete rest.letterhead_enabled;
         await api.put("/clinic/settings", rest);
         toast.warning("Settings saved, but doctor registration/specialty/signature are not supported yet");
         load();
@@ -220,6 +220,7 @@ export default function Settings() {
         headers: { "Content-Type": "multipart/form-data" },
       });
       setLetterheadIds((s) => ({ ...s, [asset]: data.file_id }));
+      setForm((f) => ({ ...f, letterhead_enabled: true }));
       toast.success(`${asset[0].toUpperCase() + asset.slice(1)} uploaded — applied to invoices & prescriptions`);
     } catch (e2) {
       toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Upload failed");
@@ -236,17 +237,51 @@ export default function Settings() {
     }
   };
 
-  const openLetterheadPreviewPdf = async () => {
+  const saveLetterhead = async () => {
+    if (!loaded) return false;
+    if (!/^#[0-9A-Fa-f]{6}$/.test(form.secondary_color || "")) {
+      toast.error("Secondary color must be a hex color like #0F172A");
+      return false;
+    }
+    setSavingLetterhead(true);
     try {
+      await api.put("/clinic/settings", {
+        letterhead_enabled: form.letterhead_enabled,
+        letterhead_header_text: form.letterhead_header_text,
+        letterhead_footer_text: form.letterhead_footer_text,
+        secondary_color: form.secondary_color,
+        document_page_size: form.document_page_size,
+      });
+      toast.success("Letterhead saved — applied to invoices & prescriptions");
+      return true;
+    } catch (e2) {
+      toast.error(formatApiErrorDetail(e2.response?.data?.detail) || "Letterhead save failed");
+      return false;
+    } finally {
+      setSavingLetterhead(false);
+    }
+  };
+
+  const openLetterheadPreviewPdf = async () => {
+    // Open the tab synchronously (popup blockers) and save first so the
+    // sample PDF matches the preview the user is looking at.
+    const win = window.open("", "_blank");
+    try {
+      if (!(await saveLetterhead())) { if (win) win.close(); return; }
       const res = await fetch(
         `${BACKEND_URL}/api/clinic/letterhead/preview?doc=${previewDoc}&page_size=${form.document_page_size}`,
         { credentials: "include" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try { detail = (await res.json())?.detail || detail; } catch (_) {}
+        throw new Error(detail);
+      }
       const url = URL.createObjectURL(await res.blob());
-      window.open(url, "_blank");
+      if (win) win.location = url; else window.open(url, "_blank");
       setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (e2) {
-      toast.error("Preview failed — save settings first, then retry");
+      if (win) win.close();
+      toast.error(`Preview failed: ${e2.message || "unknown error"}`);
     }
   };
 
@@ -706,6 +741,12 @@ export default function Settings() {
               to generated invoice/bill and prescription PDFs and printouts. A custom Word template
               (Document templates) still takes priority when set as default.
             </p>
+            {defaultTemplateTypes.length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800" data-testid="letterhead-template-warning">
+                A default Word template ({defaultTemplateTypes.join(", ")}) is active — it overrides
+                this letterhead on generated PDFs. Remove the default in Document templates to use the letterhead.
+              </div>
+            )}
             <label className="flex items-center gap-3 text-sm cursor-pointer">
               <input type="checkbox" checked={form.letterhead_enabled}
                 onChange={(e) => setForm({ ...form, letterhead_enabled: e.target.checked })}
@@ -806,7 +847,11 @@ export default function Settings() {
                 ))}
                 <Button type="button" size="sm" variant="outline" onClick={openLetterheadPreviewPdf}
                   data-testid="letterhead-preview-pdf-btn">Open sample PDF</Button>
-                <span className="text-xs text-slate-400">Save changes first for the PDF.</span>
+                <Button type="button" size="sm" onClick={saveLetterhead} disabled={savingLetterhead || !loaded}
+                  className="bg-blue-600 hover:bg-blue-700" data-testid="letterhead-save-btn">
+                  {savingLetterhead ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Save className="w-3 h-3 mr-1" />} Save letterhead
+                </Button>
+                <span className="text-xs text-slate-400">Sample PDF saves first, then opens.</span>
               </div>
               <div className="mx-auto bg-white border border-slate-300 shadow-sm overflow-hidden flex flex-col"
                 style={{ width: form.document_page_size === "A5" ? 300 : 420, maxWidth: "100%", aspectRatio: "210 / 297" }}
@@ -816,7 +861,7 @@ export default function Settings() {
                     className="w-full object-contain" style={{ maxHeight: "14%" }} />
                 ) : (
                   <div className="px-4 py-3 text-white flex items-center gap-3" style={{ backgroundColor: form.primary_color }}>
-                    {form.letterhead_enabled && logoFileId && (
+                    {logoFileId && (
                       <img src={`${BACKEND_URL}/api/public/files/${logoFileId}`} alt="Logo" className="h-9 w-9 object-contain bg-white/90 rounded" />
                     )}
                     <div className="min-w-0">

@@ -49,154 +49,97 @@ async def _seed_today_demo_appointments(clinic_id: str, doctor_id: str, doctor_n
         })
 
 async def seed_demo():
-    """Seed demo data ONLY when explicitly enabled.
+    """Env-gated, versioned demo-clinic seed/reset (startup only, no route).
 
-    P0 security: this used to create/reset super-admin and demo accounts
-    with well-known passwords on every call. Now it is a no-op unless
-    SEED_DEMO_DATA=1, passwords come from env (SEED_SUPER_ADMIN_PASSWORD /
-    SEED_DEMO_PASSWORD), and existing accounts' passwords are NEVER reset.
-    In production: leave SEED_DEMO_DATA unset, delete/rotate any demo or
-    super-admin account created by the old seed, and set a strong unique
-    password for the real platform admin.
+    Root cause of the broken demo login: this function was orphaned by the
+    server refactor (never called), and the P0 gate coupled it to a
+    super-admin password and never repaired an existing account. Now:
+    - No-op unless SEED_DEMO_DATA=1 and SEED_DEMO_PASSWORD >= 12 chars.
+      The password comes only from env, is never logged/stored in code,
+      and must be a NEW strong password (never one shared in chat).
+    - SEED_DEMO_VERSION makes the reset one-shot: the password hash,
+      token_version bump and clinic repair happen only when the env
+      version differs from the stored demo_seed_version. Same-version
+      boots only refresh today's demo appointments. Rotate by setting a
+      new password + new version, publishing, then unsetting
+      SEED_DEMO_DATA so the path is inert in steady state.
+    - Super-admin is never created/touched here.
+    - Identity mismatch (demo email/clinic owned by someone else) aborts
+      instead of hijacking a real tenant.
     """
     if os.environ.get("SEED_DEMO_DATA") != "1":
-        logger.info("seed_demo skipped: SEED_DEMO_DATA not set")
         return
-    super_admin_password = os.environ.get("SEED_SUPER_ADMIN_PASSWORD", "")
     demo_password = os.environ.get("SEED_DEMO_PASSWORD", "")
-    if len(super_admin_password) < 12 or len(demo_password) < 12:
-        logger.warning("seed_demo skipped: set SEED_SUPER_ADMIN_PASSWORD and SEED_DEMO_PASSWORD (>=12 chars)")
+    if len(demo_password) < 12:
+        logger.warning("seed_demo skipped: set SEED_DEMO_PASSWORD (>=12 chars)")
         return
-    now_iso = datetime.now(timezone.utc).isoformat()
+    version = os.environ.get("SEED_DEMO_VERSION", "1").strip() or "1"
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    clinic_id, doctor_id, recep_id = "clinic_demo", "user_demo_doctor", "user_demo_receptionist"
 
-    # Clean up any old-brand super admin that may exist from previous seeds
-    await db.users.delete_one({"user_id": "user_super_admin", "email": {"$ne": "superadmin@hedesk.com"}})
-
-    # Super admin: create only if missing; never reset an existing password.
-    super_admin = await db.users.find_one({"email": "superadmin@hedesk.com"})
-    if not super_admin:
-        await db.users.insert_one({
-            "user_id": "user_super_admin",
-            "email": "superadmin@hedesk.com",
-            "password_hash": hash_password(super_admin_password),
-            "name": "Platform Admin",
-            "role": "super_admin",
-            "clinic_id": "super",
-            "provider": "email",
-            "created_at": now_iso,
-        })
-
-    existing = await db.users.find_one({"email": "doctor@demo.com"})
-    if existing:
-        # Ensure receptionist demo exists too
-        recep = await db.users.find_one({"email": "receptionist@demo.com"})
-        if not recep:
-            await db.users.insert_one({
-                "user_id": "user_demo_receptionist",
-                "email": "receptionist@demo.com",
-                "password_hash": hash_password(demo_password),
-                "name": "Sneha Iyer",
-                "role": "receptionist",
-                "clinic_id": "clinic_demo",
-                "provider": "email",
-                "created_at": now_iso,
-            })
-        # Refresh today's demo appointments so the "Today's schedule" is always populated
-        await _seed_today_demo_appointments("clinic_demo", "user_demo_doctor", "Dr. Anjali Mehta")
+    doctor = await db.users.find_one({"email": "doctor@demo.com"})
+    if doctor and (doctor.get("user_id") != doctor_id or doctor.get("clinic_id") != clinic_id):
+        logger.error("seed_demo aborted: doctor@demo.com exists with unexpected identity")
+        return
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id})
+    if clinic and clinic.get("owner_id") not in (None, doctor_id):
+        logger.error("seed_demo aborted: clinic_demo owned by unexpected owner")
+        return
+    recep = await db.users.find_one({"email": "receptionist@demo.com"})
+    if recep and (recep.get("user_id") != recep_id or recep.get("clinic_id") != clinic_id):
+        logger.error("seed_demo aborted: receptionist@demo.com exists with unexpected identity")
         return
 
-    clinic_id = "clinic_demo"
-    doctor_id = "user_demo_doctor"
-
-    await db.clinics.insert_one({
-        "clinic_id": clinic_id,
-        "name": "Sunrise Clinic Mumbai",
-        "owner_id": doctor_id,
-        "plan": "pro",
-        "plan_expires_at": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
-        "created_at": now_iso,
-    })
-
-    await db.users.insert_one({
-        "user_id": doctor_id,
-        "email": "doctor@demo.com",
-        "password_hash": hash_password(demo_password),
-        "name": "Dr. Anjali Mehta",
-        "role": "doctor",
-        "clinic_id": clinic_id,
-        "provider": "email",
-        "created_at": now_iso,
-    })
-
-    await db.users.insert_one({
-        "user_id": "user_demo_receptionist",
-        "email": "receptionist@demo.com",
-        "password_hash": hash_password(demo_password),
-        "name": "Sneha Iyer",
-        "role": "receptionist",
-        "clinic_id": clinic_id,
-        "provider": "email",
-        "created_at": now_iso,
-    })
+    reset = (clinic or {}).get("demo_seed_version") != version or not doctor or not clinic
+    clinic_fields = {
+        "name": (clinic or {}).get("name") or "Sunrise Clinic Mumbai",
+        "owner_id": doctor_id, "account_type": "clinic", "is_demo": True,
+        "status": "open", "suspended": False, "plan": "pro",
+        "plan_expires_at": (now + timedelta(days=30)).isoformat(),
+        "demo_seed_version": version, "updated_at": now_iso,
+    }
+    await db.clinics.update_one(
+        {"clinic_id": clinic_id},
+        {"$set": clinic_fields, "$setOnInsert": {"clinic_id": clinic_id, "created_at": now_iso}},
+        upsert=True)
+    pw_hash = await hash_password_async(demo_password) if reset else None
+    for uid, email, name, role in (
+            (doctor_id, "doctor@demo.com", "Dr. Anjali Mehta", "doctor"),
+            (recep_id, "receptionist@demo.com", "Sneha Iyer", "receptionist")):
+        fields = {"email": email, "name": name, "role": role, "clinic_id": clinic_id,
+                  "account_type": "clinic", "provider": "email",
+                  "email_verified": True, "tour_seen": True, "is_demo": True,
+                  "demo_seed_version": version, "updated_at": now_iso}
+        update = {"$set": fields, "$setOnInsert": {"user_id": uid, "created_at": now_iso}}
+        if reset:
+            fields["password_hash"] = pw_hash
+            update["$inc"] = {"token_version": 1}
+        await db.users.update_one({"user_id": uid}, update, upsert=True)
+    if reset:
+        await db.auth_attempts.delete_many(
+            {"scope": "login_failed",
+             "email": {"$in": ["doctor@demo.com", "receptionist@demo.com"]}})
 
     sample_patients = [
-        {"name": "Rahul Sharma", "age": 34, "gender": "male", "phone": "+91 98765 43210", "address": "Andheri West, Mumbai", "blood_group": "B+"},
-        {"name": "Priya Patel", "age": 28, "gender": "female", "phone": "+91 98123 45678", "address": "Bandra East, Mumbai", "blood_group": "O+"},
-        {"name": "Arjun Kumar", "age": 45, "gender": "male", "phone": "+91 98222 33445", "address": "Powai, Mumbai", "blood_group": "A+"},
-        {"name": "Meera Nair", "age": 52, "gender": "female", "phone": "+91 98445 12389", "address": "Juhu, Mumbai", "blood_group": "AB+"},
-        {"name": "Vikram Singh", "age": 41, "gender": "male", "phone": "+91 99887 76654", "address": "Goregaon East, Mumbai", "blood_group": "O-"},
+        ("pat_demo_rahul", "Rahul Sharma", 34, "male", "+91 98765 43210", "Andheri West, Mumbai", "B+"),
+        ("pat_demo_priya", "Priya Patel", 28, "female", "+91 98123 45678", "Bandra East, Mumbai", "O+"),
+        ("pat_demo_arjun", "Arjun Kumar", 45, "male", "+91 98222 33445", "Powai, Mumbai", "A+"),
+        ("pat_demo_meera", "Meera Nair", 52, "female", "+91 98445 12389", "Juhu, Mumbai", "AB+"),
+        ("pat_demo_vikram", "Vikram Singh", 41, "male", "+91 99887 76654", "Goregaon East, Mumbai", "O-"),
     ]
-    patient_ids = []
-    for p in sample_patients:
-        pid = f"pat_{uuid.uuid4().hex[:12]}"
-        patient_ids.append((pid, p["name"], p["phone"]))
-        await db.patients.insert_one({
-            "patient_id": pid,
-            "clinic_id": clinic_id,
-            **p,
-            "created_at": now_iso,
-        })
+    for pid, name, age, gender, phone, address, blood in sample_patients:
+        await db.patients.update_one(
+            {"patient_id": pid, "clinic_id": clinic_id},
+            {"$setOnInsert": {"patient_id": pid, "clinic_id": clinic_id, "name": name,
+                              "age": age, "gender": gender, "phone": phone,
+                              "address": address, "blood_group": blood,
+                              "is_demo": True, "created_at": now_iso}},
+            upsert=True)
+    await _seed_today_demo_appointments(clinic_id, doctor_id, "Dr. Anjali Mehta")
+    logger.info("seed_demo applied version=%s reset=%s (password from env, not logged)",
+                version, reset)
 
-    # 3 today's appointments
-    today = datetime.now(timezone.utc).date()
-    times = [
-        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=9, minute=30),
-        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=11, minute=0),
-        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=15, minute=30),
-    ]
-    reasons = ["General checkup", "Follow-up consultation", "Fever and cold"]
-    for i, t in enumerate(times):
-        pid, pname, pphone = patient_ids[i]
-        await db.appointments.insert_one({
-            "appointment_id": f"apt_{uuid.uuid4().hex[:12]}",
-            "clinic_id": clinic_id,
-            "patient_id": pid,
-            "patient_name": pname,
-            "patient_phone": pphone,
-            "doctor_id": doctor_id,
-            "doctor_name": "Dr. Anjali Mehta",
-            "date_time": t.isoformat(),
-            "duration_minutes": 30,
-            "reason": reasons[i],
-            "status": "scheduled",
-            "created_at": now_iso,
-        })
-
-    # Two sample paid invoices for revenue chart
-    for i in range(2):
-        pid, pname, _ = patient_ids[i]
-        await db.invoices.insert_one({
-            "invoice_id": f"inv_{uuid.uuid4().hex[:12]}",
-            "clinic_id": clinic_id,
-            "patient_id": pid,
-            "patient_name": pname,
-            "amount": 500.0,
-            "status": "paid",
-            "created_at": now_iso,
-            "paid_at": now_iso,
-        })
-
-    logger.info("Demo data seeded (passwords from env, not logged)")
 
 
 # ----------------------- File Upload -----------------------

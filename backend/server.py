@@ -35,7 +35,7 @@ from routes import (
     clinic,         # /clinic/* (settings, status, slug, banner, logo), /team/*, /search
     admin,          # /admin/* + /dashboard/summary
     microsite,      # /public/clinic/{slug}/*
-    seed,           # /seed/demo, /upload, /public/files/*
+    seed,           # demo seed (startup-only) + /upload, /public/files/*
     public_api,     # /public/clinics, /public/doctors, /public/slots, /public/book-appointment, /public/auth/*
     templates,      # /templates/* — clinic-uploaded DOCX templates + render/preview
     services,       # /services/* — clinic services catalog + favorites/recents
@@ -131,7 +131,6 @@ _WRITE_EXEMPT_PREFIXES = (
     "/api/webhook/",           # Stripe/Razorpay callbacks
     "/api/upload",             # generic file upload used by signup/payment flows
     "/api/padmin",             # platform control panel (own auth)
-    "/api/seed",               # demo seeding
 )
 _WRITE_EXEMPT_PATHS = {"/api/subscription/status", "/api/subscription/entitlements"}
 
@@ -395,9 +394,13 @@ async def on_startup():
     except Exception as e:
         logger.warning(f"Queue v2 migration skipped: {e}")
 
+    # Demo clinic seed/reset: env-gated + versioned, startup-only (no HTTP
+    # route). Failure must never block boot.
+    try:
+        await seed.seed_demo()
+    except Exception as e:
+        logger.warning(f"seed_demo skipped (non-fatal): {e}")
     # Background install of LibreOffice if missing — required by /api/templates PDF conversion.
-    # Idempotent; non-blocking. Logs progress; on failure leaves graceful-degrade path in place
-    # (custom-template PDFs fall back to built-in ReportLab when soffice is unavailable).
     asyncio.create_task(_ensure_libreoffice_installed())
     asyncio.create_task(_trial_reminder_loop())
 

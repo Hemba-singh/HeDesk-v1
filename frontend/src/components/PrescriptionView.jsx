@@ -116,7 +116,7 @@ export default function PrescriptionView({ open, onOpenChange, prescription, pat
   const headerImg = lh ? fileUrl(clinic?.letterhead_header_file_id) : null;
   const footerImg = lh ? fileUrl(clinic?.letterhead_footer_file_id) : null;
   const signatureImg = lh ? fileUrl(clinic?.signature_file_id) : null;
-  const logoImg = lh ? fileUrl(clinic?.logo_file_id) : null;
+  const logoImg = fileUrl(clinic?.logo_file_id); // logo independent of letterhead toggle
   const pageSize = clinic?.document_page_size === "A5" ? "A5" : "A4";
 
   return (

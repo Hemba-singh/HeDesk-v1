@@ -784,8 +784,6 @@ async def _load_letterhead_images(clinic: dict) -> dict:
     Clinic-scoped file lookup + magic-byte sniff; any failure just omits
     that asset so PDF generation never breaks because of branding.
     """
-    if not _letterhead_enabled(clinic):
-        return {}
     fields = {
         "logo": clinic.get("logo_file_id"),
         "header": clinic.get("letterhead_header_file_id"),
@@ -796,6 +794,8 @@ async def _load_letterhead_images(clinic: dict) -> dict:
     for key, file_id in fields.items():
         if not file_id:
             continue
+        if key != "logo" and not _letterhead_enabled(clinic):
+            continue  # logo is branding, independent of the letterhead toggle
         try:
             rec = await db.files.find_one(
                 {"file_id": file_id, "clinic_id": clinic.get("clinic_id"),
@@ -804,9 +804,19 @@ async def _load_letterhead_images(clinic: dict) -> dict:
                 continue
             data, _ct = await asyncio.to_thread(get_object, rec["storage_path"])
             if data and (data.startswith(b"\x89PNG\r\n\x1a\n")
-                         or data.startswith(b"\xff\xd8\xff")
-                         or (len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP")):
+                         or data.startswith(b"\xff\xd8\xff")):
                 images[key] = data
+            elif data and len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                # ReportLab cannot reliably decode WebP; convert to PNG.
+                # On failure omit the asset so the built-in header/footer
+                # fallback draws instead of a blank strip.
+                try:
+                    from PIL import Image
+                    buf = io.BytesIO()
+                    Image.open(io.BytesIO(data)).convert("RGBA").save(buf, "PNG")
+                    images[key] = buf.getvalue()
+                except Exception as e:
+                    logger.warning(f"Letterhead {key} WebP conversion failed: {e}")
         except Exception as e:
             logger.warning(f"Letterhead {key} image load failed: {e}")
     return images
@@ -834,9 +844,13 @@ def _draw_letterhead_header(c, clinic, images, width, height, mm, s):
     primary, accent, theme = _theme_for(clinic)
     margin = 15 * mm * s
     if _letterhead_enabled(clinic) and images.get("header"):
-        # Clinic's own printed-letterhead strip, full width.
+        # Clinic's own printed-letterhead strip, full width. If it cannot
+        # be drawn, fall through to the built-in header (never blank).
         drawn = _draw_image_fit(c, images["header"], 0, height, width, 34 * mm * s, "center")
-        y = height - (drawn or 30 * mm * s) - 4 * mm * s
+        if not drawn:
+            images = {**images, "header": None}
+            return _draw_letterhead_header(c, clinic, images, width, height, mm, s)
+        y = height - drawn - 4 * mm * s
         c.setStrokeColor(colors.HexColor(primary)); c.setLineWidth(1.2)
         c.line(margin, y, width - margin, y)
         if clinic.get("letterhead_header_text"):
@@ -855,7 +869,7 @@ def _draw_letterhead_header(c, clinic, images, width, height, mm, s):
         c.setFillColor(colors.HexColor(accent)); c.rect(0, height - band_h - 1.6 * mm * s, width, 1.6 * mm * s, fill=1, stroke=0)
         text_color, sub_color = "#FFFFFF", "#FFFFFF"
     x = margin + (6 * mm * s if theme == "modern" else 0)
-    if _letterhead_enabled(clinic) and images.get("logo"):
+    if images.get("logo"):
         drawn_w = 20 * mm * s
         if _draw_image_fit(c, images["logo"], x, height - 5 * mm * s, drawn_w, band_h - 9 * mm * s):
             x += drawn_w + 4 * mm * s
@@ -864,7 +878,7 @@ def _draw_letterhead_header(c, clinic, images, width, height, mm, s):
     c.drawString(x, height - 16 * mm * s, str(clinic.get("name") or "Clinic")[:48])
     c.setFont("Helvetica", 9.5 * s + 1); c.setFillColor(colors.HexColor(sub_color))
     line_y = height - 21.5 * mm * s
-    sub = clinic.get("letterhead_header_text") or clinic.get("address") or ""
+    sub = (clinic.get("letterhead_header_text") if _letterhead_enabled(clinic) else None) or clinic.get("address") or ""
     if sub:
         c.drawString(x, line_y, str(sub)[:85]); line_y -= 4.5 * mm * s
     parts = []
@@ -880,12 +894,13 @@ def _draw_letterhead_footer(c, clinic, images, width, mm, s):
     primary, accent, _theme = _theme_for(clinic)
     margin = 15 * mm * s
     if _letterhead_enabled(clinic) and images.get("footer"):
-        _draw_image_fit(c, images["footer"], 0, 24 * mm * s, width, 24 * mm * s, "center")
-        return
+        if _draw_image_fit(c, images["footer"], 0, 24 * mm * s, width, 24 * mm * s, "center"):
+            return
+        # undecodable footer image: fall through to built-in footer
     c.setStrokeColor(colors.HexColor(accent if accent != "#F1F5F9" else primary)); c.setLineWidth(1)
     c.line(margin, 22 * mm * s, width - margin, 22 * mm * s)
     c.setFont("Helvetica", 8.5 * s + 1); c.setFillColor(colors.HexColor("#64748B"))
-    left = clinic.get("letterhead_footer_text") or clinic.get("tagline") or "Thank you for choosing us!"
+    left = (clinic.get("letterhead_footer_text") if _letterhead_enabled(clinic) else None) or clinic.get("tagline") or "Thank you for choosing us!"
     c.drawString(margin, 17 * mm * s, str(left)[:80])
     c.drawRightString(width - margin, 17 * mm * s, f"Generated by HeDesk - {clinic.get('name','')}"[:55])
     if clinic.get("license_number"):

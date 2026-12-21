@@ -215,6 +215,7 @@ async def public_prescription(token: str):
             "signature_file_id": clinic.get("signature_file_id"),
             "primary_color": clinic.get("primary_color"),
             "secondary_color": clinic.get("secondary_color"),
+            "letterhead_header_text": clinic.get("letterhead_header_text", ""),
             "letterhead_footer_text": clinic.get("letterhead_footer_text", ""),
             "document_page_size": clinic.get("document_page_size", "A4"),
             "letterhead_enabled": clinic.get("letterhead_enabled", True),
