@@ -126,6 +126,24 @@ _WRITE_EXEMPT_PREFIXES = (
 )
 _WRITE_EXEMPT_PATHS = {"/api/subscription/status", "/api/subscription/entitlements"}
 
+# General staff API rate limit: 300 req/min per IP (auth/public have stricter
+# own limits). In-memory per process; resets on restart. SSE/health exempt.
+import time as _time
+_rl_hits = {}
+@app.middleware("http")
+async def staff_rate_limit_middleware(request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in ("/api/health",) and "/stream" not in path:
+        ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+              or (request.client.host if request.client else "unknown"))
+        now = _time.monotonic(); window = now - 60
+        hits = [t for t in _rl_hits.get(ip, []) if t > window]
+        if len(hits) >= int(os.environ.get("STAFF_RATE_LIMIT_PER_MIN", "300")):
+            return JSONResponse(status_code=429, content={"detail": "Too many requests, slow down."})
+        hits.append(now); _rl_hits[ip] = hits
+        if len(_rl_hits) > 5000: _rl_hits.clear()
+    return await call_next(request)
+
 @app.middleware("http")
 async def read_only_grace_middleware(request, call_next):
     if request.method in _MUTATING and request.url.path.startswith("/api/"):
@@ -234,6 +252,43 @@ async def on_startup():
         await db.hospital_admissions.create_index("admission_id", unique=True)
         await db.hospital_bill_items.create_index([("clinic_id", 1), ("admission_id", 1)])
         await db.hospital_deposits.create_index([("clinic_id", 1), ("admission_id", 1)])
+        # Capacity: hospital + lookup indexes (50 clinics + 10 hospitals).
+        # Per-index try so one dup-data unique failure cannot skip the rest.
+        _cap_indexes = [
+            ("patients", [("clinic_id",1),("patient_id",1)], {}),
+            ("patients", [("clinic_id",1),("uhid",1)], {"sparse":True}),
+            ("patients", [("clinic_id",1),("abha_id",1)], {"sparse":True}),
+            ("invoices", [("invoice_id",1)], {"unique":True,"sparse":True}),
+            ("counters", [("clinic_id",1),("key",1)], {}),
+        ]
+        for _coll in ["hospital_bills","hospital_tokens","hospital_lab_orders",
+                      "hospital_radiology_orders","hospital_emergency","hospital_nursing_notes",
+                      "hospital_ot_bookings","hospital_stock","hospital_insurance_claims",
+                      "hospital_payments","hospital_refunds","hospital_advance_deposits",
+                      "hospital_discount_requests","hospital_consultations","hospital_vitals",
+                      "hospital_wards","hospital_indents","hospital_purchase_orders",
+                      "hospital_notifications","hospital_mar","hospital_fluid",
+                      "hospital_transfers","hospital_stock_issues","hospital_inventory_items",
+                      "hospital_discharge_summaries","hospital_settings","hospital_masters"]:
+            _cap_indexes.append((_coll, [("clinic_id",1),("created_at",-1)], {}))
+            _cap_indexes.append((_coll, [("clinic_id",1),("status",1)], {}))
+        for _coll,_id in [("hospital_bills","bill_id"),("hospital_tokens","token_id"),
+                          ("hospital_lab_orders","order_id"),("hospital_radiology_orders","order_id"),
+                          ("hospital_emergency","triage_id"),("hospital_insurance_claims","claim_id"),
+                          ("hospital_ot_bookings","ot_id"),("hospital_wards","ward_id"),
+                          ("hospital_consultations","consultation_id")]:
+            _cap_indexes.append((_coll, [(_id,1)], {"unique":True,"sparse":True}))
+        _cap_indexes += [
+            ("hospital_tokens", [("clinic_id",1),("date",1),("status",1)], {}),
+            ("hospital_bills", [("clinic_id",1),("patient_id",1)], {}),
+            ("hospital_lab_orders", [("clinic_id",1),("patient_id",1)], {}),
+            ("hospital_admissions", [("clinic_id",1),("patient_id",1)], {}),
+            ("hospital_stock", [("clinic_id",1),("item_id",1)], {}),
+            ("audit_logs", [("clinic_id",1),("created_at",-1)], {}),
+        ]
+        for _coll,_keys,_kw in _cap_indexes:
+            try: await db[_coll].create_index(_keys, **_kw)
+            except Exception as _e: logger.warning(f"index {_coll}{_keys} skipped: {_e}")
         logger.info("Mongo indexes ensured")
     except Exception as e:
         logger.warning(f"Index creation skipped (non-fatal): {e}")

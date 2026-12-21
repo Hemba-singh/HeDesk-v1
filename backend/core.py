@@ -35,7 +35,7 @@ from emergentintegrations.payments.stripe.checkout import (
 
 # ----------------------- Config -----------------------
 mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
+client = AsyncIOMotorClient(mongo_url, maxPoolSize=int(os.environ.get('MONGO_MAX_POOL','50')), minPoolSize=5, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000, socketTimeoutMS=20000, retryWrites=True)
 db = client[os.environ['DB_NAME']]
 
 JWT_SECRET = os.environ['JWT_SECRET']
@@ -215,6 +215,12 @@ def hash_password(password: str) -> str:
 
 def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+
+async def hash_password_async(password: str) -> str:
+    return await asyncio.to_thread(hash_password, password)
+
+async def verify_password_async(plain: str, hashed: str) -> bool:
+    return await asyncio.to_thread(verify_password, plain, hashed)
 
 def create_access_token(user_id: str, email: str) -> str:
     payload = {
@@ -688,7 +694,19 @@ PLAN_UPGRADE_DETAIL = {
 }
 
 
+_ent_cache = {}
+_ENT_TTL = 45.0
 async def get_clinic_entitlements(clinic_id: str) -> dict:
+    import time as _time
+    hit = _ent_cache.get(clinic_id)
+    if hit and hit[0] > _time.monotonic():
+        out = dict(hit[1]); out["features"] = dict(hit[1]["features"]); return out
+    out = await _get_clinic_entitlements_uncached(clinic_id)
+    if len(_ent_cache) > 500: _ent_cache.clear()
+    _ent_cache[clinic_id] = (_time.monotonic() + _ENT_TTL, out)
+    return out
+
+async def _get_clinic_entitlements_uncached(clinic_id: str) -> dict:
     """Full entitlement view for a clinic: plan state + feature flags.
 
     - trial: pro-tier access while trial_expires_at (or the legacy grace window)

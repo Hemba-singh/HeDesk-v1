@@ -89,7 +89,7 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
     await db.users.insert_one({
         "user_id": user_id,
         "email": email,
-        "password_hash": hash_password(payload.password),
+        "password_hash": await hash_password_async(payload.password),
         "name": payload.name,
         "role": payload.role,
         "account_type": payload.account_type,
@@ -126,7 +126,7 @@ async def login(payload: LoginRequest, response: Response, request: Request):
     if await _auth_attempt_count("login_failed", email, ip, 15) >= 10:
         raise HTTPException(status_code=429, detail="Too many failed login attempts. Please try again in 15 minutes.")
     user = await db.users.find_one({"email": email})
-    if not user or not user.get("password_hash") or not verify_password(payload.password, user["password_hash"]):
+    if not user or not user.get("password_hash") or not await verify_password_async(payload.password, user["password_hash"]):
         await _record_auth_attempt("login_failed", email, ip)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     await db.auth_attempts.delete_many({"scope": "login_failed", "email": email})
@@ -386,7 +386,7 @@ async def reset_password(payload: ResetPasswordRequest):
     if expires_at < datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="Reset link has expired")
 
-    new_hash = hash_password(payload.new_password)
+    new_hash = await hash_password_async(payload.new_password)
     await db.users.update_one(
         {"user_id": record["user_id"]},
         {"$set": {"password_hash": new_hash}},

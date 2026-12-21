@@ -11,7 +11,7 @@ metadata + placeholder list live in MongoDB collection `document_templates`.
 from core import *
 from fastapi import HTTPException, Depends, UploadFile, File, Form, Query
 from fastapi.responses import StreamingResponse, Response as FastResponse
-import os, uuid, io, re, subprocess, tempfile, zipfile, shutil, base64
+import os, uuid, io, re, subprocess, asyncio, tempfile, zipfile, shutil, base64
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
@@ -560,12 +560,12 @@ async def preview_template(template_id: str, format: str = Query("docx"), user: 
 
     tpl_bytes = await _load_template_bytes(tpl)
     ctx = _sample_context_for(tpl["doc_type"])
-    rendered_docx = _render_docx_bytes(tpl_bytes, ctx)
+    rendered_docx = await asyncio.to_thread(_render_docx_bytes, tpl_bytes, ctx)
 
     fmt = (format or "docx").lower()
     base_name = re.sub(r"[^A-Za-z0-9_-]+", "-", tpl["name"]) or "preview"
     if fmt == "pdf":
-        pdf = _convert_docx_to_pdf(rendered_docx)
+        pdf = await asyncio.to_thread(_convert_docx_to_pdf, rendered_docx)
         return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
                                  headers={"Content-Disposition": f'attachment; filename={base_name}-preview.pdf'})
     return StreamingResponse(io.BytesIO(rendered_docx),
@@ -605,11 +605,11 @@ async def render_template(template_id: str, payload: RenderRequest, user: dict =
         for k, v in payload.extra.items():
             ctx[k] = v
 
-    docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
+    docx_bytes = await asyncio.to_thread(_render_docx_bytes, tpl_bytes, ctx)
     fmt = (payload.format or "docx").lower()
     base_name = re.sub(r"[^A-Za-z0-9_-]+", "-", tpl["name"]) or "document"
     if fmt == "pdf":
-        pdf = _convert_docx_to_pdf(docx_bytes)
+        pdf = await asyncio.to_thread(_convert_docx_to_pdf, docx_bytes)
         return StreamingResponse(io.BytesIO(pdf), media_type="application/pdf",
                                  headers={"Content-Disposition": f'attachment; filename={base_name}.pdf'})
     return StreamingResponse(io.BytesIO(docx_bytes),

@@ -994,8 +994,8 @@ async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_bil
         if custom:
             tpl_bytes = await _load_template_bytes(custom)
             ctx = await build_invoice_context(invoice_id, user["clinic_id"])
-            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
-            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            docx_bytes = await asyncio.to_thread(_render_docx_bytes, tpl_bytes, ctx)
+            pdf_bytes = await asyncio.to_thread(_convert_docx_to_pdf, docx_bytes)
             return StreamingResponse(
                 io.BytesIO(pdf_bytes),
                 media_type="application/pdf",
@@ -1012,7 +1012,7 @@ async def download_invoice_pdf(invoice_id: str, user: dict = Depends(require_bil
     clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
     visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
-    pdf_bytes = _generate_invoice_pdf_bytes(inv, clinic, patient, visit)
+    pdf_bytes = await asyncio.to_thread(_generate_invoice_pdf_bytes, inv, clinic, patient, visit)
     return StreamingResponse(
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",
@@ -1204,7 +1204,7 @@ async def download_invoice_docx(invoice_id: str, user: dict = Depends(require_bi
     clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
     visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
-    data = _generate_invoice_docx_bytes(inv, clinic, patient, visit)
+    data = await asyncio.to_thread(_generate_invoice_docx_bytes, inv, clinic, patient, visit)
     return StreamingResponse(
         io.BytesIO(data),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1221,7 +1221,7 @@ async def download_prescription_docx(prescription_id: str, user: dict = Depends(
     doctor = None
     if presc.get("doctor_id"):
         doctor = await db.users.find_one({"user_id": presc["doctor_id"]}, {"_id": 0, "password_hash": 0})
-    data = _generate_prescription_docx_bytes(presc, clinic, patient, doctor)
+    data = await asyncio.to_thread(_generate_prescription_docx_bytes, presc, clinic, patient, doctor)
     return StreamingResponse(
         io.BytesIO(data),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1241,8 +1241,8 @@ async def public_invoice_pdf(token: str):
         if custom:
             tpl_bytes = await _load_template_bytes(custom)
             ctx = await build_invoice_context(inv["invoice_id"], inv["clinic_id"])
-            docx_bytes = _render_docx_bytes(tpl_bytes, ctx)
-            pdf_bytes = _convert_docx_to_pdf(docx_bytes)
+            docx_bytes = await asyncio.to_thread(_render_docx_bytes, tpl_bytes, ctx)
+            pdf_bytes = await asyncio.to_thread(_convert_docx_to_pdf, docx_bytes)
             return StreamingResponse(
                 io.BytesIO(pdf_bytes),
                 media_type="application/pdf",
@@ -1258,7 +1258,7 @@ async def public_invoice_pdf(token: str):
     clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0}) or {"name": inv.get("patient_name", ""), "phone": ""}
     visit = await db.visits.find_one({"visit_id": inv.get("visit_id", "")}, {"_id": 0}) if inv.get("visit_id") else None
-    pdf_bytes = _generate_invoice_pdf_bytes(inv, clinic, patient, visit)
+    pdf_bytes = await asyncio.to_thread(_generate_invoice_pdf_bytes, inv, clinic, patient, visit)
     return StreamingResponse(
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",

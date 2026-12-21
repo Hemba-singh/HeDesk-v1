@@ -298,7 +298,7 @@ async def _get(coll, key, val, clinic_id):
 @api_router.get("/hospital/status")
 async def hospital_status(user: dict = Depends(require_hospital)):
     cid=user["clinic_id"]; ent=await get_clinic_entitlements(cid)
-    beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0}).to_list(1000)
+    beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0,"status":1}).to_list(1000)
     adm=await db.hospital_admissions.count_documents({"clinic_id":cid,"status":"admitted"})
     return {"enabled":True,"plan":ent.get("plan"),"account_type":ent.get("account_type"),"price_monthly":1399,"price_annual":13990,
             "beds_total":len(beds),"beds_available":sum(b["status"]=="available" for b in beds),
@@ -325,7 +325,7 @@ async def create_bed(body: BedIn, user: dict = Depends(require_module("settings"
 async def bed_board(user: dict = Depends(require_module_read("ipd"))):
     cid=user["clinic_id"]
     wards=await db.hospital_wards.find({"clinic_id":cid},{"_id":0}).to_list(200)
-    beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0}).to_list(1000)
+    beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0,"status":1}).to_list(1000)
     admitted=await db.hospital_admissions.find(
         {"clinic_id":cid,"status":"admitted"},{"_id":0,"admission_id":1,"patient_name":1}).to_list(1000)
     by_adm={a["admission_id"]:a.get("patient_name") for a in admitted}
@@ -2048,45 +2048,45 @@ async def update_claim(claim_id:str, body:ClaimUpdate, user:dict=Depends(require
 async def hospital_mis(days:int=Query(30,ge=1,le=365), user:dict=Depends(require_module("mis"))):
     cid=user["clinic_id"]; since=(datetime.now(timezone.utc)-timedelta(days=days)).isoformat()
     def recent(rows): return [r for r in rows if (r.get("created_at") or "")>=since]
-    deposits=recent(await db.hospital_deposits.find({"clinic_id":cid},{"_id":0}).to_list(5000))
-    payments=recent(await db.hospital_payments.find({"clinic_id":cid},{"_id":0}).to_list(5000))
-    refunds=recent(await db.hospital_refunds.find({"clinic_id":cid},{"_id":0}).to_list(5000))
+    deposits=await db.hospital_deposits.find({"clinic_id":cid,"created_at":{"$gte":since}},{"_id":0}).to_list(5000)
+    payments=await db.hospital_payments.find({"clinic_id":cid,"created_at":{"$gte":since}},{"_id":0}).to_list(5000)
+    refunds=await db.hospital_refunds.find({"clinic_id":cid,"created_at":{"$gte":since}},{"_id":0}).to_list(5000)
     # Standalone OPD/lab/emergency bills: embedded payments are collections
     # too (IP deposits/payments above are separate, so no double counting).
-    standalone_bills=await db.hospital_bills.find({"clinic_id":cid},{"_id":0}).to_list(5000)
+    standalone_bills=await db.hospital_bills.find({"clinic_id":cid},{"_id":0,"payments":1,"balance":1}).to_list(5000)
     standalone_payments=recent([pay for b in standalone_bills
                                 for pay in (b.get("payments") or [])])
-    advance_deposits=recent(await db.hospital_advance_deposits.find(
-        {"clinic_id":cid},{"_id":0}).to_list(5000))
+    advance_deposits=await db.hospital_advance_deposits.find(
+        {"clinic_id":cid,"created_at":{"$gte":since}},{"_id":0}).to_list(5000)
     by_mode={}; by_day={}
     for r in deposits+payments+standalone_payments+advance_deposits:
         by_mode[r.get("mode","cash")]=by_mode.get(r.get("mode","cash"),0)+r["amount"]
         day=(r.get("created_at") or "")[:10]; by_day[day]=by_day.get(day,0)+r["amount"]
     collections_total=sum(by_mode.values())-sum(r["amount"] for r in refunds)
-    items=recent(await db.hospital_bill_items.find({"clinic_id":cid},{"_id":0}).to_list(5000))
+    items=await db.hospital_bill_items.find({"clinic_id":cid,"created_at":{"$gte":since}},{"_id":0}).to_list(5000)
     dept_revenue={}
     for i in items:
         key=i.get("department") or i.get("category") or "service"
         dept_revenue[key]=dept_revenue.get(key,0)+i["quantity"]*i["unit_price"]
-    admissions=await db.hospital_admissions.find({"clinic_id":cid},{"_id":0}).to_list(5000)
+    admissions=await db.hospital_admissions.find({"clinic_id":cid},{"_id":0,"admission_id":1,"consultant":1,"status":1,"admitted_at":1,"discharged_at":1}).to_list(5000)
     doctor_revenue={}
     for a in admissions:
         if a.get("consultant"):
             doctor_revenue[a["consultant"]]=doctor_revenue.get(a["consultant"],0)+1
-    beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0}).to_list(1000)
+    beds=await db.hospital_beds.find({"clinic_id":cid},{"_id":0,"status":1}).to_list(1000)
     occupied=sum(b["status"]=="occupied" for b in beds)
     stays=[]
     for a in admissions:
         if a.get("discharged_at") and a.get("admitted_at"):
             try: stays.append(max(0,(datetime.fromisoformat(a["discharged_at"])-datetime.fromisoformat(a["admitted_at"])).total_seconds()/86400))
             except Exception: pass
-    lab=recent(await db.hospital_lab_orders.find({"clinic_id":cid},{"_id":0}).to_list(5000))
+    lab=await db.hospital_lab_orders.find({"clinic_id":cid,"created_at":{"$gte":since}},{"_id":0}).to_list(5000)
     tats=[]
     for o in lab:
         if o.get("reported_at") and o.get("created_at"):
             try: tats.append((datetime.fromisoformat(o["reported_at"])-datetime.fromisoformat(o["created_at"])).total_seconds()/3600)
             except Exception: pass
-    claims_rows=await db.hospital_insurance_claims.find({"clinic_id":cid},{"_id":0}).to_list(2000)
+    claims_rows=await db.hospital_insurance_claims.find({"clinic_id":cid},{"_id":0,"preauth_amount":1,"settled_amount":1}).to_list(2000)
     payer_mix={"insurance_claims":len(claims_rows),
                "preauth_amount":sum(c.get("preauth_amount") or 0 for c in claims_rows),
                "settled_amount":sum(c.get("settled_amount") or 0 for c in claims_rows),
