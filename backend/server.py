@@ -43,6 +43,7 @@ from routes import (
     queue,          # /queue/board, /queue/stream (SSE), /queue/{id}/{call,start,skip,recall,complete,cancel}
     pharmacy,       # /pharmacy/* — medicines, batches, suppliers, purchases, dispensing, returns
     whatsapp,       # /whatsapp/* — WaSender WhatsApp auto-send
+    fast2sms_whatsapp,  # Fast2SMS template reminders + /webhook/fast2sms-whatsapp
     platform_admin,    # /api/padmin/auth/* — control panel session (adm.hedesk.help only)
     platform_clinics,  # /api/padmin/{dashboard,clinics,activity,export}
     platform_refunds,  # /api/padmin/{payments,refunds} + /api/webhook/razorpay
@@ -75,6 +76,11 @@ async def system_integrations(user: dict = Depends(get_current_user)):
         "resend": {"configured": bool(RESEND_API_KEY)},
         "object_storage": {"configured": bool(EMERGENT_LLM_KEY)},
         "patient_app_api": {"configured": bool(PATIENT_APP_API_KEY)},
+        "whatsapp_fast2sms": {
+            "configured": bool(os.environ.get("FAST2SMS_API_KEY") and os.environ.get("FAST2SMS_REMINDER_TEMPLATE_ID")),
+            "provider": "fast2sms",
+            "note": "Fast2SMS official WhatsApp API — appointment reminder templates with Confirm/Reschedule/Cancel webhook.",
+        },
         "whatsapp": {
             "configured": bool(WASENDER_API_KEY),
             "provider": "wasender",

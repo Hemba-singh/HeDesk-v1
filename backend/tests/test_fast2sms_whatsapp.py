@@ -1,0 +1,112 @@
+"""Unit tests for Fast2SMS reminder integration (no DB/network).
+
+Run: python3 backend/tests/test_fast2sms_whatsapp.py
+"""
+import os, sys, types, pathlib, importlib.util, asyncio
+
+os.environ["FAST2SMS_API_KEY"] = "test-key-not-real"
+os.environ["FAST2SMS_REMINDER_TEMPLATE_ID"] = "55119"
+os.environ["FAST2SMS_PHONE_NUMBER_ID"] = "1234567890"
+BACKEND = pathlib.Path(__file__).resolve().parents[1]
+
+core = types.ModuleType("core")
+class _Router:
+    def get(self, *a, **k): return lambda f: f
+    def post(self, *a, **k): return lambda f: f
+core.api_router = _Router(); core.db = None
+core.logger = types.SimpleNamespace(warning=lambda *a: None)
+core.get_current_user = lambda: None
+core.__all__ = ["api_router", "db", "logger", "get_current_user"]
+sys.modules["core"] = core
+routes_pkg = types.ModuleType("routes"); routes_pkg.__path__ = []
+wa = types.ModuleType("routes.whatsapp")
+wa._normalize_indian_phone = lambda p: "+91" + "".join(c for c in p if c.isdigit())[-10:]
+async def _ok(*a, **k): return None
+wa._assert_not_opted_out = _ok; wa._assert_send_allowed = _ok
+wa.require_whatsapp_sender = lambda: None
+sys.modules["routes"] = routes_pkg; sys.modules["routes.whatsapp"] = wa
+
+
+# Stub fastapi/httpx if not installed locally (present on Emergent).
+for _name in ("fastapi", "httpx"):
+    try:
+        __import__(_name)
+    except ImportError:
+        _m = types.ModuleType(_name)
+        if _name == "fastapi":
+            class HTTPException(Exception):
+                def __init__(self, status_code=None, detail=None):
+                    self.status_code, self.detail = status_code, detail
+            _m.HTTPException = HTTPException
+            _m.Depends = lambda f=None: f
+            _m.Request = object
+        else:
+            _m.AsyncClient = object
+            class RequestError(Exception): pass
+            _m.RequestError = RequestError
+        sys.modules[_name] = _m
+
+spec = importlib.util.spec_from_file_location(
+    "routes.fast2sms_whatsapp", BACKEND / "routes" / "fast2sms_whatsapp.py")
+f = importlib.util.module_from_spec(spec); sys.modules[spec.name] = f
+spec.loader.exec_module(f)
+
+passed = 0
+def check(name, cond):
+    global passed
+    assert cond, name; passed += 1; print("ok", name)
+
+# parse_action
+check("confirm", f.parse_action("Confirm") == "confirm")
+check("reschedule", f.parse_action("Reschedule") == "reschedule")
+check("cancel payload", f.parse_action("cancel_apt_abc") == "cancel")
+check("junk", f.parse_action("hello doctor") is None)
+
+# extract_webhook shapes
+i = f.extract_webhook({"webhook_type": "incoming_message", "from": "9876543210",
+                       "body": "Confirm", "udf1": "apt_abc123"})
+check("incoming", i["action"] == "confirm" and i["appointment_id"] == "apt_abc123"
+      and i["phone_last10"] == "9876543210")
+i = f.extract_webhook({"interactive": {"button_reply": {"id": "reschedule", "title": "Reschedule"}},
+                       "from": "919876543210", "udf1": "apt_xyz"})
+check("button_reply", i["action"] == "reschedule" and i["appointment_id"] == "apt_xyz")
+i = f.extract_webhook({"webhook_type": "status_update", "request_id": "W123",
+                       "mobile": "9876543210", "status": "delivered", "udf1": "apt_abc123"})
+check("status", i["status"] == "delivered" and i["action"] is None)
+
+# template payload: pipe vars, 10-digit number, udf1, env phone_number_id, no key in body
+b = f.build_template_payload("55119", "+91 98765 43210",
+                             ["Rahul|Sharma", "Elite Dental", "22 Dec 2026", "11:00 AM"], "apt_abc123")
+check("payload numbers", b["numbers"] == "9876543210")
+check("payload vars", b["variables_values"] == "Rahul Sharma|Elite Dental|22 Dec 2026|11:00 AM")
+check("payload udf", b["udf1"] == "apt_abc123" and b["phone_number_id"] == "1234567890")
+check("no key in payload", "test-key-not-real" not in str(b))
+check("configured from env", f.fast2sms_configured() is True)
+
+# source guards: env key, no hardcoded authorization value, webhook route present
+src = (BACKEND / "routes" / "fast2sms_whatsapp.py").read_text()
+check("env key", 'FAST2SMS_API_KEY' in src and '_env("FAST2SMS_API_KEY")' in src)
+check("webhook route", '/webhook/fast2sms-whatsapp' in src)
+check("send route", '/whatsapp/reminders/{appointment_id}/send' in src)
+server = (BACKEND / "server.py").read_text()
+check("registered", "fast2sms_whatsapp" in server)
+
+# apply_patient_action against a fake DB
+class FakeColl:
+    def __init__(self): self.docs = []; self.updates = []
+    async def update_one(self, q, u): self.updates.append((q, u))
+    async def find_one(self, q, p=None): return None
+    async def insert_one(self, d): self.docs.append(d)
+fake = types.SimpleNamespace(appointments=FakeColl(), followups=FakeColl())
+f.db = fake
+apt = {"appointment_id": "apt_1", "clinic_id": "c1", "patient_id": "p1",
+       "patient_name": "Rahul", "patient_phone": "9876543210", "doctor_id": "d1"}
+u = asyncio.run(f.apply_patient_action(apt, "confirm"))
+check("confirm keeps slot", u["confirmation_status"] == "confirmed" and "status" not in u)
+u = asyncio.run(f.apply_patient_action(apt, "cancel"))
+check("cancel frees slot", u["status"] == "cancelled")
+u = asyncio.run(f.apply_patient_action(apt, "reschedule"))
+check("reschedule task", u["confirmation_status"] == "reschedule_requested"
+      and len(fake.followups.docs) == 1)
+
+print(f"{passed} passed")
