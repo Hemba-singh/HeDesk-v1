@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { useLocation } from "react-router-dom";
+import React, { useEffect, useRef, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { api, formatApiErrorDetail } from "../lib/api";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
@@ -38,6 +38,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { openWhatsApp, TEMPLATES, formatAppointmentDateTime } from "../lib/whatsapp";
+import PatientTypeahead from "../components/PatientTypeahead";
+import { getSelectedBranchId } from "../components/BranchSwitcher";
 
 const statusColors = {
   scheduled: "bg-blue-50 text-blue-700 border-blue-200",
@@ -65,7 +67,7 @@ export default function Appointments() {
   const [view, setView] = useState("day");
   const [anchor, setAnchor] = useState(new Date());
   const [appointments, setAppointments] = useState([]);
-  const [patients, setPatients] = useState([]);
+  const [preselectedPatient, setPreselectedPatient] = useState(null);
   const [doctors, setDoctors] = useState([]);
   const [doctorFilter, setDoctorFilter] = useState("all");
   const [loading, setLoading] = useState(false);
@@ -100,13 +102,6 @@ export default function Appointments() {
     }
   };
 
-  const loadPatients = async () => {
-    try {
-      const { data } = await api.get("/patients", { params: { limit: 200 } });
-      setPatients(data.items || data);
-    } catch (e) { console.error(e); }
-  };
-
   const loadDoctors = async () => {
     try {
       const { data } = await api.get("/doctors");
@@ -115,7 +110,7 @@ export default function Appointments() {
   };
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [anchor, view, doctorFilter]);
-  useEffect(() => { loadPatients(); loadDoctors(); }, []);
+  useEffect(() => { loadDoctors(); }, []);
 
   // Fetch clinic name for WhatsApp templates
   const [clinicName, setClinicName] = useState("our clinic");
@@ -126,6 +121,8 @@ export default function Appointments() {
   // Open dialogs via FAB / navigation state
   useEffect(() => {
     const handler = (e) => {
+      if (e.detail?.patient) setPreselectedPatient(e.detail.patient);
+      else if (e.detail?.action === "book" || e.detail?.action === "walkin") setPreselectedPatient(null);
       if (e.detail?.action === "book") setBookOpen(true);
       if (e.detail?.action === "walkin") setWalkInOpen(true);
     };
@@ -135,8 +132,24 @@ export default function Appointments() {
 
   // Honor navigation state from cross-page FAB triggers
   const _loc = useLocation();
+  const [_searchParams] = useSearchParams();
   useEffect(() => {
-    if (_loc.state?.openBook) setBookOpen(true);
+    // Honour a passed patient (Patients page / deep link) so Book and
+    // Walk-in open with THAT patient selected — never a default one.
+    const passedPatient = _loc.state?.patient || null;
+    const passedPatientId =
+      _loc.state?.patient_id || _searchParams.get("patient_id") || null;
+    if (passedPatient) {
+      setPreselectedPatient(passedPatient);
+    } else if (passedPatientId) {
+      api.get(`/patients/${passedPatientId}`)
+        .then(({ data }) => {
+          const patient = data?.patient || data;
+          if (patient?.patient_id) setPreselectedPatient(patient);
+        })
+        .catch(() => toast.error("Could not load that patient — please search and select"));
+    }
+    if (_loc.state?.openBook || (! _loc.state && passedPatientId)) setBookOpen(true);
     if (_loc.state?.openWalkIn) setWalkInOpen(true);
     if (_loc.state) {
       // Clear so refresh doesn't reopen
@@ -218,10 +231,10 @@ export default function Appointments() {
           </h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={() => setWalkInOpen(true)} variant="outline" data-testid="walk-in-btn">
+          <Button onClick={() => { setPreselectedPatient(null); setWalkInOpen(true); }} variant="outline" data-testid="walk-in-btn">
             <UserPlus className="w-4 h-4 mr-2" /> Walk-in
           </Button>
-          <Button onClick={() => setBookOpen(true)} className="bg-blue-600 hover:bg-blue-700" data-testid="new-appointment-btn">
+          <Button onClick={() => { setPreselectedPatient(null); setBookOpen(true); }} className="bg-blue-600 hover:bg-blue-700" data-testid="new-appointment-btn">
             <Plus className="w-4 h-4 mr-2" /> New appointment
           </Button>
         </div>
@@ -356,14 +369,14 @@ export default function Appointments() {
       <BookAppointmentDialog
         open={bookOpen}
         onOpenChange={setBookOpen}
-        patients={patients}
+        initialPatient={preselectedPatient}
         doctors={doctors}
         onCreated={() => load()}
       />
       <WalkInDialog
         open={walkInOpen}
         onOpenChange={setWalkInOpen}
-        patients={patients}
+        initialPatient={preselectedPatient}
         doctors={doctors}
         onCreated={() => load()}
       />
@@ -421,16 +434,21 @@ function SlotGrid({ doctorId, date, durationMinutes, value, onChange }) {
   );
 }
 
-function BookAppointmentDialog({ open, onOpenChange, patients, doctors, onCreated }) {
-  const [form, setForm] = useState({ patient_id: "", doctor_id: "", date: "", time: "", reason: "" });
+function BookAppointmentDialog({ open, onOpenChange, initialPatient, doctors, onCreated }) {
+  const [form, setForm] = useState({ doctor_id: "", date: "", time: "", reason: "" });
+  const [patient, setPatient] = useState(null);
+  const appliedInitialRef = useRef(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (open) {
       const t = new Date();
+      // No default patient: only the explicitly passed patient is
+      // preselected, otherwise reception must search and pick one.
+      appliedInitialRef.current = initialPatient?.patient_id || null;
+      setPatient(initialPatient || null);
       setForm({
-        patient_id: patients[0]?.patient_id || "",
         doctor_id: doctors[0]?.user_id || "",
         date: t.toISOString().slice(0, 10),
         time: "",
@@ -438,17 +456,30 @@ function BookAppointmentDialog({ open, onOpenChange, patients, doctors, onCreate
       });
       setError("");
     }
-  }, [open, patients, doctors]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Passed patient may arrive after the dialog opens (fetched by id):
+  // apply it once, but never override a patient reception picked/cleared.
+  useEffect(() => {
+    if (open && initialPatient?.patient_id && appliedInitialRef.current !== initialPatient.patient_id) {
+      appliedInitialRef.current = initialPatient.patient_id;
+      setPatient(initialPatient);
+    }
+  }, [open, initialPatient]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
+    if (!patient?.patient_id) { setError("Select a patient first"); return; }
     if (!form.time) { setError("Pick a time slot"); return; }
     setSubmitting(true);
     try {
       const dt = new Date(`${form.date}T${form.time}:00`);
+      const branchId = getSelectedBranchId();
       await api.post("/appointments", {
-        patient_id: form.patient_id,
+        patient_id: patient.patient_id,
+        ...(branchId ? { branch_id: branchId } : {}),
         doctor_id: form.doctor_id,
         date_time: dt.toISOString(),
         duration_minutes: 30,
@@ -489,12 +520,13 @@ function BookAppointmentDialog({ open, onOpenChange, patients, doctors, onCreate
           </div>
           <div>
             <Label>Patient</Label>
-            <Select value={form.patient_id} onValueChange={(v) => setForm({ ...form, patient_id: v })}>
-              <SelectTrigger data-testid="appt-patient-select" className="mt-1.5"><SelectValue placeholder="Select patient" /></SelectTrigger>
-              <SelectContent>
-                {patients.map((p) => (<SelectItem key={p.patient_id} value={p.patient_id}>{p.name} · {p.phone}</SelectItem>))}
-              </SelectContent>
-            </Select>
+            <PatientTypeahead
+              selected={patient}
+              onSelect={(p) => setPatient(p)}
+              allowCreate
+              createLabel="Add & select"
+              testId="appt-patient-typeahead"
+            />
           </div>
           <div>
             <Label>Available slot</Label>
@@ -516,7 +548,7 @@ function BookAppointmentDialog({ open, onOpenChange, patients, doctors, onCreate
           )}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={submitting || !form.patient_id || !form.doctor_id || !form.time} className="bg-blue-600 hover:bg-blue-700" data-testid="appt-submit-btn">
+            <Button type="submit" disabled={submitting || !patient?.patient_id || !form.doctor_id || !form.time} className="bg-blue-600 hover:bg-blue-700" data-testid="appt-submit-btn">
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : "Book appointment"}
             </Button>
           </DialogFooter>
@@ -526,31 +558,49 @@ function BookAppointmentDialog({ open, onOpenChange, patients, doctors, onCreate
   );
 }
 
-function WalkInDialog({ open, onOpenChange, patients, doctors, onCreated }) {
-  const [form, setForm] = useState({ patient_id: "", doctor_id: "", reason: "" });
+function WalkInDialog({ open, onOpenChange, initialPatient, doctors, onCreated }) {
+  const [form, setForm] = useState({ doctor_id: "", reason: "" });
+  const [patient, setPatient] = useState(null);
+  const appliedInitialRef = useRef(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (open) {
+      // No default patient: only the explicitly passed patient is
+      // preselected, otherwise reception must search and pick one.
+      appliedInitialRef.current = initialPatient?.patient_id || null;
+      setPatient(initialPatient || null);
       setForm({
-        patient_id: patients[0]?.patient_id || "",
         doctor_id: doctors[0]?.user_id || "",
         reason: "",
       });
       setError("");
     }
-  }, [open, patients, doctors]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  // Passed patient may arrive after the dialog opens (fetched by id):
+  // apply it once, but never override a patient reception picked/cleared.
+  useEffect(() => {
+    if (open && initialPatient?.patient_id && appliedInitialRef.current !== initialPatient.patient_id) {
+      appliedInitialRef.current = initialPatient.patient_id;
+      setPatient(initialPatient);
+    }
+  }, [open, initialPatient]);
+
+  const checkIn = async (patientToCheckIn) => {
     setError("");
+    if (!patientToCheckIn?.patient_id) { setError("Select a patient first"); return; }
+    if (!form.doctor_id) { setError("Select a doctor first"); return; }
     setSubmitting(true);
     try {
+      const branchId = getSelectedBranchId();
       const { data } = await api.post("/appointments/walk-in", {
-        patient_id: form.patient_id,
+        patient_id: patientToCheckIn.patient_id,
         doctor_id: form.doctor_id,
         reason: form.reason,
+        ...(branchId ? { branch_id: branchId } : {}),
       });
       toast.success(`Walk-in added · Queue #${data.queue_number}`);
       onOpenChange(false);
@@ -560,6 +610,18 @@ function WalkInDialog({ open, onOpenChange, patients, doctors, onCreated }) {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    checkIn(patient);
+  };
+
+  // New patient created inline -> check in immediately, no extra tap
+  // and no detour to the Patients page.
+  const handlePatientSelect = (p, { created } = {}) => {
+    setPatient(p);
+    if (created && p && form.doctor_id) checkIn(p);
   };
 
   return (
@@ -574,12 +636,14 @@ function WalkInDialog({ open, onOpenChange, patients, doctors, onCreated }) {
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <Label>Patient</Label>
-            <Select value={form.patient_id} onValueChange={(v) => setForm({ ...form, patient_id: v })}>
-              <SelectTrigger data-testid="walkin-patient-select" className="mt-1.5"><SelectValue placeholder="Select patient" /></SelectTrigger>
-              <SelectContent>
-                {patients.map((p) => (<SelectItem key={p.patient_id} value={p.patient_id}>{p.name} · {p.phone}</SelectItem>))}
-              </SelectContent>
-            </Select>
+            <PatientTypeahead
+              selected={patient}
+              onSelect={handlePatientSelect}
+              allowCreate
+              createLabel="Add & check in"
+              testId="walkin-patient-typeahead"
+              autoFocus
+            />
           </div>
           <div>
             <Label>Doctor</Label>
@@ -597,7 +661,7 @@ function WalkInDialog({ open, onOpenChange, patients, doctors, onCreated }) {
           {error && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm" data-testid="walkin-error">{error}</div>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button type="submit" disabled={submitting || !form.patient_id || !form.doctor_id} className="bg-blue-600 hover:bg-blue-700" data-testid="walkin-submit">
+            <Button type="submit" disabled={submitting || !patient?.patient_id || !form.doctor_id} className="bg-blue-600 hover:bg-blue-700" data-testid="walkin-submit">
               {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : "Add to queue"}
             </Button>
           </DialogFooter>

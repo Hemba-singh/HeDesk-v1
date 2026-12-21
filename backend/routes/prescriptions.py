@@ -9,7 +9,8 @@ from pydantic import BaseModel
 
 # ----------------------- Prescriptions -----------------------
 @api_router.post("/prescriptions")
-async def create_prescription(payload: PrescriptionCreate, user: dict = Depends(get_current_user)):
+async def create_prescription(payload: PrescriptionCreate, user: dict = Depends(require_clinical_write)):
+    # RBAC: receptionist/nurse/pharmacist/accountant/lab cannot create Rx.
     p = await db.patients.find_one(
         {"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
     )
@@ -22,6 +23,10 @@ async def create_prescription(payload: PrescriptionCreate, user: dict = Depends(
         )
         if not apt:
             raise HTTPException(status_code=404, detail="Appointment not found")
+
+    from routes.clinic_plus import resolve_branch_id, maybe_create_followup, normalize_vitals
+    branch_id = await resolve_branch_id(user["clinic_id"], payload.branch_id)
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
 
     prescription_id = f"rx_{uuid.uuid4().hex[:12]}"
     now = datetime.now(timezone.utc)
@@ -39,11 +44,37 @@ async def create_prescription(payload: PrescriptionCreate, user: dict = Depends(
         "diagnosis": payload.diagnosis,
         "medicines": [m.model_dump() for m in payload.medicines],
         "notes": payload.notes or "",
+        # EMR depth
+        "branch_id": branch_id,
+        "complaints": payload.complaints or "",
+        "vitals": normalize_vitals(payload.vitals),
+        "history": payload.history or "",
+        "examination": payload.examination or "",
+        "icd10_code": payload.icd10_code,
+        "icd10_label": payload.icd10_label,
+        "investigations": payload.investigations or [],
+        "advice": payload.advice or "",
+        "follow_up_date": payload.follow_up_date,
+        "follow_up_reason": payload.follow_up_reason or "",
+        "attachments": [a.model_dump() for a in (payload.attachments or [])],
+        # Doctor identity snapshot for the printed Rx (user record wins,
+        # clinic-level defaults are the fallback)
+        "doctor_reg_no": user.get("reg_no") or clinic.get("doctor_reg_no") or "",
+        "doctor_specialty": user.get("specialty") or clinic.get("doctor_specialty") or "",
+        "doctor_qualifications": user.get("qualifications") or clinic.get("doctor_qualifications") or "",
+        "doctor_signature": user.get("signature") or clinic.get("doctor_signature") or "",
         "share_token": secrets.token_urlsafe(16),
         "created_at": now.isoformat(),
     }
     await db.prescriptions.insert_one(doc)
     doc.pop("_id", None)
+    if payload.follow_up_date:
+        followup = await maybe_create_followup(
+            user, p, payload.follow_up_date,
+            reason=payload.follow_up_reason or payload.diagnosis or "Follow-up",
+            source="prescription", source_id=prescription_id, branch_id=branch_id)
+        if followup:
+            doc["followup"] = followup
     return doc
 
 @api_router.get("/prescriptions")
@@ -127,6 +158,9 @@ async def update_prescription(
             updates["medicines"] = [m if isinstance(m, dict) else m.model_dump() for m in v]
         elif v is not None:
             updates[k] = v
+    if "vitals" in updates:
+        from routes.clinic_plus import normalize_vitals
+        updates["vitals"] = normalize_vitals(updates["vitals"])
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
     res = await db.prescriptions.update_one(
@@ -136,6 +170,18 @@ async def update_prescription(
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Prescription not found")
     rx = await db.prescriptions.find_one({"prescription_id": prescription_id}, {"_id": 0})
+    if updates.get("follow_up_date"):
+        from routes.clinic_plus import maybe_create_followup
+        patient = await db.patients.find_one(
+            {"patient_id": rx.get("patient_id"), "clinic_id": user["clinic_id"]}, {"_id": 0})
+        if patient:
+            followup = await maybe_create_followup(
+                user, patient, updates["follow_up_date"],
+                reason=rx.get("follow_up_reason") or rx.get("diagnosis") or "Follow-up",
+                source="prescription", source_id=prescription_id,
+                branch_id=rx.get("branch_id"))
+            if followup:
+                rx["followup"] = followup
     return rx
 
 @api_router.delete("/prescriptions/{prescription_id}")

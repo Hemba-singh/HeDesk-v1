@@ -27,16 +27,19 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { Plus, Search, Loader2, ArrowRight, Upload, FileSpreadsheet, CheckCircle2, AlertCircle, Users, MessageCircle, CalendarPlus, ListOrdered, Receipt, IndianRupee } from "lucide-react";
+import { Plus, Loader2, ArrowRight, Upload, FileSpreadsheet, CheckCircle2, AlertCircle, Users, MessageCircle, CalendarPlus, ListOrdered, Receipt, IndianRupee } from "lucide-react";
 import { toast } from "sonner";
 import { openWhatsApp, TEMPLATES } from "../lib/whatsapp";
 import QuickBillDialog from "../components/QuickBillDialog";
 import FollowUpDialog from "../components/FollowUpDialog";
+import PatientTypeahead, { searchPatients } from "../components/PatientTypeahead";
+import { getSelectedBranchId } from "../components/BranchSwitcher";
 
 const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
 
 export default function Patients() {
   const [patients, setPatients] = useState([]);
+  const [totalPatients, setTotalPatients] = useState(null);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
@@ -87,7 +90,7 @@ export default function Patients() {
   };
 
   const bookForPatient = (p) => {
-    navigate("/appointments", { state: { openBook: true, patient_id: p.patient_id } });
+    navigate("/appointments", { state: { openBook: true, patient_id: p.patient_id, patient: p } });
   };
 
   // Multi-action save handler invoked from PatientDialog after the new patient is created.
@@ -95,16 +98,18 @@ export default function Patients() {
     if (!savedPatient?.patient_id) { load(); return; }
     load();
     if (action === "book") {
-      navigate("/appointments", { state: { openBook: true, patient_id: savedPatient.patient_id } });
+      navigate("/appointments", { state: { openBook: true, patient_id: savedPatient.patient_id, patient: savedPatient } });
     } else if (action === "queue") {
       // Add as walk-in to today's queue (uses first available doctor on backend)
       try {
         const { data: doctors } = await api.get("/doctors");
         if (!doctors?.length) { toast.error("No doctors available"); return; }
+        const branchId = getSelectedBranchId();
         const { data } = await api.post("/appointments/walk-in", {
           patient_id: savedPatient.patient_id,
           doctor_id: doctors[0].user_id,
           reason: "Walk-in",
+          ...(branchId ? { branch_id: branchId } : {}),
         });
         toast.success(`Added to queue · Token #${data.queue_number}`);
         navigate("/queue");
@@ -121,8 +126,17 @@ export default function Patients() {
   const load = async () => {
     setLoading(true);
     try {
-      const { data } = await api.get("/patients", { params: q ? { q, limit: 200 } : { limit: 200 } });
-      setPatients(data.items || data);
+      if (q.trim()) {
+        // Server-side typeahead search: finds patients beyond any
+        // fixed list cap (falls back to /patients?q= if needed).
+        const results = await searchPatients(q, 50);
+        setPatients(results);
+        setTotalPatients(null);
+      } else {
+        const { data } = await api.get("/patients", { params: { limit: 50 } });
+        setPatients(data.items || data);
+        setTotalPatients(typeof data.total === "number" ? data.total : null);
+      }
     } catch (e) {
       toast.error("Failed to load patients");
     } finally {
@@ -158,16 +172,18 @@ export default function Patients() {
 
       <Card className="border-slate-200 mb-6">
         <CardContent className="p-4">
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <Input
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search by name or phone..."
-              className="pl-9 h-11"
-              data-testid="patient-search-input"
-            />
-          </div>
+          <PatientTypeahead
+            selected={null}
+            onQueryChange={setQ}
+            onSelect={(p) => { if (p) setQ(p.phone || p.name || ""); }}
+            placeholder="Search by name or phone..."
+            testId="patient-search-input"
+          />
+          {!q && totalPatients != null && totalPatients > patients.length && (
+            <p className="text-xs text-slate-500 mt-2" data-testid="patients-total-note">
+              Showing {patients.length} of {totalPatients} patients — search by name or phone to find anyone.
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -211,7 +227,7 @@ export default function Patients() {
                     <TableCell className="font-medium">
                       <div className="flex items-center gap-3">
                         <div className="w-9 h-9 rounded-full bg-gradient-to-br from-blue-500 to-sky-400 text-white flex items-center justify-center text-sm font-semibold">
-                          {p.name.charAt(0)}
+                          {(p.name || "?").charAt(0)}
                         </div>
                         <div>
                           <div className="font-semibold text-slate-900">{p.name}</div>
@@ -220,7 +236,7 @@ export default function Patients() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <span className="text-sm">{p.age}y · <span className="capitalize">{p.gender}</span></span>
+                      <span className="text-sm">{p.age != null && p.age !== "" ? `${p.age}y` : "—"}{p.gender ? <> · <span className="capitalize">{p.gender}</span></> : null}</span>
                     </TableCell>
                     <TableCell><span className="text-sm">{p.phone}</span></TableCell>
                     <TableCell>

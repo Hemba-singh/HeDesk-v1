@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Card, CardContent } from "../ui/card";
 import { Button } from "../ui/button";
@@ -10,16 +10,29 @@ import { toast } from "sonner";
 import { queueAction, callNextPatient } from "../../lib/queueApi";
 import { TokenBadge, PriorityFlag, StatusBadge, fmtTime, waitedMinutes } from "./QueueBits";
 import PrescriptionDialog from "../PrescriptionDialog";
+import { fetchDoctorContext, fmtDate, vitalsText } from "../../lib/clinicPlus";
+import { formatINR } from "../../lib/api";
 
 /**
  * Doctor view — drives the consultation: CALL NEXT → START → COMPLETE,
  * with SKIP and RECALL for patients who are not at the door.
  * Completing a consultation never settles a bill; that stays with reception.
  */
+function ContextCell({ label, value, danger }) {
+  return (
+    <div className={`rounded-lg border px-3 py-2 ${danger ? "bg-red-50 border-red-200" : "bg-white/70 border-slate-200"}`}>
+      <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">{label}</div>
+      <div className={`text-sm mt-0.5 ${danger ? "text-red-700 font-semibold" : "text-slate-800"}`}>{value || "—"}</div>
+    </div>
+  );
+}
+
 export default function DoctorQueueView({ board, doctorId, doctorName, onChanged }) {
   const navigate = useNavigate();
   const [busy, setBusy] = useState("");
   const [rxFor, setRxFor] = useState(null);
+  const [context, setContext] = useState(null);
+  const [contextLoading, setContextLoading] = useState(false);
 
   const current = board?.in_consultation?.[0] || null;
   const called = board?.called?.[0] || null;
@@ -35,6 +48,33 @@ export default function DoctorQueueView({ board, doctorId, doctorName, onChanged
     if (res?.ok) onChanged && onChanged();
     return res;
   };
+
+  // One-screen context for the active patient (age/sex/allergy/vitals/
+  // last visit/last Rx/dues). 404 = clinic-plus backend not live yet: hide.
+  const activePatientId = active?.patient_id;
+  useEffect(() => {
+    let cancelled = false;
+    setContext(null);
+    if (!activePatientId) return undefined;
+    setContextLoading(true);
+    fetchDoctorContext(activePatientId)
+      .then((ctx) => { if (!cancelled) setContext(ctx); })
+      .catch(() => { if (!cancelled) setContext(null); })
+      .finally(() => { if (!cancelled) setContextLoading(false); });
+    return () => { cancelled = true; };
+  }, [activePatientId]);
+
+  const onCompleteAndCallNext = () =>
+    run("complete-next", async () => {
+      const res = await queueAction(current.appointment_id, "complete");
+      if (!res.ok) return res;
+      const next = await callNextPatient(doctorId);
+      if (next.ok) {
+        if (next.data.called) toast.success(`Completed · called ${next.data.called.patient_name}`);
+        else toast.success("Completed · no one is waiting");
+      }
+      return next;
+    });
 
   const onCallNext = () =>
     run("call-next", async () => {
@@ -134,9 +174,57 @@ export default function DoctorQueueView({ board, doctorId, doctorName, onChanged
                     Complete consultation
                   </Button>
                 )}
+                {current && (
+                  <Button
+                    className="bg-blue-600 hover:bg-blue-700"
+                    onClick={onCompleteAndCallNext}
+                    disabled={!!busy}
+                    data-testid="doctor-complete-call-next-btn"
+                  >
+                    {busy === "complete-next" ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <PhoneCall className="w-4 h-4 mr-2" />}
+                    Complete &amp; call next
+                  </Button>
+                )}
               </div>
             </div>
-          ) : (
+          ) : null}
+          {active && (contextLoading || context) && (
+            <div className="mt-5 grid grid-cols-2 lg:grid-cols-4 gap-3" data-testid="doctor-context">
+              {contextLoading && !context ? (
+                <div className="col-span-full text-sm text-slate-400 flex items-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin" /> Loading patient summary…
+                </div>
+              ) : (
+                <>
+                  <ContextCell label="Age / Sex" value={[context.age ? `${context.age} yrs` : "", context.sex].filter(Boolean).join(" · ")} />
+                  <ContextCell label="Allergy" value={context.allergies} danger={!!context.allergies} />
+                  <ContextCell label="Vitals" value={vitalsText(context.vitals)} />
+                  <ContextCell
+                    label="Dues"
+                    value={context.dues > 0 ? formatINR(context.dues) : "None"}
+                    danger={context.dues > 0}
+                  />
+                  <ContextCell
+                    label="Last visit"
+                    value={context.lastVisit ? [fmtDate(context.lastVisit.date), context.lastVisit.label].filter(Boolean).join(" — ") : ""}
+                  />
+                  <div className="col-span-2 lg:col-span-3 rounded-lg bg-white/70 border border-slate-200 px-3 py-2" data-testid="doctor-context-last-rx">
+                    <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Last prescription</div>
+                    <div className="text-sm text-slate-800 mt-0.5">
+                      {context.lastRx
+                        ? [
+                            fmtDate(context.lastRx.date),
+                            context.lastRx.diagnosis,
+                            (context.lastRx.medicines || []).map((m) => m.name).filter(Boolean).join(", "),
+                          ].filter(Boolean).join(" — ") || "—"
+                        : "No previous prescription"}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {!active && (
             <div className="flex flex-col sm:flex-row sm:items-center gap-4 justify-between">
               <div className="text-slate-400 italic" data-testid="doctor-no-active">
                 Nobody is with you right now. Call the next patient to begin.
@@ -317,6 +405,9 @@ export default function DoctorQueueView({ board, doctorId, doctorName, onChanged
         open={!!rxFor}
         onOpenChange={(v) => !v && setRxFor(null)}
         patientId={rxFor?.patient_id}
+        patientName={rxFor?.patient_name}
+        patientPhone={rxFor?.patient_phone || rxFor?.phone || context?.phone}
+        appointmentId={rxFor?.appointment_id}
         doctorName={doctorName}
         onSaved={() => {
           setRxFor(null);

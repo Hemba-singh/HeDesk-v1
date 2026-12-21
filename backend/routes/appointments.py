@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 # ----------------------- Appointments -----------------------
 @api_router.post("/appointments")
-async def create_appointment(payload: AppointmentCreate, user: dict = Depends(get_current_user)):
+async def create_appointment(payload: AppointmentCreate, user: dict = Depends(require_front_desk)):
     p = await db.patients.find_one({"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -26,6 +26,8 @@ async def create_appointment(payload: AppointmentCreate, user: dict = Depends(ge
         raise HTTPException(status_code=409, detail="This time slot is already booked")
 
     doctor = await db.users.find_one({"user_id": doctor_id}, {"_id": 0, "password_hash": 0})
+    from routes.clinic_plus import resolve_branch_id
+    branch_id = await resolve_branch_id(user["clinic_id"], payload.branch_id)
     appointment_id = f"apt_{uuid.uuid4().hex[:12]}"
     doc = {
         "appointment_id": appointment_id,
@@ -40,6 +42,7 @@ async def create_appointment(payload: AppointmentCreate, user: dict = Depends(ge
         "reason": payload.reason,
         "status": "scheduled",
         "type": payload.type,
+        "branch_id": branch_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.appointments.insert_one(doc)
@@ -51,6 +54,7 @@ async def list_appointments(
     start: Optional[str] = None,
     end: Optional[str] = None,
     doctor_id: Optional[str] = None,
+    branch_id: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
     query = clinic_filter(user)
@@ -58,6 +62,9 @@ async def list_appointments(
         query["date_time"] = {"$gte": start, "$lte": end}
     if doctor_id:
         query["doctor_id"] = doctor_id
+    if branch_id:
+        from routes.clinic_plus import branch_filter_query
+        query.update(await branch_filter_query(user["clinic_id"], branch_id))
     appointments = await db.appointments.find(query, {"_id": 0}).sort("date_time", 1).to_list(1000)
     return appointments
 
@@ -65,7 +72,7 @@ async def list_appointments(
 async def update_appointment_status(
     appointment_id: str,
     payload: AppointmentStatusUpdate,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_roles("admin", "doctor", "receptionist", "nurse", "super_admin")),
 ):
     res = await db.appointments.update_one(
         {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]},
@@ -77,8 +84,12 @@ async def update_appointment_status(
     return apt
 
 @api_router.delete("/appointments/{appointment_id}")
-async def delete_appointment(appointment_id: str, user: dict = Depends(get_current_user)):
-    await db.appointments.delete_one({"appointment_id": appointment_id, "clinic_id": user["clinic_id"]})
+async def delete_appointment(appointment_id: str, user: dict = Depends(require_admin_or_doctor)):
+    # RBAC: receptionist can cancel via status, but cannot hard-delete.
+    res = await db.appointments.delete_one({"appointment_id": appointment_id, "clinic_id": user["clinic_id"]})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    await log_audit(user, "appointment.delete", "appointment", appointment_id, {})
     return {"ok": True}
 
 
@@ -246,7 +257,7 @@ async def get_slots(
     return {"date": date, "doctor_id": doctor_id, "slot_duration_minutes": slot_dur, "on_leave": False, "slots": slots}
 
 @api_router.post("/appointments/walk-in")
-async def create_walk_in(payload: WalkInCreate, user: dict = Depends(get_current_user)):
+async def create_walk_in(payload: WalkInCreate, user: dict = Depends(require_front_desk)):
     p = await db.patients.find_one(
         {"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
     )
@@ -269,11 +280,14 @@ async def create_walk_in(payload: WalkInCreate, user: dict = Depends(get_current
     })
     queue_number = existing_count + 1
 
+    from routes.clinic_plus import resolve_branch_id
+    branch_id = await resolve_branch_id(user["clinic_id"], payload.branch_id)
     now_iso = datetime.now(timezone.utc).isoformat()
     appointment_id = f"apt_{uuid.uuid4().hex[:12]}"
     doc = {
         "appointment_id": appointment_id,
         "clinic_id": user["clinic_id"],
+        "branch_id": branch_id,
         "patient_id": payload.patient_id,
         "patient_name": p["name"],
         "patient_phone": p.get("phone", ""),
@@ -306,7 +320,7 @@ async def create_walk_in(payload: WalkInCreate, user: dict = Depends(get_current
 async def reschedule_appointment(
     appointment_id: str,
     payload: RescheduleRequest,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_front_desk),
 ):
     apt = await db.appointments.find_one(
         {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
@@ -353,6 +367,7 @@ async def reschedule_appointment(
 @api_router.get("/queue/today")
 async def get_today_queue(
     doctor_id: Optional[str] = None,
+    branch_id: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
     """Legacy queue read API (kept for older clients / the patient app).
@@ -360,6 +375,9 @@ async def get_today_queue(
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
     query = queue_today_query(user["clinic_id"], doctor_id)
+    if branch_id:
+        from routes.clinic_plus import branch_filter_query
+        query.update(await branch_filter_query(user["clinic_id"], branch_id))
 
     appts = await db.appointments.find(query, {"_id": 0}).to_list(500)
     for a in appts:
@@ -393,7 +411,7 @@ async def get_today_queue(
     }
 
 @api_router.put("/appointments/{appointment_id}/check-in")
-async def check_in_appointment(appointment_id: str, user: dict = Depends(get_current_user)):
+async def check_in_appointment(appointment_id: str, user: dict = Depends(require_front_desk)):
     """Mark a scheduled appointment as checked-in (joins the queue as 'waiting')."""
     apt = await db.appointments.find_one(
         {"appointment_id": appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
@@ -426,7 +444,7 @@ async def check_in_appointment(appointment_id: str, user: dict = Depends(get_cur
 async def set_queue_status(
     appointment_id: str,
     payload: QueueStatusUpdate,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_front_desk),
 ):
     """Legacy direct status setter. Stores the canonical status but answers in the
     legacy vocabulary so existing clients keep working. Prefer the explicit
@@ -551,7 +569,7 @@ async def doctor_reports(
 
 
 @api_router.post("/appointments/sms-reminder")
-async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(get_current_user)):
+async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(require_front_desk)):
     apt = await db.appointments.find_one({"appointment_id": payload.appointment_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")

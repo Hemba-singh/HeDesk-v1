@@ -14,6 +14,8 @@ import AuthCallback from "./pages/AuthCallback";
 import Dashboard from "./pages/Dashboard";
 import Appointments from "./pages/Appointments";
 import Patients from "./pages/Patients";
+import FollowUps from "./pages/FollowUps";
+import Packages from "./pages/Packages";
 import PatientDetail from "./pages/PatientDetail";
 import Billing from "./pages/Billing";
 import BillingUpgrade from "./pages/BillingUpgrade";
@@ -43,11 +45,30 @@ import Terms from "./pages/Terms";
 import BlogIndex from "./pages/blog/BlogIndex";
 import BlogPost from "./pages/blog/BlogPost";
 
-// Block receptionist access to billing
-function RoleGuard({ children, allow }) {
+// Home screen per clinic role, so a role that cannot open a page lands
+// somewhere it CAN use instead of bouncing to a dashboard it also
+// cannot open (pharmacist -> Pharmacy, accountant -> Billing, ...).
+export function roleHome(user) {
+  if (user?.account_type === "hospital") return "/hospital";
+  switch (user?.role) {
+    case "pharmacist": return "/pharmacy";
+    case "accountant": return "/billing";
+    case "nurse": return "/queue";
+    case "lab_tech": return "/patients";
+    default: return "/dashboard";
+  }
+}
+
+// Route access mirrors AppLayout nav visibility: every nav item a role
+// can see must open, and no role lands on a dead-end screen.
+// `hospitalAllow` applies instead of `allow` for hospital accounts
+// (their staff roles use the /hospital platform, not clinic screens).
+function RoleGuard({ children, allow, hospitalAllow }) {
   const { user } = useAuth();
-  if (user && allow && !allow.includes(user.role)) {
-    return <Navigate to="/dashboard" replace />;
+  const allowed =
+    user?.account_type === "hospital" && hospitalAllow ? hospitalAllow : allow;
+  if (user && allowed && !allowed.includes(user.role)) {
+    return <Navigate to={roleHome(user)} replace />;
   }
   return children;
 }
@@ -57,7 +78,7 @@ function PostLoginRedirect() {
   const { user, loading } = useAuth();
   if (loading) return null;
   if (user?.role === "super_admin") return <Navigate to="/admin" replace />;
-  return <Navigate to="/dashboard" replace />;
+  return <Navigate to={roleHome(user)} replace />;
 }
 
 // Subdomain microsite detection — if host is <slug>.hedesk.in render microsite at root
@@ -171,7 +192,7 @@ function AppRouter() {
         path="/patients"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+            <RoleGuard allow={["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"]}>
               <AppLayout><Patients /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -181,7 +202,7 @@ function AppRouter() {
         path="/patients/:id"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+            <RoleGuard allow={["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"]}>
               <AppLayout><PatientDetail /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -191,7 +212,7 @@ function AppRouter() {
         path="/billing"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+            <RoleGuard allow={["admin", "doctor", "receptionist", "accountant"]}>
               <AppLayout><Billing /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -201,7 +222,7 @@ function AppRouter() {
         path="/billing/new"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+            <RoleGuard allow={["admin", "doctor", "receptionist", "accountant"]}>
               <AppLayout><BillingNew /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -211,7 +232,7 @@ function AppRouter() {
         path="/billing/upgrade"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor"]}>
+            <RoleGuard allow={["admin", "doctor", "accountant"]}>
               <AppLayout><BillingUpgrade /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -241,7 +262,7 @@ function AppRouter() {
         path="/reports"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor"]}>
+            <RoleGuard allow={["admin", "doctor", "accountant"]}>
               <AppLayout><Reports /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -251,7 +272,7 @@ function AppRouter() {
         path="/queue"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+            <RoleGuard allow={["admin", "doctor", "receptionist", "nurse"]}>
               <AppLayout><Queue /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -261,7 +282,7 @@ function AppRouter() {
         path="/pharmacy"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+            <RoleGuard allow={["admin", "doctor", "receptionist", "pharmacist", "nurse"]}>
               <AppLayout><Pharmacy /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -271,7 +292,7 @@ function AppRouter() {
         path="/hospital"
         element={
           <ProtectedRoute>
-            <RoleGuard allow={["admin", "doctor", "receptionist"]}>
+            <RoleGuard allow={["admin", "doctor", "receptionist"]} hospitalAllow={["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"]}>
               <AppLayout><Hospital /></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
@@ -297,7 +318,9 @@ function AppRouter() {
           </ProtectedRoute>
         }
       />
-      <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="/follow-ups" element={<ProtectedRoute><RoleGuard allow={["admin","doctor","receptionist","nurse"]}><AppLayout><FollowUps /></AppLayout></RoleGuard></ProtectedRoute>} />
+      <Route path="/packages" element={<ProtectedRoute><RoleGuard allow={["admin","doctor","receptionist","accountant"]}><AppLayout><Packages /></AppLayout></RoleGuard></ProtectedRoute>} />
+<Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
 }

@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
-import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink, Smartphone, ChevronRight } from "lucide-react";
+import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink, Smartphone, ChevronRight, Stethoscope } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { toast } from "sonner";
@@ -46,6 +46,9 @@ export default function Settings() {
     pdf_theme: "classic",
     upi_vpa: "",
     upi_payee_name: "",
+    reg_no: "",
+    specialty: "",
+    signature: "",
   });
   const [logoFileId, setLogoFileId] = useState(null);
   const [bannerFileId, setBannerFileId] = useState(null);
@@ -83,6 +86,9 @@ export default function Settings() {
         pdf_theme: data.pdf_theme || "classic",
         upi_vpa: data.upi_vpa || "",
         upi_payee_name: data.upi_payee_name || "",
+        reg_no: data.reg_no || data.doctor_reg_no || "",
+        specialty: data.specialty || data.doctor_specialty || "",
+        signature: data.signature || data.doctor_signature || "",
       });
       setLogoFileId(data.logo_file_id || null);
       setBannerFileId(data.banner_file_id || null);
@@ -110,13 +116,28 @@ export default function Settings() {
     setSaving(true);
     setError("");
     try {
-      const payload = { ...form };
+      const payload = { ...form, doctor_reg_no: form.reg_no, doctor_specialty: form.specialty, doctor_signature: form.signature };
+      delete payload.reg_no; delete payload.specialty; delete payload.signature;
       if (payload.default_consultation_fee === "") {
         payload.default_consultation_fee = null;
       } else {
         payload.default_consultation_fee = parseFloat(payload.default_consultation_fee);
       }
-      await api.put("/clinic/settings", payload);
+      try {
+        await api.put("/clinic/settings", payload);
+      } catch (putErr) {
+        // Older backend may reject the doctor fields (422). Retry without
+        // them so the rest of the settings still save, and say so plainly.
+        if (putErr.response?.status !== 422) throw putErr;
+        const rest = { ...payload };
+        delete rest.doctor_reg_no;
+        delete rest.doctor_specialty;
+        delete rest.doctor_signature;
+        await api.put("/clinic/settings", rest);
+        toast.warning("Settings saved, but doctor registration/specialty/signature are not supported yet");
+        load();
+        return;
+      }
       toast.success("Settings saved");
       load();
     } catch (e) {
@@ -452,6 +473,57 @@ export default function Settings() {
               <div>
                 <Label>Default consultation fee (₹)</Label>
                 <Input type="number" min="0" step="50" value={form.default_consultation_fee} onChange={(e) => setForm({ ...form, default_consultation_fee: e.target.value })} placeholder="500" data-testid="settings-fee-input" className="mt-1.5 h-11" />
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Doctor card — printed on prescriptions */}
+        <Card className="border-slate-200 mb-6" data-testid="doctor-card">
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
+              <Stethoscope className="w-5 h-5 text-slate-500" /> Doctor
+            </CardTitle>
+            <p className="text-xs text-slate-500 mt-1">
+              Registration number, specialty and signature shown on prescriptions.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <Label>Registration number</Label>
+                <Input
+                  value={form.reg_no}
+                  onChange={(e) => setForm({ ...form, reg_no: e.target.value })}
+                  placeholder="e.g. MMC-12345"
+                  maxLength={64}
+                  data-testid="settings-reg-no-input"
+                  className="mt-1.5 h-11"
+                />
+              </div>
+              <div>
+                <Label>Specialty</Label>
+                <Input
+                  value={form.specialty}
+                  onChange={(e) => setForm({ ...form, specialty: e.target.value })}
+                  placeholder="e.g. Dental surgeon, Dermatologist"
+                  maxLength={100}
+                  data-testid="settings-specialty-input"
+                  className="mt-1.5 h-11"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <Label>Signature text</Label>
+                <Textarea
+                  value={form.signature}
+                  onChange={(e) => setForm({ ...form, signature: e.target.value })}
+                  rows={2}
+                  placeholder={"Dr. Name, MBBS MD\nReg no. MMC-12345"}
+                  maxLength={300}
+                  data-testid="settings-signature-input"
+                  className="mt-1.5"
+                />
+                <p className="text-xs text-slate-400 mt-1.5">Printed above the signature line on prescriptions.</p>
               </div>
             </div>
           </CardContent>

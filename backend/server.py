@@ -25,6 +25,9 @@ import os
 # Side-effect imports register decorated route handlers on api_router
 from routes import (
     auth,           # /auth/* + /password reset
+    clinic_plus,    # /branches, /followups, /treatment-plans, /patients/search,
+                    # /emr/templates, doctor-context — MUST precede patients so
+                    # /patients/search is not captured by /patients/{patient_id}
     patients,       # /patients/*, /visits/*, /patients/import/*
     prescriptions,  # /prescriptions/*
     appointments,   # /appointments/*, /schedules/*, /slots, /queue/*, /reports/*
@@ -214,6 +217,23 @@ async def on_startup():
         await db.clinics.create_index("slug", unique=True, sparse=True)
         await db.patients.create_index([("clinic_id", 1), ("phone", 1)])
         await db.patients.create_index([("clinic_id", 1), ("name", 1)])
+        try:
+            # Clinic P0+P1: branches / follow-ups / treatment plans
+            await db.branches.create_index("branch_id", unique=True)
+            await db.branches.create_index([("clinic_id", 1), ("is_active", 1)])
+            await db.branches.create_index(
+                [("clinic_id", 1), ("is_default", 1)],
+                unique=True, partialFilterExpression={"is_default": True})
+            await db.followups.create_index("followup_id", unique=True)
+            await db.followups.create_index([("clinic_id", 1), ("status", 1), ("due_date", 1)])
+            await db.followups.create_index([("clinic_id", 1), ("patient_id", 1), ("due_date", 1)])
+            await db.treatment_plans.create_index("plan_id", unique=True)
+            await db.treatment_plans.create_index([("clinic_id", 1), ("patient_id", 1)])
+            await db.treatment_plans.create_index([("clinic_id", 1), ("status", 1)])
+            await db.appointments.create_index([("clinic_id", 1), ("branch_id", 1), ("date_time", 1)])
+            await db.invoices.create_index([("clinic_id", 1), ("branch_id", 1), ("created_at", -1)])
+        except Exception as _e:
+            logger.warning(f"clinic_plus index creation skipped (non-fatal): {_e}")
         await db.appointments.create_index([("clinic_id", 1), ("date_time", 1)])
         await db.appointments.create_index([("clinic_id", 1), ("doctor_id", 1), ("date_time", 1)])
         await db.invoices.create_index([("clinic_id", 1), ("created_at", -1)])

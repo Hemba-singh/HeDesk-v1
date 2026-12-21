@@ -112,6 +112,7 @@ def _shape(entry: dict, invoice: Optional[dict] = None) -> dict:
     return {
         "appointment_id": entry["appointment_id"],
         "clinic_id": entry["clinic_id"],
+        "branch_id": entry.get("branch_id"),
         "visit_id": entry.get("visit_id"),
         "patient_id": entry.get("patient_id"),
         "patient_name": entry.get("patient_name"),
@@ -149,6 +150,7 @@ def _shape(entry: dict, invoice: Optional[dict] = None) -> dict:
 async def queue_board(
     doctor_id: Optional[str] = None,
     scope: str = Query("doctor", pattern="^(doctor|clinic)$"),
+    branch_id: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
     """Single source of truth for both views.
@@ -163,7 +165,11 @@ async def queue_board(
     if scope == "doctor" and not effective_doctor and user.get("role") == "doctor":
         effective_doctor = user["user_id"]
 
-    entries = await db.appointments.find(queue_today_query(clinic_id, effective_doctor), {"_id": 0}).to_list(500)
+    board_query = queue_today_query(clinic_id, effective_doctor)
+    if branch_id:
+        from routes.clinic_plus import branch_filter_query
+        board_query.update(await branch_filter_query(clinic_id, branch_id))
+    entries = await db.appointments.find(board_query, {"_id": 0}).to_list(500)
     for e in entries:
         e["queue_status"] = normalize_queue_status(e.get("queue_status"))
     entries.sort(key=queue_sort_key)
@@ -183,6 +189,7 @@ async def queue_board(
     called = by_status("called")
     return {
         "scope": scope,
+        "branch_id": branch_id,
         "doctor_id": effective_doctor,
         "queue_date": _today_iso_bounds()[2],
         "version": await get_queue_version(clinic_id),
@@ -217,6 +224,7 @@ async def queue_stream(
     request: Request,
     doctor_id: Optional[str] = None,
     scope: str = Query("doctor", pattern="^(doctor|clinic)$"),
+    branch_id: Optional[str] = None,
     user: dict = Depends(get_current_user),
 ):
     """Server-Sent Events stream — pushes the full board whenever the clinic's queue
@@ -239,7 +247,7 @@ async def queue_stream(
                 version = await get_queue_version(clinic_id)
                 if version != last_version:
                     last_version = version
-                    board = await queue_board(doctor_id=doctor_id, scope=scope, user=user)
+                    board = await queue_board(doctor_id=doctor_id, scope=scope, branch_id=branch_id, user=user)
                     yield f"event: board\ndata: {json.dumps(board, default=str)}\n\n"
                 elif ticks % 10 == 0:
                     yield f": ping {datetime.now(timezone.utc).isoformat()}\n\n"
@@ -262,7 +270,7 @@ async def queue_stream(
 # ----------------------- reception: preparation -----------------------
 
 @api_router.post("/queue/check-in")
-async def queue_check_in(payload: QueueCheckIn, user: dict = Depends(get_current_user)):
+async def queue_check_in(payload: QueueCheckIn, user: dict = Depends(require_front_desk)):
     """Reception check-in — creates a walk-in queue entry with a token.
 
     Works for both clinic workflows: register → queue → doctor → billing, and
@@ -291,10 +299,13 @@ async def queue_check_in(payload: QueueCheckIn, user: dict = Depends(get_current
     )
     token_number = int((token or {}).get("counter") or 1)
 
+    from routes.clinic_plus import resolve_branch_id
+    branch_id = await resolve_branch_id(clinic_id, payload.branch_id)
     now_iso = datetime.now(timezone.utc).isoformat()
     doc = {
         "appointment_id": f"apt_{uuid.uuid4().hex[:12]}",
         "clinic_id": clinic_id,
+        "branch_id": branch_id,
         "patient_id": payload.patient_id,
         "patient_name": patient["name"],
         "patient_phone": patient.get("phone", ""),
@@ -547,7 +558,7 @@ async def queue_recall(appointment_id: str, user: dict = Depends(require_queue_c
 
 
 @api_router.post("/queue/{appointment_id}/requeue")
-async def queue_requeue(appointment_id: str, user: dict = Depends(get_current_user)):
+async def queue_requeue(appointment_id: str, user: dict = Depends(require_front_desk)):
     """Send a skipped/called patient back to the waiting list (reception-friendly)."""
     updated = await _transition(
         user, appointment_id,
@@ -559,7 +570,7 @@ async def queue_requeue(appointment_id: str, user: dict = Depends(get_current_us
 
 
 @api_router.post("/queue/{appointment_id}/cancel")
-async def queue_cancel(appointment_id: str, user: dict = Depends(get_current_user)):
+async def queue_cancel(appointment_id: str, user: dict = Depends(require_front_desk)):
     """Patient left / appointment cancelled. Terminal, but the record is preserved."""
     updated = await _transition(
         user, appointment_id,

@@ -103,7 +103,10 @@ async def get_patient(patient_id: str, user: dict = Depends(get_current_user)):
     return {"patient": p, "visits": visits, "prescriptions": prescriptions}
 
 @api_router.put("/patients/{patient_id}")
-async def update_patient(patient_id: str, payload: PatientUpdate, user: dict = Depends(get_current_user)):
+async def update_patient(patient_id: str, payload: PatientUpdate,
+                         user: dict = Depends(require_roles(
+                             "admin", "doctor", "receptionist", "nurse", "super_admin",
+                             detail="Your role cannot edit patient records"))):
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     res = await db.patients.update_one(
         {"patient_id": patient_id, "clinic_id": user["clinic_id"]},
@@ -130,10 +133,12 @@ async def delete_patient(patient_id: str, user: dict = Depends(get_current_user)
 
 # ----------------------- Visits -----------------------
 @api_router.post("/visits")
-async def create_visit(payload: VisitCreate, user: dict = Depends(get_current_user)):
+async def create_visit(payload: VisitCreate, user: dict = Depends(require_clinical_write)):
     p = await db.patients.find_one({"patient_id": payload.patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=404, detail="Patient not found")
+    from routes.clinic_plus import resolve_branch_id, maybe_create_followup, normalize_vitals
+    branch_id = await resolve_branch_id(user["clinic_id"], payload.branch_id)
     visit_id = f"vis_{uuid.uuid4().hex[:12]}"
     invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -149,6 +154,19 @@ async def create_visit(payload: VisitCreate, user: dict = Depends(get_current_us
         "prescription": payload.prescription,
         "prescription_image_path": payload.prescription_image_path,
         "fee": payload.fee,
+        # EMR depth
+        "appointment_id": payload.appointment_id,
+        "branch_id": branch_id,
+        "vitals": normalize_vitals(payload.vitals),
+        "history": payload.history or "",
+        "examination": payload.examination or "",
+        "icd10_code": payload.icd10_code,
+        "icd10_label": payload.icd10_label,
+        "investigations": payload.investigations or [],
+        "advice": payload.advice or "",
+        "follow_up_date": payload.follow_up_date,
+        "follow_up_reason": payload.follow_up_reason or "",
+        "attachments": [a.model_dump() for a in (payload.attachments or [])],
         "created_at": now_iso,
     }
     await db.visits.insert_one(doc)
@@ -160,11 +178,23 @@ async def create_visit(payload: VisitCreate, user: dict = Depends(get_current_us
         "patient_name": p["name"],
         "clinic_id": user["clinic_id"],
         "amount": payload.fee,
+        "total": payload.fee,
+        "paid_amount": 0,
+        "balance_due": payload.fee,
+        "branch_id": branch_id,
         "status": "unpaid",
         "share_token": secrets.token_urlsafe(16),
         "created_at": now_iso,
     })
     doc.pop("_id", None)
+    doc["invoice_id"] = invoice_id
+    if payload.follow_up_date:
+        followup = await maybe_create_followup(
+            user, p, payload.follow_up_date,
+            reason=payload.follow_up_reason or payload.diagnosis or "Follow-up",
+            source="visit", source_id=visit_id, branch_id=branch_id)
+        if followup:
+            doc["followup"] = followup
     return doc
 
 

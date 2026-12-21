@@ -136,6 +136,7 @@ PLAN_FEATURES = {
         "prescription_uploads": False,
         "doctor_accounts": 1,
         "hospital": False,
+        "branches": False,  # single branch on Basic
     },
     "pro": {
         "sms_reminders": True,
@@ -143,6 +144,7 @@ PLAN_FEATURES = {
         "prescription_uploads": True,
         "doctor_accounts": None,  # unlimited
         "hospital": False,
+        "branches": True,  # Pro = all branches, one price
     },
     "hospital": {
         "sms_reminders": True,
@@ -150,6 +152,7 @@ PLAN_FEATURES = {
         "prescription_uploads": True,
         "doctor_accounts": None,
         "hospital": True,
+        "branches": True,
     },
 }
 
@@ -475,6 +478,27 @@ class LoginRequest(BaseModel):
     email: EmailStr
     password: str
 
+class Vitals(BaseModel):
+    bp_systolic: Optional[float] = None
+    bp_diastolic: Optional[float] = None
+    pulse: Optional[float] = None            # bpm
+    temperature_f: Optional[float] = None
+    spo2: Optional[float] = None             # %
+    respiratory_rate: Optional[float] = None
+    weight_kg: Optional[float] = None
+    height_cm: Optional[float] = None
+    bmi: Optional[float] = None              # derived server-side when omitted
+    pain_score: Optional[float] = None       # 0-10
+    blood_sugar: Optional[float] = None      # mg/dL
+
+
+class AttachmentRef(BaseModel):
+    file_id: Optional[str] = None
+    url: Optional[str] = None
+    name: Optional[str] = ""
+    kind: Optional[str] = ""  # report / photo / scan / other
+
+
 class PatientCreate(BaseModel):
     name: str
     age: int
@@ -488,6 +512,8 @@ class PatientCreate(BaseModel):
     attendant_phone: Optional[str] = ""
     emergency_contact: Optional[str] = ""
     allergies: Optional[str] = ""
+    problem_list: Optional[List[str]] = []   # chronic problems, e.g. ["Diabetes", "Hypertension"]
+    date_of_birth: Optional[str] = ""        # YYYY-MM-DD (age stays the display field)
     registration_type: Optional[Literal["walk_in", "appointment", "emergency"]] = "walk_in"
 
 class PatientUpdate(BaseModel):
@@ -503,14 +529,29 @@ class PatientUpdate(BaseModel):
     attendant_phone: Optional[str] = None
     emergency_contact: Optional[str] = None
     allergies: Optional[str] = None
+    problem_list: Optional[List[str]] = None
+    date_of_birth: Optional[str] = None
 
 class VisitCreate(BaseModel):
     patient_id: str
-    symptoms: str = ""
+    symptoms: str = ""                       # chief complaints
     diagnosis: str = ""
     prescription: str = ""
     fee: float = 500.0
     prescription_image_path: Optional[str] = None
+    # EMR depth (all optional, backward compatible)
+    appointment_id: Optional[str] = None
+    branch_id: Optional[str] = None
+    vitals: Optional[Vitals] = None
+    history: Optional[str] = ""
+    examination: Optional[str] = ""
+    icd10_code: Optional[str] = None
+    icd10_label: Optional[str] = None
+    investigations: Optional[List[str]] = []
+    advice: Optional[str] = ""
+    follow_up_date: Optional[str] = None     # YYYY-MM-DD -> auto follow-up
+    follow_up_reason: Optional[str] = ""
+    attachments: Optional[List[AttachmentRef]] = []
 
 class AppointmentCreate(BaseModel):
     patient_id: str
@@ -519,11 +560,13 @@ class AppointmentCreate(BaseModel):
     duration_minutes: int = 30
     reason: str = ""
     type: Literal["scheduled", "walk_in"] = "scheduled"
+    branch_id: Optional[str] = None
 
 class WalkInCreate(BaseModel):
     patient_id: str
     doctor_id: Optional[str] = None
     reason: str = ""
+    branch_id: Optional[str] = None
 
 class QueueStatusUpdate(BaseModel):
     # Accepts both the legacy vocabulary and the canonical lifecycle values.
@@ -551,6 +594,7 @@ class QueueCheckIn(BaseModel):
     doctor_id: Optional[str] = None
     reason: Optional[str] = ""
     priority: bool = False
+    branch_id: Optional[str] = None
 
 class RescheduleRequest(BaseModel):
     date_time: str
@@ -604,6 +648,7 @@ class InvoiceCreate(BaseModel):
     # Links back to the encounter this invoice belongs to (Patient → Visit → Invoice → Payments)
     visit_id: Optional[str] = None
     appointment_id: Optional[str] = None
+    branch_id: Optional[str] = None
 
 class ServiceCreate(BaseModel):
     name: str
@@ -640,6 +685,10 @@ class TeamMemberCreate(BaseModel):
     name: str
     # Hospital RBAC roles included; module access enforced in routes/hospital.py
     role: Literal["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"]
+    specialty: Optional[str] = None
+    reg_no: Optional[str] = None          # medical council registration no.
+    qualifications: Optional[str] = None
+    signature: Optional[str] = None
 
 class ClinicSettingsUpdate(BaseModel):
     name: Optional[str] = None
@@ -655,6 +704,12 @@ class ClinicSettingsUpdate(BaseModel):
     pdf_theme: Optional[Literal["classic", "modern", "bold"]] = None
     upi_vpa: Optional[str] = None  # e.g. "clinic@upi"
     upi_payee_name: Optional[str] = None  # human-friendly payee name shown in UPI apps
+    # Clinic-level doctor defaults for prescriptions (per-doctor fields on the
+    # user record take precedence when set)
+    doctor_reg_no: Optional[str] = None
+    doctor_specialty: Optional[str] = None
+    doctor_qualifications: Optional[str] = None
+    doctor_signature: Optional[str] = None
 
 class ClinicStatusUpdate(BaseModel):
     status: Literal["open", "closed", "holiday", "emergency"]
@@ -699,12 +754,36 @@ class PrescriptionCreate(BaseModel):
     diagnosis: str = ""
     medicines: List[PrescriptionMedicine] = []
     notes: Optional[str] = ""
+    # EMR depth (all optional, backward compatible)
+    branch_id: Optional[str] = None
+    complaints: Optional[str] = ""
+    vitals: Optional[Vitals] = None
+    history: Optional[str] = ""
+    examination: Optional[str] = ""
+    icd10_code: Optional[str] = None
+    icd10_label: Optional[str] = None
+    investigations: Optional[List[str]] = []
+    advice: Optional[str] = ""
+    follow_up_date: Optional[str] = None     # YYYY-MM-DD -> auto follow-up
+    follow_up_reason: Optional[str] = ""
+    attachments: Optional[List[AttachmentRef]] = []
 
 class PrescriptionUpdate(BaseModel):
     diagnosis: Optional[str] = None
     medicines: Optional[List[PrescriptionMedicine]] = None
     notes: Optional[str] = None
     date: Optional[str] = None
+    complaints: Optional[str] = None
+    vitals: Optional[Vitals] = None
+    history: Optional[str] = None
+    examination: Optional[str] = None
+    icd10_code: Optional[str] = None
+    icd10_label: Optional[str] = None
+    investigations: Optional[List[str]] = None
+    advice: Optional[str] = None
+    follow_up_date: Optional[str] = None
+    follow_up_reason: Optional[str] = None
+    attachments: Optional[List[AttachmentRef]] = None
 
 # ----------------------- RBAC Helpers -----------------------
 async def require_super_admin(user: dict = Depends(get_current_user)):
@@ -742,6 +821,29 @@ async def require_pharmacy_access(user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     await assert_feature_enabled(user.get("clinic_id"), "pharmacy")
     return user
+
+
+def require_roles(*roles, detail="Insufficient permissions"):
+    """Dependency factory: only the named roles (super_admin always allowed
+    only when explicitly listed)."""
+    async def _guard(user: dict = Depends(get_current_user)):
+        if user.get("role") not in roles:
+            raise HTTPException(status_code=403, detail=detail)
+        return user
+    return _guard
+
+
+# Clinical writes (prescriptions, visits): doctor/admin only. Reception,
+# nurse, pharmacist, accountant and lab roles must not create clinical records.
+require_clinical_write = require_roles(
+    "admin", "doctor", "super_admin",
+    detail="Only a doctor or admin can create clinical records")
+
+# Front-desk operations (bookings, check-in, follow-ups): reception included,
+# pharmacist/accountant/lab excluded.
+require_front_desk = require_roles(
+    "admin", "doctor", "receptionist", "super_admin",
+    detail="Insufficient permissions")
 
 
 # ----------------------- Per-clinic module switches -----------------------
@@ -806,6 +908,7 @@ PLAN_UPGRADE_DETAIL = {
     "prescription_uploads": "Prescription image uploads require the Pro plan (₹899/mo).",
     "doctor_accounts": "Additional doctor accounts require the Pro plan (₹899/mo).",
     "hospital": "Hospital management requires the Hospital plan (₹1,399/mo or ₹13,990/yr).",
+    "branches": "Multiple branches require the Pro plan (₹899/mo, all branches included).",
 }
 
 
@@ -1023,6 +1126,10 @@ def clinic_filter(user: dict) -> dict:
 class TeamMemberUpdate(BaseModel):
     name: Optional[str] = None
     role: Optional[Literal["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"]] = None
+    specialty: Optional[str] = None
+    reg_no: Optional[str] = None
+    qualifications: Optional[str] = None
+    signature: Optional[str] = None
 
 
 # ----------------------- Shared schedule helpers -----------------------

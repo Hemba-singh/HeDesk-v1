@@ -42,14 +42,17 @@ import { useState, useEffect } from "react";
 import SearchPalette from "./SearchPalette";
 import FloatingActionButton from "./FloatingActionButton";
 import ProductTour from "./ProductTour";
+import BranchSwitcher from "./BranchSwitcher";
 
 const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
   { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist"] },
   { to: "/queue", label: "Queue", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist", "nurse"] },
   { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
+  { to: "/follow-ups", label: "Follow-ups", icon: Calendar, testid: "nav-follow-ups", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/packages", label: "Packages", icon: Receipt, testid: "nav-packages", roles: ["admin", "doctor", "receptionist", "accountant"] },
   { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor"] },
-  { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor"] },
+  { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor", "accountant"] },
   { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
   { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
   { to: "/hospital", label: "Hospital", icon: Building2, testid: "nav-hospital", roles: ["admin", "doctor", "receptionist"] },
@@ -211,6 +214,12 @@ export default function AppLayout({ children }) {
           <div className="text-xs text-slate-500">{isHospital ? "Hospital" : "Practice Manager"}</div>
         </div>
       </div>
+
+      {!isHospital && (
+        <div className="pt-3">
+          <BranchSwitcher canAdd={["admin", "doctor"].includes(user?.role)} />
+        </div>
+      )}
 
       <nav className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-0.5">
         {/* Global search trigger (clinic palette; /hospital has its

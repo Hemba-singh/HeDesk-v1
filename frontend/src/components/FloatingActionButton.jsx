@@ -37,8 +37,14 @@ export default function FloatingActionButton() {
   // Close menu on route change
   useEffect(() => { setOpen(false); }, [location.pathname]);
 
-  // Visibility gate
+  // Visibility gate. Clinic quick actions only: hospital accounts use
+  // the /hospital platform, and roles that cannot open Appointments
+  // (pharmacist, accountant, lab) must not be offered dead-end actions.
   if (!user) return null;
+  if (user.account_type === "hospital") return null;
+  const canBook = ["admin", "doctor", "receptionist"].includes(user.role);
+  const canAddPatient = ["admin", "doctor", "receptionist", "nurse"].includes(user.role);
+  if (!canBook && !canAddPatient) return null;
   const path = location.pathname;
   if (startsWithAny(path, HIDDEN_PATHS)) return null;
   // Microsite & public invoice are public; FAB inside AppLayout only renders for app routes anyway
@@ -52,8 +58,8 @@ export default function FloatingActionButton() {
   //  - navigates with state, OR
   //  - dispatches a hedesk:fab event that pages listen for to open their dialog
   const actions = [];
-  // Walk-in (everyone)
-  actions.push({
+  // Walk-in + booking (front desk / doctor)
+  if (canBook) actions.push({
     key: "walkin",
     label: "Walk-in patient",
     icon: UserPlus,
@@ -67,7 +73,7 @@ export default function FloatingActionButton() {
     },
   });
   // New appointment
-  actions.push({
+  if (canBook) actions.push({
     key: "appointment",
     label: "New appointment",
     icon: Calendar,
@@ -81,7 +87,7 @@ export default function FloatingActionButton() {
     },
   });
   // New patient
-  actions.push({
+  if (canAddPatient) actions.push({
     key: "patient",
     label: "New patient",
     icon: Users,

@@ -14,6 +14,7 @@ async def list_invoices(
     limit: int = Query(50, ge=1, le=200),
     patient_id: Optional[str] = None,
     status: Optional[str] = None,
+    branch_id: Optional[str] = None,
     user: dict = Depends(require_billing_access),
 ):
     query = clinic_filter(user)
@@ -21,6 +22,9 @@ async def list_invoices(
         query["patient_id"] = patient_id
     if status:
         query["status"] = _canonical_invoice_status(status)
+    if branch_id:
+        from routes.clinic_plus import branch_filter_query
+        query.update(await branch_filter_query(user["clinic_id"], branch_id))
     total = await db.invoices.count_documents(query)
     invoices = await (
         db.invoices.find(query, {"_id": 0})
@@ -398,6 +402,8 @@ async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_bi
         )
         visit_id = (apt or {}).get("visit_id")
 
+    from routes.clinic_plus import resolve_branch_id
+    branch_id = await resolve_branch_id(user["clinic_id"], payload.branch_id)
     doc = {
         "invoice_id": invoice_id,
         "visit_id": visit_id,
@@ -405,6 +411,7 @@ async def create_invoice(payload: InvoiceCreate, user: dict = Depends(require_bi
         "patient_id": payload.patient_id,
         "patient_name": patient["name"],
         "clinic_id": user["clinic_id"],
+        "branch_id": branch_id,
         "items": normalized_items,
         "subtotal": subtotal,
         "discount": {"kind": (discount or {}).get("kind", "amount"), "value": (discount or {}).get("value", 0), "amount": disc_amount} if disc_amount > 0 else None,
