@@ -71,19 +71,16 @@ def _ms_canonical_slot_datetime(raw: str) -> str:
     equivalent ISO spellings cannot dodge the slot-collision check, and
     reject past / far-future bookings. Naive values are clinic wall time."""
     try:
-        dt = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="date_time must be ISO format")
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
-    if dt.second or dt.microsecond:
-        raise HTTPException(status_code=400, detail="date_time must be on a whole minute")
-    now_ist = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).replace(tzinfo=None)
+        canonical = canonical_appointment_datetime(raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    dt = parse_appointment_datetime(canonical)
+    now_ist = now_ist_naive()
     if dt < now_ist - timedelta(minutes=5):
         raise HTTPException(status_code=400, detail="date_time is in the past")
     if dt > now_ist + timedelta(days=90):
         raise HTTPException(status_code=400, detail="date_time is too far in the future")
-    return dt.strftime("%Y-%m-%dT%H:%M:%S")
+    return canonical
 
 async def _ms_assert_slot_on_schedule(clinic_id: str, doctor_id: str, canonical_dt: str):
     """Only allow times on the doctor's published slot grid (not on leave,
@@ -160,16 +157,13 @@ async def public_clinic_slots(slug: str, request: Request, doctor_id: str = Quer
         while cur + slot_dur <= end_m:
             candidates.append(_minutes_to_hhmm(cur))
             cur += slot_dur
-    day_start = f"{date}T00:00:00"
-    day_end = f"{date}T23:59:59"
-    appts = await db.appointments.find({
-        "clinic_id": clinic["clinic_id"],
-        "doctor_id": doctor_id,
-        "date_time": {"$gte": day_start, "$lte": day_end},
-        "status": "scheduled",
-        "type": {"$ne": "walk_in"},
-    }, {"_id": 0, "date_time": 1}).to_list(500)
-    booked_times = {a["date_time"][11:16] for a in appts}
+    # Window + parsed-overlap so staff bookings (canonical now, legacy UTC
+    # rows included) block the same IST slot here.
+    appts = await db.appointments.find(
+        conflict_candidate_query(clinic["clinic_id"], doctor_id, f"{date}T12:00:00"),
+        {"_id": 0, "date_time": 1, "duration_minutes": 1, "type": 1},
+    ).to_list(1000)
+    booked_times = set(booked_slots(appts, date, candidates, slot_dur))
     slots = [{"time": c, "available": c not in booked_times} for c in candidates]
     return {"date": date, "doctor_id": doctor_id, "slot_duration_minutes": slot_dur, "on_leave": False, "slots": slots}
 
@@ -207,14 +201,11 @@ async def public_clinic_book(slug: str, payload: PublicBookingRequest, request: 
     canonical_dt = _ms_canonical_slot_datetime(payload.date_time)
     slot_dur = await _ms_assert_slot_on_schedule(
         clinic["clinic_id"], payload.doctor_id, canonical_dt)
-    existing = await db.appointments.find_one({
-        "clinic_id": clinic["clinic_id"],
-        "doctor_id": payload.doctor_id,
-        # Prefix match also catches legacy non-canonical stored strings.
-        "date_time": {"$regex": "^" + re.escape(canonical_dt[:16])},
-        "status": "scheduled",
-    })
-    if existing:
+    candidates = await db.appointments.find(
+        conflict_candidate_query(clinic["clinic_id"], payload.doctor_id, canonical_dt),
+        {"_id": 0},
+    ).to_list(1000)
+    if find_appointment_conflict(candidates, canonical_dt, slot_dur):
         raise HTTPException(status_code=409, detail="This slot is no longer available")
     # Find or create patient. An existing record's name is kept internally
     # for the clinic but is never echoed back to the unauthenticated caller.

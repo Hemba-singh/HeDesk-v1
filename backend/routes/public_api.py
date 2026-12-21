@@ -292,19 +292,16 @@ def _canonical_slot_datetime(raw: str) -> str:
     strings ('...T10:00', '...T10:00:00+05:30', microseconds, etc.).
     Naive values are taken as clinic wall time, matching the slots endpoint."""
     try:
-        dt = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
-    except ValueError:
-        raise HTTPException(status_code=400, detail="date_time must be ISO format")
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
-    if dt.second or dt.microsecond:
-        raise HTTPException(status_code=400, detail="date_time must be on a whole minute")
-    now_ist = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).replace(tzinfo=None)
+        canonical = canonical_appointment_datetime(raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    dt = parse_appointment_datetime(canonical)
+    now_ist = now_ist_naive()
     if dt < now_ist - timedelta(minutes=5):
         raise HTTPException(status_code=400, detail="date_time is in the past")
     if dt > now_ist + timedelta(days=90):
         raise HTTPException(status_code=400, detail="date_time is too far in the future")
-    return dt.strftime("%Y-%m-%dT%H:%M:%S")
+    return canonical
 
 async def _assert_slot_on_schedule(clinic_id: str, doctor_id: str, canonical_dt: str):
     """Reject bookings outside the doctor's published schedule / on leave /
@@ -434,16 +431,11 @@ async def get_public_slots(doctor_id: str, request: Request, date: str = Query(.
         while cur + slot_dur <= end_m:
             candidates.append(_minutes_to_hhmm(cur))
             cur += slot_dur
-    day_start = f"{date}T00:00:00"
-    day_end = f"{date}T23:59:59"
-    appts = await db.appointments.find({
-        "clinic_id": doc["clinic_id"],
-        "doctor_id": doctor_id,
-        "date_time": {"$gte": day_start, "$lte": day_end},
-        "status": "scheduled",
-        "type": {"$ne": "walk_in"},
-    }, {"_id": 0, "date_time": 1}).to_list(500)
-    booked_times = {a["date_time"][11:16] for a in appts}
+    appts = await db.appointments.find(
+        conflict_candidate_query(doc["clinic_id"], doctor_id, f"{date}T12:00:00"),
+        {"_id": 0, "date_time": 1, "duration_minutes": 1, "type": 1},
+    ).to_list(1000)
+    booked_times = set(booked_slots(appts, date, candidates, slot_dur))
     slots = [{"time": c, "available": c not in booked_times} for c in candidates]
     return {
         "date": date,
@@ -656,15 +648,26 @@ async def my_appointments(
     if not pairs:
         return {"items": [], "count": 0,
                 "phone_verification_required": not _is_phone_verified(patient)}
-    now_iso = datetime.now(timezone.utc).isoformat()
+    # Compare parsed IST instants: stored date_time is naive IST wall time
+    # (legacy rows may be UTC ISO), so a UTC "now" string comparison would
+    # misclassify upcoming/past by 5.5 hours.
     query = _phi_scope_query(pairs)
-    if scope == "upcoming":
-        query["date_time"] = {"$gte": now_iso}
-    elif scope == "past":
-        query["date_time"] = {"$lt": now_iso}
-    sort_dir = 1 if scope == "upcoming" else -1
-    cursor = db.appointments.find(query, {"_id": 0, "share_token": 0}).sort("date_time", sort_dir).limit(limit)
-    items = _strip_share_tokens(await cursor.to_list(limit))
+    cursor = db.appointments.find(query, {"_id": 0, "share_token": 0})
+    fetched = _strip_share_tokens(await cursor.to_list(1000))
+    now_ist = now_ist_naive()
+    items = []
+    for a in fetched:
+        dt = parse_appointment_datetime(a.get("date_time"))
+        if scope == "upcoming" and not (dt is not None and dt >= now_ist):
+            continue
+        if scope == "past" and not (dt is not None and dt < now_ist):
+            continue
+        items.append(normalize_appointment_doc(a))
+    items.sort(
+        key=lambda a: parse_appointment_datetime(a.get("date_time")) or datetime.min,
+        reverse=(scope != "upcoming"),
+    )
+    items = items[:limit]
     cmap = await _clinic_name_map([a["clinic_id"] for a in items])
     for a in items:
         c = cmap.get(a.get("clinic_id"))
@@ -756,17 +759,15 @@ async def create_payment_order(payload: CreateOrderRequest, request: Request,
     if not doctor:
         raise HTTPException(status_code=404, detail="Doctor not found")
     canonical_dt = _canonical_slot_datetime(payload.date_time)
-    await _assert_slot_on_schedule(payload.clinic_id, payload.doctor_id, canonical_dt)
+    slot_dur = await _assert_slot_on_schedule(payload.clinic_id, payload.doctor_id, canonical_dt)
     # Pre-check slot availability (best-effort; final check happens in
-    # book-appointment). Prefix match also catches legacy non-canonical
-    # stored strings for the same wall-clock minute.
-    collision = await db.appointments.find_one({
-        "clinic_id": payload.clinic_id,
-        "doctor_id": payload.doctor_id,
-        "date_time": {"$regex": "^" + re.escape(canonical_dt[:16])},
-        "status": "scheduled",
-    })
-    if collision:
+    # book-appointment) on parsed IST instants, so staff bookings and
+    # legacy UTC-stored rows block the slot too.
+    candidates = await db.appointments.find(
+        conflict_candidate_query(payload.clinic_id, payload.doctor_id, canonical_dt),
+        {"_id": 0},
+    ).to_list(1000)
+    if find_appointment_conflict(candidates, canonical_dt, slot_dur):
         raise HTTPException(status_code=409, detail="Slot already booked")
     amount = _server_booking_fee(clinic, doctor)
     receipt = f"papp_{uuid.uuid4().hex[:10]}"
@@ -941,13 +942,11 @@ async def book_appointment(payload: BookAppointmentRequest, request: Request,
     # 5. Slot guard (after claim; a lost slot marks the txn refund-due).
     #    NOTE: fully closing the two-different-orders/same-slot race also
     #    needs a unique partial index on appointments in server.py.
-    collision = await db.appointments.find_one({
-        "clinic_id": payload.clinic_id,
-        "doctor_id": payload.doctor_id,
-        "date_time": {"$regex": "^" + re.escape(canonical_dt[:16])},
-        "status": "scheduled",
-    })
-    if collision:
+    candidates = await db.appointments.find(
+        conflict_candidate_query(payload.clinic_id, payload.doctor_id, canonical_dt),
+        {"_id": 0},
+    ).to_list(1000)
+    if find_appointment_conflict(candidates, canonical_dt, 30):
         await db.payment_transactions.update_one(
             {"session_id": payload.razorpay_order_id, "booking_claim_id": claim_id},
             {"$set": {"status": "slot_lost", "payment_status": "refund_due",

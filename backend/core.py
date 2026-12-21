@@ -33,6 +33,22 @@ from emergentintegrations.payments.stripe.checkout import (
     CheckoutSessionRequest,
 )
 
+# Canonical appointment date_time: naive IST wall time for every booking
+# surface (staff UTC ISO and public/microsite inputs alike), with read-time
+# parsing of legacy UTC/offset rows. See appointment_time.py.
+from appointment_time import (
+    IST,
+    parse_appointment_datetime,
+    canonical_appointment_datetime,
+    normalize_stored_date_time,
+    normalize_appointment_doc,
+    now_ist_naive,
+    appointment_window_bounds,
+    conflict_candidate_query,
+    find_appointment_conflict,
+    booked_slots,
+)
+
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
@@ -1224,7 +1240,7 @@ def _minutes_to_hhmm(mins: int) -> str:
     return f"{mins // 60:02d}:{mins % 60:02d}"
 
 # ----------------------- Shared queue helpers -----------------------
-IST = timezone(timedelta(hours=5, minutes=30))
+# IST is imported from appointment_time (Asia/Kolkata, UTC+05:30).
 
 def _today_iso_bounds():
     # Clinic-local (IST) date: UTC date lags IST 00:00-05:29, which hid

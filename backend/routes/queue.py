@@ -311,7 +311,8 @@ async def queue_check_in(payload: QueueCheckIn, user: dict = Depends(require_fro
         "patient_phone": patient.get("phone", ""),
         "doctor_id": doctor_id,
         "doctor_name": doctor.get("name"),
-        "date_time": now_iso,
+        # Canonical naive IST wall time, like every other appointment start.
+        "date_time": now_ist_naive().strftime("%Y-%m-%dT%H:%M:%S"),
         "duration_minutes": 15,
         "reason": payload.reason or "",
         "status": "scheduled",

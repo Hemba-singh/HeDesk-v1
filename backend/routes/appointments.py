@@ -15,14 +15,18 @@ async def create_appointment(payload: AppointmentCreate, user: dict = Depends(re
         raise HTTPException(status_code=404, detail="Patient not found")
 
     doctor_id = payload.doctor_id or user["user_id"]
-    # Prevent double booking on same doctor + exact same time
-    existing = await db.appointments.find_one({
-        "clinic_id": user["clinic_id"],
-        "doctor_id": doctor_id,
-        "date_time": payload.date_time,
-        "status": {"$in": ["scheduled"]},
-    })
-    if existing:
+    # Canonicalise staff input (dashboard sends UTC ISO) to naive IST wall
+    # time — the same stored form microsite/public bookings use — and check
+    # overlap against parsed instants so legacy UTC-stored rows also block.
+    try:
+        canonical_dt = canonical_appointment_datetime(payload.date_time)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    candidates = await db.appointments.find(
+        conflict_candidate_query(user["clinic_id"], doctor_id, canonical_dt),
+        {"_id": 0},
+    ).to_list(1000)
+    if find_appointment_conflict(candidates, canonical_dt, payload.duration_minutes):
         raise HTTPException(status_code=409, detail="This time slot is already booked")
 
     doctor = await db.users.find_one({"user_id": doctor_id}, {"_id": 0, "password_hash": 0})
@@ -37,7 +41,7 @@ async def create_appointment(payload: AppointmentCreate, user: dict = Depends(re
         "patient_phone": p.get("phone", ""),
         "doctor_id": doctor_id,
         "doctor_name": doctor["name"] if doctor else user["name"],
-        "date_time": payload.date_time,
+        "date_time": canonical_dt,
         "duration_minutes": payload.duration_minutes,
         "reason": payload.reason,
         "status": "scheduled",
@@ -58,15 +62,32 @@ async def list_appointments(
     user: dict = Depends(get_current_user),
 ):
     query = clinic_filter(user)
+    start_dt = end_dt = None
     if start and end:
-        query["date_time"] = {"$gte": start, "$lte": end}
+        # Bounds may be UTC ISO (dashboard) or naive IST; compare parsed
+        # IST instants. Widen the DB window so legacy UTC-stored rows whose
+        # calendar date differs from their IST date are still fetched.
+        start_dt = parse_appointment_datetime(start)
+        end_dt = parse_appointment_datetime(end)
+        if start_dt is None or end_dt is None:
+            raise HTTPException(status_code=400, detail="start/end must be ISO format")
+        window_start, _ = appointment_window_bounds(start_dt.strftime("%Y-%m-%dT%H:%M:%S"))
+        _, window_end = appointment_window_bounds(end_dt.strftime("%Y-%m-%dT%H:%M:%S"))
+        query["date_time"] = {"$gte": window_start, "$lte": window_end}
     if doctor_id:
         query["doctor_id"] = doctor_id
     if branch_id:
         from routes.clinic_plus import branch_filter_query
         query.update(await branch_filter_query(user["clinic_id"], branch_id))
-    appointments = await db.appointments.find(query, {"_id": 0}).sort("date_time", 1).to_list(1000)
-    return appointments
+    appointments = await db.appointments.find(query, {"_id": 0}).to_list(1000)
+    if start_dt is not None:
+        appointments = [
+            a for a in appointments
+            if (dt := parse_appointment_datetime(a.get("date_time"))) is not None
+            and start_dt <= dt <= end_dt
+        ]
+    appointments.sort(key=lambda a: parse_appointment_datetime(a.get("date_time")) or datetime.max)
+    return [normalize_appointment_doc(a) for a in appointments]
 
 @api_router.put("/appointments/{appointment_id}/status")
 async def update_appointment_status(
@@ -225,24 +246,14 @@ async def get_slots(
             candidates.append(_minutes_to_hhmm(cur))
             cur += slot_dur
 
-    # Fetch existing scheduled appointments for that doctor + date
-    day_start = f"{date}T00:00:00"
-    day_end = f"{date}T23:59:59"
-    appts = await db.appointments.find({
-        "clinic_id": user["clinic_id"],
-        "doctor_id": doctor_id,
-        "date_time": {"$gte": day_start, "$lte": day_end},
-        "status": "scheduled",
-    }, {"_id": 0}).to_list(500)
-
-    # Map HH:MM → appointment for quick lookup
-    booked = {}
-    for a in appts:
-        try:
-            t = a["date_time"][11:16]
-            booked[t] = a
-        except Exception:
-            continue
+    # Fetch scheduled appointments near that IST date (window covers legacy
+    # UTC-stored rows) and block slots by parsed-instant overlap, not by
+    # slicing the stored string's HH:MM.
+    appts = await db.appointments.find(
+        conflict_candidate_query(user["clinic_id"], doctor_id, f"{date}T12:00:00"),
+        {"_id": 0},
+    ).to_list(1000)
+    booked = booked_slots(appts, date, candidates, slot_dur)
 
     slots = []
     for c in candidates:
@@ -270,13 +281,18 @@ async def create_walk_in(payload: WalkInCreate, user: dict = Depends(require_fro
     if not doctor:
         raise HTTPException(status_code=404, detail="Doctor not found")
 
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    # Clinic-local (IST) queue date, matching _today_iso_bounds / queue board.
+    day_start, day_end, today = _today_iso_bounds()
     # Count today's walk-ins for this doctor to assign queue number
     existing_count = await db.appointments.count_documents({
         "clinic_id": user["clinic_id"],
         "doctor_id": doctor_id,
         "type": "walk_in",
-        "date_time": {"$gte": f"{today}T00:00:00", "$lte": f"{today}T23:59:59"},
+        "$or": [
+            {"queue_date": today},
+            {"queue_date": {"$exists": False},
+             "date_time": {"$gte": day_start, "$lte": day_end}},
+        ],
     })
     queue_number = existing_count + 1
 
@@ -293,7 +309,8 @@ async def create_walk_in(payload: WalkInCreate, user: dict = Depends(require_fro
         "patient_phone": p.get("phone", ""),
         "doctor_id": doctor_id,
         "doctor_name": doctor.get("name") or user["name"],
-        "date_time": now_iso,
+        # Canonical naive IST wall time, like every other appointment start.
+        "date_time": now_ist_naive().strftime("%Y-%m-%dT%H:%M:%S"),
         "duration_minutes": 15,
         "reason": payload.reason,
         "status": "scheduled",
@@ -331,21 +348,26 @@ async def reschedule_appointment(
         raise HTTPException(status_code=400, detail="Walk-in appointments cannot be rescheduled")
 
     new_doctor_id = payload.doctor_id or apt["doctor_id"]
-    # collision check (skip self)
-    collision = await db.appointments.find_one({
-        "clinic_id": user["clinic_id"],
-        "doctor_id": new_doctor_id,
-        "date_time": payload.date_time,
-        "status": "scheduled",
-        "appointment_id": {"$ne": appointment_id},
-    })
-    if collision:
+    try:
+        canonical_dt = canonical_appointment_datetime(payload.date_time)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # Collision check (skip self) on parsed IST instants, so public/microsite
+    # bookings and legacy UTC-stored rows block the slot too.
+    candidates = await db.appointments.find(
+        conflict_candidate_query(user["clinic_id"], new_doctor_id, canonical_dt),
+        {"_id": 0},
+    ).to_list(1000)
+    duration = payload.duration_minutes or apt.get("duration_minutes") or 30
+    if find_appointment_conflict(candidates, canonical_dt, duration,
+                                 exclude_appointment_id=appointment_id):
         raise HTTPException(status_code=409, detail="This time slot is already booked")
 
     update = {
-        "date_time": payload.date_time,
+        "date_time": canonical_dt,
         "doctor_id": new_doctor_id,
-        "rescheduled_from": apt.get("rescheduled_from") or apt["date_time"],
+        "rescheduled_from": normalize_stored_date_time(
+            apt.get("rescheduled_from") or apt["date_time"]),
         "rescheduled_at": datetime.now(timezone.utc).isoformat(),
     }
     if payload.duration_minutes:
@@ -580,11 +602,9 @@ async def send_sms_reminder(payload: SMSReminderRequest, user: dict = Depends(re
     # Build template variables. Receptionist/clinic must define matching DLT template.
     clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"_id": 0}) or {}
     apt_dt = apt.get("date_time", "")
-    try:
-        dt = datetime.fromisoformat(apt_dt.replace("Z", "+00:00")) if apt_dt else None
-        time_str = dt.strftime("%I:%M %p, %d %b") if dt else apt_dt
-    except Exception:
-        time_str = apt_dt
+    # Parse to IST wall time (legacy rows may be UTC ISO) before formatting.
+    dt = parse_appointment_datetime(apt_dt)
+    time_str = dt.strftime("%I:%M %p, %d %b") if dt else apt_dt
     variables = {
         "name": apt.get("patient_name", "Patient"),
         "doctor": apt.get("doctor_name", ""),

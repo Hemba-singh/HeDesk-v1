@@ -10,14 +10,23 @@ from pydantic import BaseModel
 # ----------------------- Demo Seed -----------------------
 async def _seed_today_demo_appointments(clinic_id: str, doctor_id: str, doctor_name: str):
     """Idempotently refresh 3 demo appointments for today so the dashboard always shows a live schedule."""
-    today = datetime.now(timezone.utc).date()
-    start_iso = datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).isoformat()
-    end_iso = datetime.combine(today, datetime.max.time(), tzinfo=timezone.utc).isoformat()
+    # Clinic-local (IST) today; demo times are IST wall-clock like real
+    # canonical appointments (previously stored as UTC, so they displayed
+    # 5.5h later and never blocked their slot).
+    today = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()
+    utc_today = datetime.now(timezone.utc).date()
+    start_iso = datetime.combine(utc_today, datetime.min.time(), tzinfo=timezone.utc).isoformat()
+    end_iso = datetime.combine(utc_today, datetime.max.time(), tzinfo=timezone.utc).isoformat()
     # Wipe any previous demo-today appts for this doctor to avoid duplication
+    # (canonical IST range + legacy UTC range from earlier seeds).
     await db.appointments.delete_many({
         "clinic_id": clinic_id,
         "doctor_id": doctor_id,
-        "date_time": {"$gte": start_iso, "$lte": end_iso},
+        "$or": [
+            {"date_time": {"$gte": f"{today.isoformat()}T00:00:00",
+                           "$lte": f"{today.isoformat()}T23:59:59"}},
+            {"date_time": {"$gte": start_iso, "$lte": end_iso}},
+        ],
     })
     patients = await db.patients.find(
         {"clinic_id": clinic_id}, {"_id": 0, "patient_id": 1, "name": 1, "phone": 1}
@@ -25,9 +34,9 @@ async def _seed_today_demo_appointments(clinic_id: str, doctor_id: str, doctor_n
     if len(patients) < 3:
         return
     times = [
-        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=9, minute=30),
-        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=11, minute=0),
-        datetime.combine(today, datetime.min.time(), tzinfo=timezone.utc).replace(hour=15, minute=30),
+        f"{today.isoformat()}T09:30:00",
+        f"{today.isoformat()}T11:00:00",
+        f"{today.isoformat()}T15:30:00",
     ]
     reasons = ["General checkup", "Follow-up consultation", "Fever and cold"]
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -41,7 +50,7 @@ async def _seed_today_demo_appointments(clinic_id: str, doctor_id: str, doctor_n
             "patient_phone": p.get("phone", ""),
             "doctor_id": doctor_id,
             "doctor_name": doctor_name,
-            "date_time": t.isoformat(),
+            "date_time": t,
             "duration_minutes": 30,
             "reason": reasons[i],
             "status": "scheduled",

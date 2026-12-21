@@ -163,11 +163,12 @@ async def _fast2sms_send_template(body: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _fmt_date_time(date_time: str) -> tuple:
-    try:
-        dt = datetime.fromisoformat(str(date_time).replace("Z", "+00:00"))
-        return dt.strftime("%d %b %Y"), dt.strftime("%I:%M %p").lstrip("0")
-    except Exception:
+    # Parse to IST wall time first: legacy staff rows are UTC ISO, and
+    # formatting those directly would tell the patient a time 5.5h off.
+    dt = parse_appointment_datetime(date_time)
+    if dt is None:
         return str(date_time)[:10], str(date_time)[11:16]
+    return dt.strftime("%d %b %Y"), dt.strftime("%I:%M %p").lstrip("0")
 
 
 async def send_appointment_reminder(appointment: dict, clinic_name: str,
