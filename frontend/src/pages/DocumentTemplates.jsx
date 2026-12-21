@@ -29,17 +29,25 @@ const PLACEHOLDER_CHEATSHEET = [
   { key: "{{ patient.age }}", desc: "Patient age" },
   { key: "{{ patient.gender }}", desc: "Patient gender" },
   { key: "{{ doctor.name }}", desc: "Doctor name" },
+  { key: "{{ doctor.reg_no }}", desc: "Doctor registration no." },
+  { key: "{{ patient.phone }}", desc: "Patient phone" },
+  { key: "{{ clinic.email }}", desc: "Clinic email" },
   { key: "{{ today }}", desc: "Today's date (YYYY-MM-DD)" },
   // Prescription
   { key: "{{ diagnosis }}", desc: "Prescription diagnosis", scope: "prescription" },
   { key: "{{ prescription.medicines_text }}", desc: "All medicines as plain text", scope: "prescription" },
   { key: "{% for m in prescription.medicines %}{{ m.name }} · {{ m.dosage }} · {{ m.frequency }} · {{ m.duration }}{% endfor %}", desc: "Loop over medicines (advanced)", scope: "prescription", advanced: true },
   { key: "{{ follow_up_date }}", desc: "Follow-up date", scope: "prescription" },
+  { key: "{{ complaints }}", desc: "Chief complaints", scope: "prescription" },
+  { key: "{{ vitals_text }}", desc: "Vitals as plain text", scope: "prescription" },
+  { key: "{{ advice }}", desc: "Advice", scope: "prescription" },
   // Invoice
   { key: "{{ invoice.number }}", desc: "Invoice number", scope: "invoice" },
   { key: "{{ invoice.amount_inr }}", desc: "Amount (₹600)", scope: "invoice" },
   { key: "{{ invoice.status }}", desc: "Paid / Unpaid", scope: "invoice" },
   { key: "{{ invoice.payment_method }}", desc: "Payment method", scope: "invoice" },
+  { key: "{{ invoice.balance_due_inr }}", desc: "Balance due (₹0)", scope: "invoice" },
+  { key: "{{ invoice.paid_inr }}", desc: "Amount paid (₹600)", scope: "invoice" },
   { key: "{% for i in invoice.items %}{{ i.description }} - {{ i.amount }}{% endfor %}", desc: "Loop over line items", scope: "invoice", advanced: true },
 ];
 
@@ -118,7 +126,11 @@ export default function DocumentTemplates() {
       const res = await fetch(`${BACKEND_URL}/api/templates/${tpl.template_id}/preview?format=${fmt}`, {
         credentials: "include",
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        let detail = "";
+        try { detail = (await res.json())?.detail || ""; } catch { /* non-JSON */ }
+        throw new Error(detail || `HTTP ${res.status}`);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       if (fmt === "pdf") {
@@ -131,7 +143,7 @@ export default function DocumentTemplates() {
       }
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (e) {
-      toast.error("Preview failed — check that placeholders are correct");
+      toast.error(e.message && !/^HTTP/.test(e.message) ? e.message : "Preview failed — check that placeholders are correct");
     } finally {
       setBusyId(null);
     }
@@ -143,7 +155,11 @@ export default function DocumentTemplates() {
       const res = await fetch(`${BACKEND_URL}/api/templates/${tpl.template_id}/download`, {
         credentials: "include",
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        let detail = "";
+        try { detail = (await res.json())?.detail || ""; } catch { /* non-JSON */ }
+        throw new Error(detail || `HTTP ${res.status}`);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -291,6 +307,11 @@ function TemplateRow({ tpl, busy, onSetDefault, onDelete, onPreview, onDownload 
           {tpl.original_filename} · {(tpl.size / 1024).toFixed(1)} KB · {tpl.placeholders?.length || 0} placeholders
           {tpl.blocks?.length ? ` · ${tpl.blocks.length} blocks` : ""}
         </div>
+        {(tpl.placeholder_warnings || []).map((w) => (
+          <div key={w} className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 mt-1.5" data-testid={`tpl-placeholder-warning-${tpl.template_id}`}>
+            {w}
+          </div>
+        ))}
       </div>
       <div className="flex items-center gap-3 shrink-0">
         <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
@@ -352,6 +373,7 @@ function UploadDialog({ open, onOpenChange, types, onUploaded }) {
         headers: { "Content-Type": "multipart/form-data" },
       });
       toast.success(`Uploaded "${data.name}" · ${data.placeholders?.length || 0} placeholders detected`);
+      (data.placeholder_warnings || []).forEach((w) => toast.warning(w, { duration: 8000 }));
       onOpenChange(false);
       onUploaded && onUploaded();
     } catch (e) {
@@ -427,7 +449,7 @@ function UploadDialog({ open, onOpenChange, types, onUploaded }) {
                 {file ? `${file.name} · ${(file.size / 1024).toFixed(1)} KB` : "Choose .docx file…"}
               </Button>
             </div>
-            <p className="text-xs text-slate-400 mt-1.5">Max 5MB. Use Microsoft Word or LibreOffice. Keep each placeholder inside a single styled run.</p>
+            <p className="text-xs text-slate-400 mt-1.5">Max 5MB. Use Microsoft Word or LibreOffice. {"{{ patient.name }}"}, {"{patient_name}"} and {"[patient.name]"} styles all work.</p>
           </div>
           <label className="flex items-center gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
             <Switch checked={setDefault} onCheckedChange={setSetDefault} data-testid="upload-set-default-switch" />
@@ -456,7 +478,7 @@ function HelpDialog({ open, onOpenChange }) {
         <DialogHeader>
           <DialogTitle style={{ fontFamily: "Manrope" }}>Placeholder guide</DialogTitle>
           <DialogDescription>
-            Copy these tags into your .docx in Word or LibreOffice. Keep each tag inside one styled run (don&apos;t bold/italic half of it).
+            Copy these tags into your .docx in Word or LibreOffice. Short styles like {"{patient_name}"} and {"[patient.name]"} also work; unknown tags print blank and are flagged on upload.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-2 pt-2">

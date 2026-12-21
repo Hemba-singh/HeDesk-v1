@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 
 # --- docxtpl import is heavy — keep lazy if possible, but module import is fine here.
 from docxtpl import DocxTemplate
-from jinja2 import Environment
+from jinja2 import ChainableUndefined, Environment
 from jinja2.sandbox import SandboxedEnvironment
 
 # Known doc types we surface as suggestions in the UI; system accepts any non-empty string.
@@ -74,6 +74,231 @@ def _scan_xml_for_jinja(xml_bytes: bytes, placeholders: set, blocks: set):
             placeholders.add(m.group(1).strip())
         for m in JINJA_BLOCK_RE.finditer(joined):
             blocks.add(m.group(1).strip())
+
+
+# ----------------------- Placeholder normalisation / validation -----------------------
+# Clinics write placeholders in several styles in Word: {{ patient.name }},
+# {patient.name}, {patient_name}, {{patient_name}}, [patient.name],
+# {{ Patient.Name }}. Only the first rendered before; the rest printed
+# literally or blank, which looked like "upload placeholders not working".
+# Normalise every known style to canonical {{ root.attr }} on upload AND on
+# render (so already-uploaded templates are fixed without re-uploading),
+# provide flat aliases in the context, and warn at upload about unknown
+# placeholders instead of silently printing blanks.
+KNOWN_PLACEHOLDER_ATTRS = {
+    "clinic": {"name", "address", "phone", "email", "website", "gstin",
+               "license_number", "registration_number", "reg_no", "tagline",
+               "primary_color", "secondary_color", "letterhead_header_text",
+               "letterhead_footer_text", "document_page_size", "upi_vpa"},
+    "patient": {"name", "age", "gender", "sex", "phone", "email", "address",
+                "aadhar_number", "id", "patient_id"},
+    "doctor": {"name", "email", "qualification", "qualifications",
+               "specialization", "specialty", "reg_no", "registration_number",
+               "signature"},
+    "prescription": {"id", "date", "diagnosis", "notes", "complaints",
+                     "history", "examination", "vitals", "vitals_text",
+                     "investigations", "investigations_text", "advice",
+                     "icd10_code", "icd10_label", "medicines",
+                     "medicines_text", "follow_up_date", "follow_up_reason"},
+    "invoice": {"id", "number", "date", "status", "payment_method", "amount",
+                "amount_inr", "total", "total_inr", "subtotal", "subtotal_inr",
+                "discount_amount", "tax_amount", "tax_pct", "paid_amount",
+                "paid_inr", "balance_due", "balance_due_inr", "items"},
+    "appointment": {"date", "time", "doctor_name"},
+    "certificate": {"purpose", "from_date", "to_date", "remarks"},
+    "visit": None,  # free-form visit dict — allow any attribute
+}
+FLAT_PLACEHOLDER_ALIASES = {
+    "patient_name": "patient.name", "patient_age": "patient.age",
+    "patient_gender": "patient.gender", "patient_sex": "patient.gender",
+    "patient_phone": "patient.phone", "patient_email": "patient.email",
+    "patient_address": "patient.address",
+    "clinic_name": "clinic.name", "clinic_address": "clinic.address",
+    "clinic_phone": "clinic.phone", "clinic_email": "clinic.email",
+    "clinic_gstin": "clinic.gstin",
+    "doctor_name": "doctor.name", "doctor_email": "doctor.email",
+    "doctor_reg_no": "doctor.reg_no", "doctor_specialty": "doctor.specialty",
+    "doctor_qualification": "doctor.qualification",
+    "invoice_number": "invoice.number", "invoice_date": "invoice.date",
+    "invoice_amount": "invoice.amount", "amount_inr": "invoice.amount_inr",
+    "balance_due": "invoice.balance_due", "paid_amount": "invoice.paid_amount",
+    "medicines_text": "prescription.medicines_text",
+    "prescription_date": "prescription.date",
+}
+TOP_LEVEL_PLACEHOLDERS = {
+    "today", "date", "diagnosis", "notes", "complaints", "history",
+    "examination", "advice", "investigations_text", "vitals_text",
+    "follow_up_date", "amount", "total",
+} | set(FLAT_PLACEHOLDER_ALIASES)
+
+_PATH_RE = r"[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*"
+_SINGLE_BRACE_RE = re.compile(r"(?<!\{)(?<!\%)\{\s*(" + _PATH_RE + r")\s*\}(?!\})")
+_BRACKET_RE = re.compile(r"\[\s*(" + _PATH_RE + r")\s*\]")
+_DOUBLE_BRACE_PATH_RE = re.compile(
+    r"\{\{\s*(" + _PATH_RE + r")(\s*(?:\|[^}]*)?)\}\}")
+_BLOCK_PATH_RE = re.compile(
+    r"(\{%\s*(?:for\s+[A-Za-z_]\w*\s+in|if|elif)\s+)(" + _PATH_RE + r")")
+
+
+def _canonical_placeholder_path(path: str):
+    """Return canonical root.attr for a known placeholder path, else None."""
+    p = re.sub(r"\s+", "", (path or "")).lower()
+    if p in FLAT_PLACEHOLDER_ALIASES:
+        return FLAT_PLACEHOLDER_ALIASES[p]
+    if p in TOP_LEVEL_PLACEHOLDERS:
+        return p
+    root, _, attr = p.partition(".")
+    if root in KNOWN_PLACEHOLDER_ATTRS and attr:
+        return p
+    return None
+
+
+def _normalize_placeholder_text(text: str) -> str:
+    if not text or ("{" not in text and "[" not in text):
+        return text
+    # Word autocorrect / copy-paste artefacts inside placeholders.
+    text = (text.replace("｛", "{").replace("｝", "}")
+            .replace("\u200b", "").replace("\ufeff", "")
+            .replace("\u00a0", " "))
+
+    def _double(m):
+        canon = _canonical_placeholder_path(m.group(1))
+        return "{{ " + canon + m.group(2) + " }}" if canon else m.group(0)
+
+    def _single(m):
+        canon = _canonical_placeholder_path(m.group(1))
+        return "{{ " + canon + " }}" if canon else m.group(0)
+
+    def _block(m):
+        canon = _canonical_placeholder_path(m.group(2))
+        return m.group(1) + canon if canon else m.group(0)
+
+    text = _DOUBLE_BRACE_PATH_RE.sub(_double, text)
+    text = _BLOCK_PATH_RE.sub(_block, text)
+    text = _SINGLE_BRACE_RE.sub(_single, text)
+    # [patient.name] only for dotted known paths — plain [Name] is normal text.
+    text = _BRACKET_RE.sub(
+        lambda m: _single(m) if "." in m.group(1) else m.group(0), text)
+    return text
+
+
+def _normalize_docx_placeholders(data: bytes) -> bytes:
+    """Rewrite known placeholder styles inside a DOCX to {{ root.attr }}.
+
+    Handles placeholders split across Word runs (spell-check/formatting):
+    per-node replacement first; if a placeholder only exists in the joined
+    paragraph text, merge that paragraph into its first run. Paragraphs
+    without placeholders are untouched, so formatting elsewhere is kept.
+    """
+    _validate_docx_archive(data)
+    try:
+        from lxml import etree
+    except Exception:
+        return data
+    part_re = re.compile(
+        r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$")
+    changed_parts = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        infos = zf.infolist()
+        for info in infos:
+            if not part_re.match(info.filename):
+                continue
+            raw = _read_zip_member_capped(zf, info, MAX_DOCX_XML_BYTES)
+            try:
+                root = etree.fromstring(raw)
+            except Exception:
+                continue
+            changed = False
+            for p in root.iter(WORD_NS + "p"):
+                nodes = [t for t in p.iter(WORD_NS + "t")]
+                if not nodes:
+                    continue
+                for t in nodes:
+                    if t.text:
+                        new = _normalize_placeholder_text(t.text)
+                        if new != t.text:
+                            t.text = new
+                            changed = True
+                joined = "".join(t.text or "" for t in nodes)
+                normalized = _normalize_placeholder_text(joined)
+                if normalized != joined:
+                    # Placeholder split across runs: merge paragraph text
+                    # into the first run (keeps its formatting).
+                    nodes[0].text = normalized
+                    for t in nodes[1:]:
+                        t.text = ""
+                    changed = True
+                for t in nodes:
+                    if t.text and (t.text[0] == " " or t.text[-1] == " "):
+                        t.set("{http://www.w3.org/XML/1998/namespace}space",
+                              "preserve")
+            if changed:
+                changed_parts[info.filename] = etree.tostring(
+                    root, xml_declaration=True, encoding="UTF-8",
+                    standalone=True)
+    if not changed_parts:
+        return data
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as zin, \
+            zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            payload = changed_parts.get(info.filename)
+            if payload is None:
+                payload = zin.read(info.filename)
+            zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = info.external_attr
+            zout.writestr(zi, payload)
+    return out.getvalue()
+
+
+def _placeholder_is_known(expr: str, loop_vars: set) -> bool:
+    """True if a Jinja expression's primary path is a known placeholder."""
+    expr = (expr or "").strip()
+    # Drop filters / string literals so only the value path is judged.
+    expr = re.sub(r"'[^']*'|\"[^\"]*\"", " ", expr)
+    m = re.search(_PATH_RE, expr)
+    if not m:
+        return True  # literal/number expression — nothing to fill
+    path = re.sub(r"\s+", "", m.group(0)).lower()
+    root, _, attr = path.partition(".")
+    if root in loop_vars:
+        return True
+    if path in TOP_LEVEL_PLACEHOLDERS or path in FLAT_PLACEHOLDER_ALIASES:
+        return True
+    if root in KNOWN_PLACEHOLDER_ATTRS:
+        allowed = KNOWN_PLACEHOLDER_ATTRS[root]
+        return allowed is None or attr.split(".")[0] in allowed
+    return False
+
+
+def placeholder_warnings(info: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    """Unknown-placeholder detection for upload feedback."""
+    loop_vars = set()
+    for block in info.get("blocks", []):
+        m = re.match(r"for\s+([A-Za-z_]\w*)\s+in\s+(.+)", block)
+        if m:
+            loop_vars.add(m.group(1).lower())
+    unknown = []
+    for expr in info.get("placeholders", []):
+        if not _placeholder_is_known(expr, loop_vars):
+            unknown.append(expr)
+    for block in info.get("blocks", []):
+        m = re.match(r"(?:for\s+[A-Za-z_]\w*\s+in|if|elif)\s+(.+)", block)
+        if m and not _placeholder_is_known(m.group(1), loop_vars):
+            unknown.append(block)
+    warnings = []
+    if not info.get("placeholders") and not info.get("blocks"):
+        warnings.append(
+            "No placeholders detected — this document will print exactly as "
+            "uploaded, with no patient/clinic data filled in. Add tags like "
+            "{{ patient.name }} (see Placeholder guide).")
+    if unknown:
+        warnings.append(
+            "Unknown placeholder(s) will print blank: "
+            + ", ".join("{{ " + u + " }}" for u in unknown[:8])
+            + ". Check spelling against the Placeholder guide.")
+    return {"unknown_placeholders": unknown, "placeholder_warnings": warnings}
 
 
 def _read_zip_member_capped(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int) -> bytes:
@@ -158,15 +383,17 @@ def _validate_docx_archive(data: bytes) -> None:
 
 def extract_placeholders_from_docx_bytes(data: bytes) -> Dict[str, List[str]]:
     """Return {placeholders: [...], blocks: [...]} found in document.xml + headers/footers."""
-    _validate_docx_archive(data)
+    # Count single-brace/flat/case-variant placeholders too, exactly as
+    # they will be rendered after normalisation.
+    data = _normalize_docx_placeholders(data)
     placeholders: set = set()
     blocks: set = set()
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             for info in zf.infolist():
                 name = info.filename
-                # main body, headers, footers
-                if name == "word/document.xml" or re.match(r"word/(header|footer)\d*\.xml$", name):
+                # main body, headers, footers, footnotes/endnotes/comments
+                if re.match(r"word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$", name):
                     _scan_xml_for_jinja(
                         _read_zip_member_capped(zf, info, MAX_DOCX_XML_BYTES),
                         placeholders, blocks)
@@ -180,12 +407,40 @@ def extract_placeholders_from_docx_bytes(data: bytes) -> Dict[str, List[str]]:
 
 def _new_sandboxed_env() -> Environment:
     """Sandbox the Jinja env to harden against template-injection from uploaded templates."""
-    env = SandboxedEnvironment(autoescape=False)  # docxtpl handles XML escaping internally
+    # ChainableUndefined: an unknown/misspelled placeholder prints blank
+    # instead of failing the whole document (upload warns about unknowns).
+    env = SandboxedEnvironment(autoescape=False, undefined=ChainableUndefined)
     return env
+
+
+class _AttrDict(dict):
+    """Dict whose keys win over methods in Jinja attribute lookup.
+
+    Without this, {{ invoice.items }} resolves to the dict.items *method*
+    (Jinja tries getattr before getitem) and item loops fail with
+    "'builtin_function_or_method' object is not iterable"."""
+
+    def __getattribute__(self, name):
+        if not name.startswith("_"):
+            try:
+                return dict.__getitem__(self, name)
+            except KeyError:
+                pass
+        return super().__getattribute__(name)
+
+
+def _wrap_context(value):
+    if isinstance(value, dict):
+        return _AttrDict({k: _wrap_context(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return [_wrap_context(v) for v in value]
+    return value
 
 
 def _render_docx_bytes(template_bytes: bytes, context: Dict[str, Any]) -> bytes:
     """Render a docxtpl template (provided as bytes) against the given context and return DOCX bytes."""
+    # Fix placeholder styles in already-uploaded templates too.
+    template_bytes = _normalize_docx_placeholders(template_bytes)
     _validate_docx_archive(template_bytes)
     with tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp_in:
         tmp_in.write(template_bytes)
@@ -193,7 +448,7 @@ def _render_docx_bytes(template_bytes: bytes, context: Dict[str, Any]) -> bytes:
     try:
         doc = DocxTemplate(tmp_in_path)
         try:
-            doc.render(context, jinja_env=_new_sandboxed_env())
+            doc.render(_wrap_context(context), jinja_env=_new_sandboxed_env())
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Template render failed: {e}")
         out = io.BytesIO()
@@ -257,8 +512,12 @@ def _clinic_ctx(clinic: dict) -> Dict[str, Any]:
         "name": clinic.get("name", ""),
         "address": clinic.get("address", ""),
         "phone": clinic.get("phone", ""),
+        "email": clinic.get("email", ""),
+        "website": clinic.get("website", ""),
         "gstin": clinic.get("gstin", ""),
         "license_number": clinic.get("license_number", ""),
+        "registration_number": clinic.get("license_number", ""),
+        "reg_no": clinic.get("license_number", ""),
         "tagline": clinic.get("tagline", ""),
         "primary_color": clinic.get("primary_color", "#2563EB"),
         "secondary_color": clinic.get("secondary_color", ""),
@@ -276,10 +535,13 @@ def _patient_ctx(patient: dict) -> Dict[str, Any]:
         "name": patient.get("name", ""),
         "age": patient.get("age", ""),
         "gender": patient.get("gender", ""),
+        "sex": patient.get("gender", ""),
         "phone": patient.get("phone", ""),
         "email": patient.get("email", ""),
         "address": patient.get("address", ""),
         "aadhar_number": patient.get("aadhar_number", ""),
+        "id": patient.get("patient_id", ""),
+        "patient_id": patient.get("patient_id", ""),
     }
 
 
@@ -289,10 +551,28 @@ def _doctor_ctx(doctor: dict) -> Dict[str, Any]:
     return {
         "name": doctor.get("name", ""),
         "email": doctor.get("email", ""),
-        "qualification": doctor.get("qualification", ""),
-        "specialization": doctor.get("specialization", ""),
-        "signature": doctor.get("signature", ""),  # placeholder; not yet supported
+        "qualification": doctor.get("qualification") or doctor.get("qualifications", ""),
+        "qualifications": doctor.get("qualifications") or doctor.get("qualification", ""),
+        "specialization": doctor.get("specialization") or doctor.get("specialty", ""),
+        "specialty": doctor.get("specialty") or doctor.get("specialization", ""),
+        "reg_no": doctor.get("reg_no", ""),
+        "registration_number": doctor.get("reg_no", ""),
+        "signature": doctor.get("signature", ""),
     }
+
+
+def _add_flat_aliases(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """Flat {{ patient_name }}-style aliases for every context."""
+    for flat, dotted in FLAT_PLACEHOLDER_ALIASES.items():
+        root, _, attr = dotted.partition(".")
+        value = (ctx.get(root) or {}).get(attr, "") if isinstance(ctx.get(root), dict) else ""
+        ctx.setdefault(flat, value)
+    # Generic names clinics commonly use.
+    ctx.setdefault("date", (ctx.get("prescription") or ctx.get("invoice") or {}).get("date")
+                   or ctx.get("today", ""))
+    ctx.setdefault("amount", (ctx.get("invoice") or {}).get("amount", ""))
+    ctx.setdefault("total", (ctx.get("invoice") or {}).get("total", ""))
+    return ctx
 
 
 async def build_prescription_context(prescription_id: str, clinic_id: str) -> Dict[str, Any]:
@@ -314,26 +594,55 @@ async def build_prescription_context(prescription_id: str, clinic_id: str) -> Di
             if v: bits.append(str(v))
         if m.get("instructions"): bits.append(f"({m['instructions']})")
         lines.append(" · ".join(b for b in bits if b))
-    return {
-        "clinic": _clinic_ctx(clinic),
-        "patient": _patient_ctx(patient),
-        "doctor": _doctor_ctx(doctor or {}),
-        "appointment": {
-            "date": (presc.get("date") or presc.get("created_at") or "")[:10],
-        },
+    # Doctor identity: user record, falling back to the snapshot stored on
+    # the prescription (reg no / specialty / qualifications / signature).
+    doctor = dict(doctor or {})
+    doctor.setdefault("name", presc.get("doctor_name", ""))
+    doctor["reg_no"] = doctor.get("reg_no") or presc.get("doctor_reg_no", "")
+    doctor["specialty"] = doctor.get("specialty") or presc.get("doctor_specialty", "")
+    doctor["qualifications"] = (doctor.get("qualifications")
+                                or presc.get("doctor_qualifications", ""))
+    doctor["signature"] = doctor.get("signature") or presc.get("doctor_signature", "")
+    vitals = presc.get("vitals") or {}
+    vitals_text = " · ".join(f"{k}: {v}" for k, v in vitals.items() if v not in (None, ""))
+    investigations = presc.get("investigations") or []
+    rx = {
+        "id": presc.get("prescription_id", ""),
+        "date": (presc.get("date") or presc.get("created_at") or "")[:10],
         "diagnosis": presc.get("diagnosis", ""),
         "notes": presc.get("notes", ""),
+        "complaints": presc.get("complaints", ""),
+        "history": presc.get("history", ""),
+        "examination": presc.get("examination", ""),
+        "vitals": vitals,
+        "vitals_text": vitals_text,
+        "investigations": investigations,
+        "investigations_text": ", ".join(str(i) for i in investigations),
+        "advice": presc.get("advice", ""),
+        "icd10_code": presc.get("icd10_code", ""),
+        "icd10_label": presc.get("icd10_label", ""),
+        "medicines": medicines,
+        "medicines_text": "\n".join(lines),
         "follow_up_date": (presc.get("follow_up_date") or "")[:10],
-        "prescription": {
-            "id": presc.get("prescription_id", ""),
-            "date": (presc.get("date") or presc.get("created_at") or "")[:10],
-            "diagnosis": presc.get("diagnosis", ""),
-            "notes": presc.get("notes", ""),
-            "medicines": medicines,
-            "medicines_text": "\n".join(lines),
-        },
-        "today": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "follow_up_reason": presc.get("follow_up_reason", ""),
     }
+    return _add_flat_aliases({
+        "clinic": _clinic_ctx(clinic),
+        "patient": _patient_ctx(patient),
+        "doctor": _doctor_ctx(doctor),
+        "appointment": {"date": rx["date"], "time": "", "doctor_name": doctor.get("name", "")},
+        "diagnosis": rx["diagnosis"],
+        "notes": rx["notes"],
+        "complaints": rx["complaints"],
+        "history": rx["history"],
+        "examination": rx["examination"],
+        "advice": rx["advice"],
+        "vitals_text": vitals_text,
+        "investigations_text": rx["investigations_text"],
+        "follow_up_date": rx["follow_up_date"],
+        "prescription": rx,
+        "today": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+    })
 
 
 async def build_invoice_context(invoice_id: str, clinic_id: str) -> Dict[str, Any]:
@@ -349,10 +658,25 @@ async def build_invoice_context(invoice_id: str, clinic_id: str) -> Dict[str, An
         "description": inv.get("reason") or "Consultation",
         "amount": inv.get("amount", 0),
     }]
-    amount = inv.get("amount", 0)
-    return {
+    amount = float(inv.get("total", inv.get("amount", 0)) or 0)
+    paid = float(inv.get("paid_amount") or 0)
+    balance = inv.get("balance_due")
+    balance = float(balance) if balance is not None else max(amount - paid, 0)
+    discount = inv.get("discount") or {}
+    discount_amount = float(discount.get("amount") or 0) if isinstance(discount, dict) else 0
+    norm_items = [{
+        "description": i.get("description") or i.get("name", ""),
+        "name": i.get("name") or i.get("description", ""),
+        "qty": i.get("qty", i.get("quantity", 1)),
+        "quantity": i.get("quantity", i.get("qty", 1)),
+        "rate": i.get("rate", i.get("price", i.get("amount", 0))),
+        "price": i.get("price", i.get("rate", i.get("amount", 0))),
+        "amount": i.get("amount", 0),
+    } for i in items if isinstance(i, dict)]
+    return _add_flat_aliases({
         "clinic": _clinic_ctx(clinic),
         "patient": _patient_ctx(patient),
+        "doctor": _doctor_ctx({}),
         "invoice": {
             "id": inv.get("invoice_id", ""),
             "number": (inv.get("invoice_id", "") or "")[-12:].upper(),
@@ -362,11 +686,21 @@ async def build_invoice_context(invoice_id: str, clinic_id: str) -> Dict[str, An
             "amount": amount,
             "amount_inr": f"₹{amount:,.0f}",
             "total": amount,
-            "items": items,
+            "total_inr": f"₹{amount:,.0f}",
+            "subtotal": float(inv.get("subtotal", amount) or 0),
+            "subtotal_inr": f"₹{float(inv.get('subtotal', amount) or 0):,.0f}",
+            "discount_amount": discount_amount,
+            "tax_amount": float(inv.get("tax_amount") or 0),
+            "tax_pct": inv.get("tax_pct", 0),
+            "paid_amount": paid,
+            "paid_inr": f"₹{paid:,.0f}",
+            "balance_due": balance,
+            "balance_due_inr": f"₹{balance:,.0f}",
+            "items": norm_items,
         },
         "visit": visit or {},
         "today": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-    }
+    })
 
 
 def _sample_context_for(doc_type: str) -> Dict[str, Any]:
@@ -379,6 +713,14 @@ def _sample_context_for(doc_type: str) -> Dict[str, Any]:
         "license_number": "MH-DOC-12345",
         "tagline": "Quality care, close to home.",
         "primary_color": "#2563EB",
+        "secondary_color": "#0EA5E9",
+        "email": "hello@sampleclinic.com",
+        "website": "sampleclinic.com",
+        "registration_number": "MH-DOC-12345",
+        "reg_no": "MH-DOC-12345",
+        "letterhead_header_text": "",
+        "letterhead_footer_text": "",
+        "document_page_size": "A4",
         "upi_vpa": "sampleclinic@upi",
     }
     patient = {
@@ -389,12 +731,20 @@ def _sample_context_for(doc_type: str) -> Dict[str, Any]:
         "email": "asha@example.com",
         "address": "Andheri East, Mumbai 400069",
         "aadhar_number": "1234-5678-9012",
+        "sex": "female",
+        "id": "pat_sample",
+        "patient_id": "pat_sample",
     }
     doctor = {
         "name": "Dr. Anjali Mehta",
         "email": "doctor@sampleclinic.com",
         "qualification": "MBBS, MD (Medicine)",
         "specialization": "General Physician",
+        "specialty": "General Physician",
+        "qualifications": "MBBS, MD (Medicine)",
+        "reg_no": "MMC-12345",
+        "registration_number": "MMC-12345",
+        "signature": "",
     }
     medicines = [
         {"name": "Amoxicillin 500mg", "dosage": "1 tab", "frequency": "TID", "duration": "5 days", "instructions": "After food"},
@@ -417,13 +767,29 @@ def _sample_context_for(doc_type: str) -> Dict[str, Any]:
             "amount": 600,
             "amount_inr": "₹600",
             "total": 600,
+            "total_inr": "₹600",
+            "subtotal": 600,
+            "subtotal_inr": "₹600",
+            "discount_amount": 0,
+            "tax_amount": 0,
+            "tax_pct": 0,
+            "paid_amount": 600,
+            "paid_inr": "₹600",
+            "balance_due": 0,
+            "balance_due_inr": "₹0",
             "items": [
-                {"description": "Consultation", "amount": 500},
-                {"description": "Dressing",     "amount": 100},
+                {"description": "Consultation", "name": "Consultation", "qty": 1, "quantity": 1, "rate": 500, "price": 500, "amount": 500},
+                {"description": "Dressing", "name": "Dressing", "qty": 1, "quantity": 1, "rate": 100, "price": 100, "amount": 100},
             ],
         }
     if doc_type == "prescription":
         base["appointment"] = {"date": base["today"]}
+        base["complaints"] = "Fever and sore throat for 2 days"
+        base["history"] = ""
+        base["examination"] = "Throat congested, chest clear"
+        base["advice"] = "Plenty of fluids, rest 2 days."
+        base["vitals_text"] = "temp: 100.4F · pulse: 88"
+        base["investigations_text"] = "CBC"
         base["diagnosis"] = "Acute pharyngitis"
         base["notes"] = "Plenty of fluids, rest 2 days. Return if no improvement in 5 days."
         base["follow_up_date"] = base["today"]
@@ -437,6 +803,18 @@ def _sample_context_for(doc_type: str) -> Dict[str, Any]:
             "date": base["today"],
             "diagnosis": base["diagnosis"],
             "notes": base["notes"],
+            "complaints": base["complaints"],
+            "history": "",
+            "examination": base["examination"],
+            "vitals": {"temp": "100.4F", "pulse": "88"},
+            "vitals_text": base["vitals_text"],
+            "investigations": ["CBC"],
+            "investigations_text": "CBC",
+            "advice": base["advice"],
+            "icd10_code": "J02.9",
+            "icd10_label": "Acute pharyngitis",
+            "follow_up_date": base["today"],
+            "follow_up_reason": "",
             "medicines": medicines,
             "medicines_text": "\n".join(lines),
         }
@@ -447,7 +825,7 @@ def _sample_context_for(doc_type: str) -> Dict[str, Any]:
             "to_date": base["today"],
             "remarks": "Patient is medically fit.",
         }
-    return base
+    return _add_flat_aliases(base)
 
 
 # ----------------------- Storage helpers -----------------------
@@ -506,6 +884,11 @@ async def list_templates(
     if doc_type:
         query["doc_type"] = _slug_doc_type(doc_type)
     items = await db.document_templates.find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
+    for it in items:  # templates uploaded before warnings existed
+        if "placeholder_warnings" not in it:
+            it.update(placeholder_warnings(
+                {"placeholders": it.get("placeholders") or [],
+                 "blocks": it.get("blocks") or []}))
     return {"items": items, "count": len(items)}
 
 
@@ -540,8 +923,12 @@ async def upload_template(
     if not data:
         raise HTTPException(status_code=400, detail="Empty file")
 
-    # Validate docx-ness + extract placeholders
+    # Validate docx-ness, normalise placeholder styles ({patient_name},
+    # [patient.name], {{ Patient.Name }} …) and extract placeholders.
+    # The normalised bytes are stored so preview/print match the count.
+    data = _normalize_docx_placeholders(data)
     info = extract_placeholders_from_docx_bytes(data)
+    warnings = placeholder_warnings(info)
 
     doc_type_n = _slug_doc_type(doc_type)
     if not doc_type_n:
@@ -564,6 +951,8 @@ async def upload_template(
         "size": len(data),
         "placeholders": info["placeholders"],
         "blocks": info["blocks"],
+        "unknown_placeholders": warnings["unknown_placeholders"],
+        "placeholder_warnings": warnings["placeholder_warnings"],
         "is_default": False,
         "is_deleted": False,
         "created_at": now,
