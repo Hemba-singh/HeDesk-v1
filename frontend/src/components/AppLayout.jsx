@@ -41,11 +41,13 @@ import FloatingActionButton from "./FloatingActionButton";
 import ProductTour from "./ProductTour";
 import BranchSwitcher from "./BranchSwitcher";
 
+// Patient entry is the first priority work, so Patients sits directly
+// under Dashboard in clinic nav (hospital nav already does this).
 const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, testid: "nav-dashboard", roles: ["admin", "doctor", "receptionist"] },
+  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
   { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist"] },
   { to: "/queue", label: "Queue", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
   { to: "/follow-ups", label: "Follow-ups", icon: Calendar, testid: "nav-follow-ups", roles: ["admin", "doctor", "receptionist", "nurse"] },
   { to: "/packages", label: "Packages", icon: Receipt, testid: "nav-packages", roles: ["admin", "doctor", "receptionist", "accountant"] },
   { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor"] },

@@ -20,6 +20,18 @@ def test_no_hospital_tab_in_clinic_nav():
     assert "HOSPITAL_NAV" in s and "/hospital?tab=patient" in s
 
 
+def test_patient_tab_directly_under_dashboard():
+    s = read("frontend/src/components/AppLayout.jsx")
+    clinic_nav = s.split("const ALL_NAV")[1].split("];")[0]
+    labels = [line.split('label: "')[1].split('"')[0]
+              for line in clinic_nav.splitlines() if 'label: "' in line]
+    assert labels[:2] == ["Dashboard", "Patients"], labels
+    hospital_nav = s.split("const HOSPITAL_NAV")[1].split("];")[0]
+    h_labels = [line.split('label: "')[1].split('"')[0]
+                for line in hospital_nav.splitlines() if 'label: "' in line]
+    assert h_labels[:2] == ["Dashboard", "Patient"], h_labels
+
+
 def test_dashboard_never_spins_forever():
     s = read("frontend/src/pages/Dashboard.jsx")
     assert "if (loading || !data)" not in s
