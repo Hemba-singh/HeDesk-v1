@@ -49,7 +49,31 @@ export default function PublicInvoice() {
     );
   }
 
-  const { invoice, clinic, patient, visit } = data;
+  const { invoice, clinic, patient, visit, payment } = data;
+  const balanceDue = payment?.balance_due ?? (isPaidCalc(invoice));
+  function isPaidCalc(inv){ return inv.status==="paid"?0:(inv.balance_due ?? inv.amount ?? 0); }
+  const upiLink = payment?.payable && payment?.upi_vpa
+    ? `upi://pay?pa=${encodeURIComponent(payment.upi_vpa)}&pn=${encodeURIComponent(payment.upi_payee_name || payment.clinic_name || "Clinic")}&am=${Number(balanceDue).toFixed(2)}&cu=INR&tn=${encodeURIComponent("Invoice " + (invoice.invoice_id||"").slice(-12).toUpperCase())}`
+    : null;
+  const payRazorpay = async () => {
+    const { data: order } = await axios.post(`${API}/public/invoice/${token}/pay/order`);
+    const load = () => new Promise((res, rej) => {
+      if (window.Razorpay) return res();
+      const sc = document.createElement("script");
+      sc.src = "https://checkout.razorpay.com/v1/checkout.js";
+      sc.onload = res; sc.onerror = rej; document.body.appendChild(sc);
+    });
+    await load();
+    new window.Razorpay({
+      key: order.key_id, amount: order.amount, currency: order.currency,
+      order_id: order.order_id, name: order.clinic_name,
+      description: "Invoice payment",
+      handler: async (resp) => {
+        await axios.post(`${API}/public/invoice/${token}/pay/verify`, resp);
+        window.location.reload();
+      },
+    }).open();
+  };
   const lh = clinic.letterhead_enabled !== false;
   const fileUrl = (id) => (id ? `${BACKEND_URL}/api/public/files/${id}` : null);
   // Full-page letterhead sheet overlays in the downloadable PDF; don't
@@ -154,6 +178,21 @@ export default function PublicInvoice() {
               <img src={footerImg} alt="Clinic letterhead footer" className="w-full max-h-24 object-contain mt-8" />
             )}
 
+            {payment?.payable && balanceDue > 0 && (
+              <div className="mt-8 rounded-xl bg-blue-50 border border-blue-200 p-5 text-center">
+                <div className="text-sm text-slate-600">Balance due</div>
+                <div className="text-3xl font-bold text-slate-900 mb-4">{formatINR(balanceDue)}</div>
+                {upiLink && (
+                  <a href={upiLink}>
+                    <Button size="lg" className="w-full sm:w-auto" data-testid="invoice-pay-upi-btn">Pay {formatINR(balanceDue)} via UPI</Button>
+                  </a>
+                )}
+                {payment.razorpay_enabled && (
+                  <Button size="lg" variant="outline" className="w-full sm:w-auto sm:ml-3 mt-3 sm:mt-0" onClick={payRazorpay} data-testid="invoice-pay-razorpay-btn">Pay online</Button>
+                )}
+                {upiLink && <div className="text-xs text-slate-500 mt-3">Opens your UPI app (GPay / PhonePe / Paytm). After paying, the clinic will confirm and mark this invoice paid.</div>}
+              </div>
+            )}
             {/* Actions */}
             <div className="mt-8 pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
               <div />

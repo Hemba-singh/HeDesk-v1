@@ -398,8 +398,12 @@ async def razorpay_webhook(request: Request):
                 {"$set": {"payment_status": "amount_mismatch",
                           "updated_at": _iso(datetime.now(timezone.utc))}})
             return {"received": True, "ignored": True, "reason": "amount_mismatch"}
-        from routes.billing import claim_and_activate_razorpay
-        await claim_and_activate_razorpay(order_id, payment_id, source="webhook")
+        if txn.get("provider") == "razorpay_invoice":
+            from routes.billing import claim_invoice_razorpay_payment
+            await claim_invoice_razorpay_payment(order_id, payment_id, source="webhook")
+        else:
+            from routes.billing import claim_and_activate_razorpay
+            await claim_and_activate_razorpay(order_id, payment_id, source="webhook")
         return {"received": True, "event": event}
 
     if event == "payment.failed":

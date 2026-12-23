@@ -726,8 +726,22 @@ async def public_invoice(token: str):
     if inv.get("visit_id"):
         visit = await db.visits.find_one({"visit_id": inv["visit_id"]}, {"_id": 0})
     patient = await db.patients.find_one({"patient_id": inv["patient_id"]}, {"_id": 0})
+    inv_public = {k: v for k, v in inv.items() if k != "share_token"}
+    balance = _invoice_balance_due(inv)
     return {
-        "invoice": inv,
+        "invoice": inv_public,
+        "payment": {
+            "balance_due": balance,
+            "payable": balance > 0 and inv.get("status") != "cancelled",
+            "clinic_name": clinic.get("name") or clinic.get("clinic_name") or "",
+            "upi_vpa": clinic.get("upi_vpa") or "",
+            "upi_payee_name": clinic.get("upi_payee_name") or clinic.get("name") or "",
+            # Razorpay settles to the configured Razorpay account, so it is
+            # opt-in per deployment (INVOICE_RAZORPAY_ENABLED=1) — never
+            # silently route clinic money to the platform account. Clinic
+            # UPI above always pays the clinic directly.
+            "razorpay_enabled": bool(razorpay_client) and os.environ.get("INVOICE_RAZORPAY_ENABLED") == "1",
+        },
         "clinic": {
             # Uploaded letterhead only — no auto-generated clinic branding.
             "letterhead_header_file_id": clinic.get("letterhead_header_file_id"),
@@ -1476,6 +1490,143 @@ async def public_invoice_pdf(token: str):
         headers={"Content-Disposition": f'inline; filename=invoice-{inv["invoice_id"][-8:]}.pdf'},
     )
 
+
+
+# ----------------------- Public invoice pay-online -----------------------
+def _invoice_balance_due(inv: dict) -> float:
+    if inv.get("status") in ("paid", "cancelled"):
+        return 0.0
+    if inv.get("balance_due") is not None:
+        return round(max(float(inv.get("balance_due") or 0), 0), 2)
+    total = float(inv.get("total", inv.get("amount", 0)) or 0)
+    return round(max(total - float(inv.get("paid_amount") or 0), 0), 2)
+
+
+async def claim_invoice_razorpay_payment(order_id: str, payment_id: str, source: str = "webhook"):
+    """Idempotently apply a captured Razorpay invoice payment exactly once.
+
+    Atomic txn flip first; then invoice is settled only if its balance
+    still equals the order amount. If staff already collected (part of)
+    it another way, flag reconciliation_needed instead of double-counting.
+    """
+    txn = await db.payment_transactions.find_one({"session_id": order_id}, {"_id": 0})
+    if not txn or txn.get("provider") != "razorpay_invoice":
+        return None
+    if txn.get("payment_status") == "paid":
+        return txn
+    claimed = await db.payment_transactions.find_one_and_update(
+        {"session_id": order_id, "payment_status": {"$nin": ["paid"]}},
+        {"$set": {"status": "complete", "payment_status": "paid",
+                  "payment_id": payment_id, "paid_via": source,
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+    )
+    if not claimed:
+        return txn
+    amount = round(float(txn.get("amount") or 0), 2)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    entry = {"method": "upi", "amount": amount, "ref": payment_id,
+             "paid_at": now_iso, "received_by": "online",
+             "client_payment_id": f"razorpay:{order_id}"}
+    # Settle only while balance still matches the amount the patient paid.
+    inv = await db.invoices.find_one({"invoice_id": txn["invoice_id"]}, {"_id": 0})
+    if not inv or abs(_invoice_balance_due(inv) - amount) > 0.01:
+        await db.payment_transactions.update_one(
+            {"session_id": order_id},
+            {"$set": {"reconciliation_needed": True,
+                      "reconciliation_reason": "invoice balance changed before capture applied"}})
+        logger.error(f"Invoice payment {order_id}: balance changed, flagged for reconciliation")
+        return txn
+    total = float(inv.get("total", inv.get("amount", 0)) or 0)
+    new_paid = round(float(inv.get("paid_amount") or 0) + amount, 2)
+    updated = await db.invoices.find_one_and_update(
+        {"invoice_id": txn["invoice_id"], "status": {"$nin": ["paid", "cancelled"]},
+         "balance_due": inv.get("balance_due")},
+        {"$set": {"status": "paid" if new_paid + 0.01 >= total else "partial",
+                  "paid_amount": new_paid, "balance_due": round(max(total - new_paid, 0), 2),
+                  "payment_method": "upi", "paid_at": now_iso},
+         "$push": {"payments": entry}},
+    )
+    if not updated:
+        await db.payment_transactions.update_one(
+            {"session_id": order_id}, {"$set": {"reconciliation_needed": True}})
+        return txn
+    await db.payments.insert_one({
+        "payment_id": f"pay_{uuid.uuid4().hex[:12]}", "clinic_id": txn["clinic_id"],
+        "invoice_id": txn["invoice_id"], "visit_id": inv.get("visit_id"),
+        "patient_id": inv.get("patient_id"), "amount": amount,
+        "payment_method": "upi", "transaction_reference": payment_id,
+        "paid_at": now_iso, "received_by": "online",
+        "client_payment_id": f"razorpay:{order_id}", "created_at": now_iso})
+    if inv.get("appointment_id") or inv.get("visit_id"):
+        await bump_queue_version(txn["clinic_id"])
+    return txn
+
+
+@api_router.post("/public/invoice/{token}/pay/order")
+async def public_invoice_pay_order(token: str):
+    """Create a Razorpay order for the server-side balance_due only.
+
+    No amount is accepted from the client. Gated by
+    INVOICE_RAZORPAY_ENABLED=1 (settlement-account opt-in, see above).
+    """
+    if os.environ.get("INVOICE_RAZORPAY_ENABLED") != "1" or not razorpay_client:
+        raise HTTPException(status_code=503, detail="Online card payment is not enabled for this clinic")
+    inv = await db.invoices.find_one({"share_token": token}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    balance = _invoice_balance_due(inv)
+    if balance <= 0:
+        raise HTTPException(status_code=400, detail="Nothing due on this invoice")
+    clinic = await db.clinics.find_one({"clinic_id": inv["clinic_id"]}, {"_id": 0}) or {}
+    amount_paise = int(round(balance * 100))
+    try:
+        order = await asyncio.to_thread(razorpay_client.order.create, {
+            "amount": amount_paise, "currency": "INR",
+            "receipt": f"inv_{inv['invoice_id'][-12:]}_{uuid.uuid4().hex[:6]}"[:40],
+            "notes": {"invoice_id": inv["invoice_id"], "clinic_id": inv["clinic_id"],
+                      "kind": "invoice_payment"}})
+    except Exception as e:
+        logger.error(f"Invoice Razorpay order failed: {e}")
+        raise HTTPException(status_code=500, detail="Could not start payment")
+    await db.payment_transactions.insert_one({
+        "session_id": order["id"], "provider": "razorpay_invoice",
+        "invoice_id": inv["invoice_id"], "clinic_id": inv["clinic_id"],
+        "amount": balance, "currency": "INR", "payment_status": "initiated",
+        "status": "pending", "created_at": datetime.now(timezone.utc).isoformat()})
+    return {"order_id": order["id"], "amount": amount_paise, "currency": "INR",
+            "key_id": RAZORPAY_KEY_ID,
+            "clinic_name": clinic.get("name") or "Clinic"}
+
+
+class PublicInvoicePayVerify(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+@api_router.post("/public/invoice/{token}/pay/verify")
+async def public_invoice_pay_verify(token: str, payload: PublicInvoicePayVerify):
+    if not razorpay_client:
+        raise HTTPException(status_code=503, detail="Online payment is not enabled")
+    inv = await db.invoices.find_one({"share_token": token}, {"_id": 0})
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    txn = await db.payment_transactions.find_one(
+        {"session_id": payload.razorpay_order_id}, {"_id": 0})
+    if not txn or txn.get("provider") != "razorpay_invoice" or txn.get("invoice_id") != inv["invoice_id"]:
+        raise HTTPException(status_code=403, detail="Order does not belong to this invoice")
+    try:
+        razorpay_client.utility.verify_payment_signature({
+            "razorpay_order_id": payload.razorpay_order_id,
+            "razorpay_payment_id": payload.razorpay_payment_id,
+            "razorpay_signature": payload.razorpay_signature})
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid payment signature")
+    await claim_invoice_razorpay_payment(
+        payload.razorpay_order_id, payload.razorpay_payment_id, source="verify")
+    fresh = await db.invoices.find_one({"invoice_id": inv["invoice_id"]}, {"_id": 0})
+    return {"ok": True, "status": fresh.get("status"),
+            "balance_due": _invoice_balance_due(fresh)}
 
 # ----------------------- Razorpay Payments -----------------------
 @api_router.post("/payments/razorpay/order")
