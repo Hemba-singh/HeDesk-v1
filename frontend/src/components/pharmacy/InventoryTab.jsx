@@ -5,11 +5,12 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Badge } from "../ui/badge";
 import {
-  Search, Plus, Loader2, PackagePlus, Pencil, ChevronDown, ChevronRight, AlertTriangle, Pill,
+  Search, Plus, Loader2, PackagePlus, Pencil, ChevronDown, ChevronRight, AlertTriangle, Pill, FileSpreadsheet,
 } from "lucide-react";
 import { toast } from "sonner";
 import MedicineFormDialog from "./MedicineFormDialog";
 import ReceiveStockDialog from "./ReceiveStockDialog";
+import BulkImportDialog from "./BulkImportDialog";
 
 /** Catalogue + live batch stock. */
 export default function InventoryTab({ branchId, refreshKey, onStockChanged }) {
@@ -22,6 +23,7 @@ export default function InventoryTab({ branchId, refreshKey, onStockChanged }) {
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [showReceive, setShowReceive] = useState(false);
+  const [showImport, setShowImport] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -96,6 +98,9 @@ export default function InventoryTab({ branchId, refreshKey, onStockChanged }) {
             data-testid="inventory-low-filter"
           >
             <AlertTriangle className="w-4 h-4 mr-2" /> Low stock
+          </Button>
+          <Button variant="outline" className="h-11" onClick={() => setShowImport(true)} data-testid="bulk-import-btn">
+            <FileSpreadsheet className="w-4 h-4 mr-2" /> Bulk import
           </Button>
           <Button variant="outline" className="h-11" onClick={() => setShowReceive(true)} data-testid="receive-stock-btn">
             <PackagePlus className="w-4 h-4 mr-2" /> Receive stock
@@ -210,6 +215,7 @@ export default function InventoryTab({ branchId, refreshKey, onStockChanged }) {
         onSaved={afterChange}
       />
       <ReceiveStockDialog branchId={branchId} open={showReceive} onOpenChange={setShowReceive} onSaved={afterChange} />
+      <BulkImportDialog branchId={branchId} open={showImport} onOpenChange={setShowImport} onSaved={afterChange} />
     </div>
   );
 }

@@ -32,11 +32,17 @@ stored on the dispensation for reporting.
 """
 from core import *
 from datetime import datetime, timezone, timedelta, date
-from fastapi import HTTPException, Depends, Query
+from fastapi import HTTPException, Depends, Query, UploadFile, File, Form
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from pymongo import ReturnDocument
 from typing import Optional, List, Literal
 import uuid
+import csv
+import io
+import re
+import hashlib
+import calendar
 
 MEDICINE_FORMS = ["tablet", "capsule", "syrup", "injection", "ointment", "drops", "sachet", "other"]
 
@@ -1519,3 +1525,516 @@ async def pharmacy_summary(days: int = Query(30, le=365), branch_id: Optional[st
             for t in top
         ],
     }
+
+
+# ----------------------- bulk stock import (CSV / Excel) -----------------------
+# One row = one batch of one medicine received into one branch. Preview is
+# read-only; commit re-parses the same file (stateless) and either imports the
+# valid rows (mode=partial, default) or nothing at all when any row is invalid
+# (mode=atomic). Exact same file (sha256, per clinic+branch) cannot be
+# imported twice unless force=true, so a double upload never doubles stock.
+# Duplicate rows inside a file (same medicine+batch+expiry) are merged when
+# prices agree and flagged as errors when they conflict. An existing batch in
+# the branch is topped up, exactly like receiving stock manually.
+
+IMPORT_COLUMNS = [
+    "medicine_name", "generic_name", "form", "strength", "unit", "pack_size",
+    "loose_unit", "manufacturer", "hsn_code", "gst_pct", "schedule",
+    "rx_required", "reorder_level", "batch_number", "expiry_date", "quantity",
+    "quantity_unit", "cost_price", "mrp", "supplier_name",
+]
+IMPORT_REQUIRED = ["medicine_name", "batch_number", "expiry_date", "quantity", "mrp"]
+IMPORT_ALIASES = {
+    "name": "medicine_name", "medicine": "medicine_name", "item_name": "medicine_name",
+    "generic": "generic_name", "qty": "quantity", "stock": "quantity",
+    "expiry": "expiry_date", "exp_date": "expiry_date", "batch": "batch_number",
+    "batch_no": "batch_number", "cost": "cost_price", "purchase_price": "cost_price",
+    "selling_price": "mrp", "gst": "gst_pct", "gst_percent": "gst_pct",
+    "packsize": "pack_size", "units_per_pack": "pack_size",
+    "qty_unit": "quantity_unit", "supplier": "supplier_name",
+}
+IMPORT_EXAMPLES = [
+    ["Dolo 650", "Paracetamol", "tablet", "650 mg", "strip", 10, "tablet", "", "3004",
+     12, "", "no", 10, "DL2401", "2027-06-30", 100, "pack", 22, 30, ""],
+    ["Amoxicillin 500", "Amoxicillin", "capsule", "500 mg", "strip", 10, "capsule", "",
+     "2941", 12, "H", "yes", 10, "AM118", "2027-03-31", 50, "pack", 85, 110, ""],
+]
+IMPORT_MAX_BYTES = 5 * 1024 * 1024
+IMPORT_MAX_ROWS = 5000
+
+
+def _import_norm_header(h) -> str:
+    key = re.sub(r"[^a-z0-9]+", "_", str(h or "").strip().lower()).strip("_")
+    return IMPORT_ALIASES.get(key, key)
+
+
+def _import_num(value, field, errors, *, required=False, default=None, gt=None, gte=None):
+    if value is None or (isinstance(value, str) and not value.strip()):
+        if required:
+            errors.append(f"Missing '{field}'")
+        return default
+    try:
+        n = float(str(value).replace(",", "").replace("₹", "").strip())
+    except (TypeError, ValueError):
+        errors.append(f"'{field}' must be a number")
+        return default
+    if gt is not None and not n > gt:
+        errors.append(f"'{field}' must be greater than {gt}")
+    if gte is not None and not n >= gte:
+        errors.append(f"'{field}' must be at least {gte}")
+    return n
+
+
+def _import_expiry(value, errors):
+    """Accept YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY, MM/YYYY (→ month end) and
+    native Excel dates. Returns ISO date string or None."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        errors.append("Missing 'expiry_date'")
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%d %b %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            pass
+    m = re.fullmatch(r"(\d{1,2})[/-](\d{4})", text)  # MM/YYYY → last day of month
+    if m and 1 <= int(m.group(1)) <= 12:
+        y, mo = int(m.group(2)), int(m.group(1))
+        return date(y, mo, calendar.monthrange(y, mo)[1]).isoformat()
+    errors.append("'expiry_date' must be YYYY-MM-DD (or DD/MM/YYYY / MM/YYYY)")
+    return None
+
+
+def _validate_import_row(raw: dict, idx: int, today: str) -> dict:
+    """Pure validation/normalisation of one spreadsheet row (row = idx+2 in
+    the sheet, after the header). No DB access — safe to unit-test."""
+    row = {_import_norm_header(k): v for k, v in raw.items() if k is not None}
+    errors, warnings = [], []
+    name = str(row.get("medicine_name") or "").strip()
+    if not name:
+        errors.append("Missing 'medicine_name'")
+    batch_number = str(row.get("batch_number") or "").strip()
+    if not batch_number:
+        errors.append("Missing 'batch_number'")
+    expiry = _import_expiry(row.get("expiry_date"), errors)
+    if expiry and expiry < today:
+        errors.append(f"Expiry {expiry} is in the past — expired stock is not imported")
+    form = str(row.get("form") or "tablet").strip().lower() or "tablet"
+    if form not in MEDICINE_FORMS:
+        errors.append(f"'form' must be one of {', '.join(MEDICINE_FORMS)}")
+    schedule = re.sub(r"(?i)^schedule\s*", "", str(row.get("schedule") or "").strip()).upper()
+    if schedule in ("-", "NONE", "OTC"):
+        schedule = ""
+    if schedule not in ("", "H", "H1", "X"):
+        errors.append("'schedule' must be blank, H, H1 or X")
+    rx_raw = str(row.get("rx_required") or "").strip().lower()
+    if rx_raw in ("yes", "y", "true", "1"):
+        rx_required = True
+    elif rx_raw in ("", "no", "n", "false", "0"):
+        rx_required = schedule in ("H", "H1", "X")
+    else:
+        errors.append("'rx_required' must be yes or no")
+        rx_required = False
+    quantity = _import_num(row.get("quantity"), "quantity", errors, required=True, gt=0)
+    quantity_unit = str(row.get("quantity_unit") or "pack").strip().lower() or "pack"
+    if quantity_unit not in ("pack", "loose"):
+        errors.append("'quantity_unit' must be pack or loose")
+        quantity_unit = "pack"
+    pack_size = _import_num(row.get("pack_size"), "pack_size", errors, default=1, gt=0)
+    if quantity_unit == "loose" and (pack_size or 1) <= 1:
+        errors.append("Loose quantity needs pack_size > 1 (loose units per pack)")
+    mrp = _import_num(row.get("mrp"), "mrp", errors, required=True, gt=0)
+    cost = _import_num(row.get("cost_price"), "cost_price", errors, default=0, gte=0)
+    if mrp and cost and cost > mrp:
+        warnings.append("Cost price is higher than MRP")
+    gst = _import_num(row.get("gst_pct"), "gst_pct", errors, default=12, gte=0)
+    if gst is not None and gst > 28:
+        errors.append("'gst_pct' cannot exceed 28")
+    reorder = _import_num(row.get("reorder_level"), "reorder_level", errors, default=10, gte=0)
+    pack_qty = None
+    if quantity:
+        pack_qty = round(quantity / pack_size, 4) if quantity_unit == "loose" else float(quantity)
+    return {
+        "row": idx + 2, "errors": errors, "warnings": warnings,
+        "medicine_name": name[:120],
+        "generic_name": str(row.get("generic_name") or "").strip()[:120],
+        "form": form, "strength": str(row.get("strength") or "").strip()[:60],
+        "unit": str(row.get("unit") or "unit").strip()[:30] or "unit",
+        "pack_size": pack_size or 1,
+        "loose_unit": str(row.get("loose_unit") or "").strip()[:30],
+        "manufacturer": str(row.get("manufacturer") or "").strip()[:120],
+        "hsn_code": str(row.get("hsn_code") or "").strip()[:20],
+        "gst_pct": gst if gst is not None else 12, "schedule": schedule,
+        "rx_required": rx_required, "reorder_level": reorder if reorder is not None else 10,
+        "batch_number": batch_number[:60], "expiry_date": expiry,
+        "quantity": quantity, "quantity_unit": quantity_unit, "pack_qty": pack_qty,
+        "cost_price": cost or 0, "mrp": mrp,
+        "supplier_name": str(row.get("supplier_name") or "").strip()[:120],
+    }
+
+
+def _dedupe_import_rows(rows: List[dict]) -> List[dict]:
+    """Merge in-file duplicates (same medicine+strength+batch+expiry) when
+    prices agree; conflicting duplicates become errors. Returns kept rows."""
+    seen, kept = {}, []
+    for r in rows:
+        if r["errors"]:
+            kept.append(r)
+            continue
+        key = (r["medicine_name"].lower(), r["strength"].lower(),
+               r["batch_number"].lower(), r["expiry_date"])
+        first = seen.get(key)
+        if first is None:
+            seen[key] = r
+            kept.append(r)
+        elif first["mrp"] == r["mrp"] and first["cost_price"] == r["cost_price"]:
+            first["pack_qty"] = round(first["pack_qty"] + r["pack_qty"], 4)
+            first["quantity"] = round((first["quantity"] or 0) + (r["quantity"] or 0), 4) \
+                if first["quantity_unit"] == r["quantity_unit"] else first["quantity"]
+            first["warnings"].append(f"Row {r['row']} is the same batch — quantities merged")
+            first["merged_rows"] = first.get("merged_rows", []) + [r["row"]]
+        else:
+            r["errors"].append(
+                f"Duplicate of row {first['row']} (same batch) with different MRP/cost — fix or remove")
+            kept.append(r)
+    return kept
+
+
+def _parse_import_file(filename: str, raw: bytes) -> List[dict]:
+    """CSV or .xlsx (first sheet) → list of raw row dicts. Blank rows skipped."""
+    name = (filename or "").lower()
+    if name.endswith((".xlsx", ".xlsm")) or raw[:2] == b"PK":
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            raise HTTPException(status_code=500,
+                                detail="Excel support is not installed on the server — upload CSV instead")
+        try:
+            wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            ws = wb.active
+            rows_iter = ws.iter_rows(values_only=True)
+            header = next(rows_iter, None)
+            if not header or not any(h is not None and str(h).strip() for h in header):
+                raise HTTPException(status_code=400, detail="Excel file is empty or missing headers")
+            out = []
+            for values in rows_iter:
+                if values is None or all(v is None or str(v).strip() == "" for v in values):
+                    continue
+                out.append({h: v for h, v in zip(header, values) if h is not None})
+            wb.close()
+            return out
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=400, detail="Could not read this Excel file — save as .xlsx or CSV and retry")
+    if name.endswith(".xls"):
+        raise HTTPException(status_code=400, detail="Old .xls format is not supported — save as .xlsx or CSV")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1", errors="replace")
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames or not any((h or "").strip() for h in reader.fieldnames):
+        raise HTTPException(status_code=400, detail="CSV is empty or missing headers")
+    return [r for r in reader
+            if any(v is not None and str(v).strip() != "" for v in r.values())]
+
+
+async def _import_plan(clinic_id: str, branch_id: str, filename: str, raw: bytes):
+    """Parse + validate + match against catalogue/batches. Read-only; shared
+    by preview and commit so what was previewed is what gets imported."""
+    if len(raw) > IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="File too large (max 5 MB)")
+    raw_rows = _parse_import_file(filename, raw)
+    if not raw_rows:
+        raise HTTPException(status_code=400, detail="No data rows found below the header")
+    if len(raw_rows) > IMPORT_MAX_ROWS:
+        raise HTTPException(status_code=413,
+                            detail=f"Too many rows (max {IMPORT_MAX_ROWS}). Split your file.")
+    headers = {_import_norm_header(k) for k in raw_rows[0].keys()}
+    missing = [c for c in IMPORT_REQUIRED if c not in headers]
+    if missing:
+        raise HTTPException(status_code=400,
+                            detail=f"Missing required column(s): {', '.join(missing)}. Download the template.")
+    rows = _dedupe_import_rows(
+        [_validate_import_row(r, i, _today()) for i, r in enumerate(raw_rows)])
+
+    meds = await db.clinic_medicines.find(
+        {"clinic_id": clinic_id}, {"_id": 0}).to_list(5000)
+    med_by_key = {(m["name"].strip().lower(), (m.get("strength") or "").strip().lower()): m
+                  for m in meds}
+    bfrag = await _branch_fragment(clinic_id, branch_id)
+    for r in rows:
+        med = med_by_key.get((r["medicine_name"].lower(), r["strength"].lower()))
+        r["medicine_id"] = med["medicine_id"] if med else None
+        r["action"] = "error" if r["errors"] else ("match_medicine" if med else "create_medicine")
+        r["batch_action"] = None
+        if med and not r["errors"]:
+            if med.get("is_active") is False:
+                r["warnings"].append("Medicine is inactive — it will be reactivated")
+            existing = await db.medicine_batches.find_one(_with_branch({
+                "clinic_id": clinic_id, "medicine_id": med["medicine_id"],
+                "batch_number": r["batch_number"], "expiry_date": r["expiry_date"],
+            }, bfrag), {"_id": 0})
+            if existing:
+                r["batch_action"] = "top_up_existing_batch"
+                r["existing_qty"] = float(existing.get("qty_available") or 0)
+                if float(existing.get("mrp") or 0) != float(r["mrp"]):
+                    r["warnings"].append("Existing batch MRP will be updated to the file MRP")
+            else:
+                r["batch_action"] = "new_batch"
+        elif not r["errors"]:
+            r["batch_action"] = "new_batch"
+    summary = {
+        "total_rows": len(raw_rows), "rows_after_dedupe": len(rows),
+        "valid": sum(1 for r in rows if not r["errors"]),
+        "errors": sum(1 for r in rows if r["errors"]),
+        "warnings": sum(1 for r in rows if r["warnings"]),
+        "new_medicines": len({(r["medicine_name"].lower(), r["strength"].lower())
+                              for r in rows if not r["errors"] and not r["medicine_id"]}),
+        "new_batches": sum(1 for r in rows if r["batch_action"] == "new_batch"),
+        "top_ups": sum(1 for r in rows if r["batch_action"] == "top_up_existing_batch"),
+        "total_pack_qty": round(sum(r["pack_qty"] or 0 for r in rows if not r["errors"]), 4),
+        "total_cost_value": round(sum((r["pack_qty"] or 0) * (r["cost_price"] or 0)
+                                      for r in rows if not r["errors"]), 2),
+    }
+    return rows, summary
+
+
+@api_router.get("/pharmacy/stock/import/template")
+async def pharmacy_import_template(format: str = Query("csv"),
+                                   user: dict = Depends(require_pharmacy_access)):
+    if format == "xlsx":
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill
+            from openpyxl.utils import get_column_letter
+        except ImportError:
+            raise HTTPException(status_code=500,
+                                detail="Excel support is not installed on the server — download the CSV template")
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Pharmacy stock"
+        ws.append(IMPORT_COLUMNS)
+        for ex in IMPORT_EXAMPLES:
+            ws.append(ex)
+        for col, name in enumerate(IMPORT_COLUMNS, start=1):
+            cell = ws.cell(row=1, column=col)
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="2563EB")
+            ws.column_dimensions[get_column_letter(col)].width = max(13, len(name) + 2)
+        ws.freeze_panes = "A2"
+        help_ws = wb.create_sheet("How to fill")
+        for line in [
+            "One row = one batch received into the selected branch.",
+            "Required: medicine_name, batch_number, expiry_date, quantity, mrp.",
+            "quantity is in packs (strips/bottles) unless quantity_unit = loose.",
+            "Loose example: quantity 60, quantity_unit loose, pack_size 10 = 6 strips.",
+            "expiry_date: YYYY-MM-DD (DD/MM/YYYY and MM/YYYY also accepted).",
+            "schedule: blank, H, H1 or X. Schedule H/H1/X cannot be sold OTC.",
+            "Delete the two example rows before importing.",
+            "Uploading the exact same file twice will not double your stock.",
+        ]:
+            help_ws.append([line])
+        help_ws.column_dimensions["A"].width = 90
+        buf = io.BytesIO()
+        wb.save(buf)
+        return Response(content=buf.getvalue(),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition":
+                                 'attachment; filename="hedesk-pharmacy-stock-template.xlsx"'})
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(IMPORT_COLUMNS)
+    writer.writerows(IMPORT_EXAMPLES)
+    return Response(content=buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition":
+                             'attachment; filename="hedesk-pharmacy-stock-template.csv"'})
+
+
+@api_router.post("/pharmacy/stock/import/preview")
+async def pharmacy_import_preview(file: UploadFile = File(...),
+                                  branch_id: Optional[str] = Form(None),
+                                  user: dict = Depends(require_pharmacy_access)):
+    clinic_id = user["clinic_id"]
+    branch = await _resolve_branch(clinic_id, branch_id)
+    raw = await file.read()
+    rows, summary = await _import_plan(clinic_id, branch, file.filename or "", raw)
+    file_hash = hashlib.sha256(raw).hexdigest()
+    prior = await db.pharmacy_stock_imports.find_one(
+        {"clinic_id": clinic_id, "branch_id": branch, "file_hash": file_hash,
+         "status": "completed"}, {"_id": 0, "import_id": 1, "created_at": 1})
+    return {"branch_id": branch, "file_hash": file_hash,
+            "duplicate_file": bool(prior),
+            "duplicate_of": prior.get("import_id") if prior else None,
+            "summary": summary, "rows": rows[:500], "total_rows": len(rows)}
+
+
+@api_router.post("/pharmacy/stock/import")
+async def pharmacy_import_commit(file: UploadFile = File(...),
+                                 branch_id: Optional[str] = Form(None),
+                                 mode: Literal["partial", "atomic"] = Form("partial"),
+                                 force: bool = Form(False),
+                                 user: dict = Depends(require_pharmacy_access)):
+    clinic_id = user["clinic_id"]
+    branch = await _resolve_branch(clinic_id, branch_id)
+    raw = await file.read()
+    file_hash = hashlib.sha256(raw).hexdigest()
+    if not force:
+        prior = await db.pharmacy_stock_imports.find_one(
+            {"clinic_id": clinic_id, "branch_id": branch, "file_hash": file_hash,
+             "status": "completed"}, {"_id": 0, "import_id": 1})
+        if prior:
+            raise HTTPException(status_code=409, detail=(
+                "This exact file was already imported into this branch — stock was "
+                "not doubled. Tick 'import again anyway' only if this is a new delivery."))
+    rows, summary = await _import_plan(clinic_id, branch, file.filename or "", raw)
+    if mode == "atomic" and summary["errors"]:
+        return {"ok": False, "mode": mode, "branch_id": branch, "summary": summary,
+                "imported": 0, "failed": summary["errors"],
+                "detail": "Atomic mode: nothing was imported because some rows have errors.",
+                "rows": rows[:500]}
+    if not summary["valid"]:
+        raise HTTPException(status_code=400, detail="No valid rows to import — fix the errors and retry")
+
+    import_id = f"imp_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    bfrag = await _branch_fragment(clinic_id, branch)
+    med_cache, supplier_cache = {}, {}
+    report, imported, failed = [], 0, 0
+    # Compensating rollback data for atomic mode write failures.
+    created_meds, created_batches, topped_up = [], [], []
+
+    async def _rollback_import():
+        for batch_id, qty in topped_up:
+            await db.medicine_batches.update_one(
+                {"batch_id": batch_id, "clinic_id": clinic_id},
+                {"$inc": {"qty_available": -qty, "qty_received": -qty}})
+        for batch_id in created_batches:
+            await db.medicine_batches.delete_one(
+                {"batch_id": batch_id, "clinic_id": clinic_id})
+        for med_id in created_meds:
+            await db.clinic_medicines.delete_one(
+                {"medicine_id": med_id, "clinic_id": clinic_id})
+
+    for r in rows:
+        if r["errors"]:
+            failed += 1
+            report.append({**r, "result": "failed"})
+            continue
+        try:
+            key = (r["medicine_name"].lower(), r["strength"].lower())
+            med = med_cache.get(key)
+            if med is None and r["medicine_id"]:
+                med = await _medicine(clinic_id, r["medicine_id"])
+            if med is None:
+                med = {
+                    "medicine_id": f"med_{uuid.uuid4().hex[:12]}", "clinic_id": clinic_id,
+                    "name": r["medicine_name"], "generic_name": r["generic_name"],
+                    "form": r["form"], "strength": r["strength"], "unit": r["unit"],
+                    "manufacturer": r["manufacturer"], "hsn_code": r["hsn_code"],
+                    "gst_pct": r["gst_pct"], "reorder_level": r["reorder_level"],
+                    "default_mrp": r["mrp"], "notes": "", "pack_size": r["pack_size"],
+                    "loose_unit": r["loose_unit"], "schedule": r["schedule"],
+                    "rx_required": r["rx_required"], "is_active": True,
+                    "created_at": now_iso, "created_by": user.get("user_id"),
+                }
+                await db.clinic_medicines.insert_one(dict(med))
+                created_meds.append(med["medicine_id"])
+            else:
+                # Refresh catalogue facts the file explicitly carries; never
+                # blank out existing values with empty cells.
+                updates = {"is_active": True}
+                for field in ("generic_name", "manufacturer", "hsn_code", "loose_unit"):
+                    if r[field]:
+                        updates[field] = r[field]
+                if r["pack_size"] and float(r["pack_size"]) != _pack_size(med):
+                    updates["pack_size"] = r["pack_size"]
+                if r["schedule"]:
+                    updates["schedule"] = r["schedule"]
+                    updates["rx_required"] = True
+                await db.clinic_medicines.update_one(
+                    {"medicine_id": med["medicine_id"], "clinic_id": clinic_id},
+                    {"$set": updates})
+                med = {**med, **updates}
+            med_cache[key] = med
+
+            supplier_id = None
+            if r["supplier_name"]:
+                skey = r["supplier_name"].lower()
+                if skey not in supplier_cache:
+                    sup = await db.pharmacy_suppliers.find_one(
+                        {"clinic_id": clinic_id,
+                         "name": {"$regex": f"^{re.escape(r['supplier_name'])}$", "$options": "i"}},
+                        {"_id": 0})
+                    if not sup:
+                        sup = {"supplier_id": f"sup_{uuid.uuid4().hex[:12]}",
+                               "clinic_id": clinic_id, "name": r["supplier_name"],
+                               "phone": "", "email": "", "gstin": "", "address": "",
+                               "notes": "", "is_active": True, "created_at": now_iso}
+                        await db.pharmacy_suppliers.insert_one(dict(sup))
+                    supplier_cache[skey] = sup
+                supplier_id = supplier_cache[skey]["supplier_id"]
+
+            existing = await db.medicine_batches.find_one(_with_branch({
+                "clinic_id": clinic_id, "medicine_id": med["medicine_id"],
+                "batch_number": r["batch_number"], "expiry_date": r["expiry_date"],
+            }, bfrag), {"_id": 0})
+            if existing:
+                batch = await db.medicine_batches.find_one_and_update(
+                    {"batch_id": existing["batch_id"], "clinic_id": clinic_id},
+                    {"$inc": {"qty_available": r["pack_qty"], "qty_received": r["pack_qty"]},
+                     "$set": {"mrp": r["mrp"], "cost_price": r["cost_price"],
+                              "branch_id": branch, "updated_at": now_iso}},
+                    projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+                batch_id, balance = batch["batch_id"], float(batch["qty_available"])
+                topped_up.append((batch_id, r["pack_qty"]))
+                result = "topped_up"
+            else:
+                batch_id = f"bat_{uuid.uuid4().hex[:12]}"
+                await db.medicine_batches.insert_one({
+                    "batch_id": batch_id, "clinic_id": clinic_id, "branch_id": branch,
+                    "medicine_id": med["medicine_id"], "medicine_name": med["name"],
+                    "batch_number": r["batch_number"], "expiry_date": r["expiry_date"],
+                    "qty_received": r["pack_qty"], "qty_available": r["pack_qty"],
+                    "cost_price": r["cost_price"], "mrp": r["mrp"],
+                    "supplier_id": supplier_id, "supplier_name": r["supplier_name"] or None,
+                    "purchase_id": None, "import_id": import_id, "received_at": now_iso,
+                })
+                created_batches.append(batch_id)
+                balance, result = float(r["pack_qty"]), "imported"
+            await _ledger(user, medicine_id=med["medicine_id"], batch_id=batch_id,
+                          txn_type="purchase_in", qty_delta=r["pack_qty"],
+                          ref_type="bulk_import", ref_id=import_id,
+                          balance_after=balance, branch_id=branch,
+                          meta={"batch_number": r["batch_number"], "row": r["row"],
+                                "quantity": r["quantity"], "quantity_unit": r["quantity_unit"]})
+            imported += 1
+            report.append({**r, "medicine_id": med["medicine_id"], "batch_id": batch_id,
+                           "result": result, "balance_after": balance})
+        except Exception as exc:  # per-row failure: partial keeps going
+            failed += 1
+            report.append({**r, "result": "failed", "errors": r["errors"] + [str(exc)]})
+            if mode == "atomic":
+                await _rollback_import()
+                return {"ok": False, "mode": mode, "branch_id": branch,
+                        "summary": summary, "imported": 0, "failed": failed,
+                        "detail": "Atomic mode: a write failed, so the whole import was rolled back.",
+                        "rows": report[:500]}
+
+    doc = {"import_id": import_id, "clinic_id": clinic_id, "branch_id": branch,
+           "file_name": file.filename or "", "file_hash": file_hash, "mode": mode,
+           "status": "completed", "summary": summary, "imported": imported,
+           "failed": failed, "created_by": user.get("user_id"),
+           "created_by_name": user.get("name"), "created_at": now_iso}
+    await db.pharmacy_stock_imports.insert_one(dict(doc))
+    await log_audit(user, "pharmacy.stock_bulk_imported", "stock_import", import_id,
+                    {"branch_id": branch, "imported": imported, "failed": failed,
+                     "mode": mode, "file_name": doc["file_name"]})
+    return {"ok": True, "import_id": import_id, "mode": mode, "branch_id": branch,
+            "summary": summary, "imported": imported, "failed": failed,
+            "rows": report[:500]}
