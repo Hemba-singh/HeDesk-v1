@@ -69,7 +69,7 @@ async def create_patient(payload: PatientCreate, allow_duplicate: bool = False,
     }
     await db.patients.insert_one(doc)
     doc.pop("_id", None)
-    mask_patient_aadhaar(doc)
+    reveal_patient_aadhaar(doc, user)  # entry response: full for authorized staff
     await log_audit(user, "patient.register", "patient", patient_id, {"uhid": doc["uhid"]})
     return doc
 
@@ -110,7 +110,7 @@ async def get_patient(patient_id: str, user: dict = Depends(get_current_user)):
     prescriptions = await db.prescriptions.find(
         {"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
     ).sort("created_at", -1).to_list(200)
-    return {"patient": mask_patient_aadhaar(p), "visits": visits, "prescriptions": prescriptions}
+    return {"patient": reveal_patient_aadhaar(p, user), "visits": visits, "prescriptions": prescriptions}
 
 @api_router.put("/patients/{patient_id}")
 async def update_patient(patient_id: str, payload: PatientUpdate,
@@ -129,7 +129,7 @@ async def update_patient(patient_id: str, payload: PatientUpdate,
         raise HTTPException(status_code=404, detail="Patient not found")
     await log_audit(user, "patient.update", "patient", patient_id, {"fields": sorted(updates.keys())})
     p = await db.patients.find_one({"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
-    return mask_patient_aadhaar(p)
+    return reveal_patient_aadhaar(p, user)
 
 @api_router.delete("/patients/{patient_id}")
 async def delete_patient(patient_id: str, user: dict = Depends(get_current_user)):

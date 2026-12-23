@@ -499,6 +499,7 @@ function JourneyTab({ go, initialPatientId, onPatient }) {
               <div className="text-sm text-slate-500 mt-0.5">
                 {[p.age ? `${p.age} yrs` : "", p.gender ? title(p.gender) : "", p.phone || "",
                   p.abha_id ? `ABHA ${p.abha_id}` : "",
+                  p.aadhar_number ? `Aadhaar ${String(p.aadhar_number).replace(/(\d{4})(?=\d)/g, "$1 ")}` : "",
                   p.attendant_name ? `Attendant: ${p.attendant_name}` : ""].filter(Boolean).join(" · ")}
               </div>
               {p.allergies && (
@@ -1208,6 +1209,9 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
               {result.patient?.uhid && (
                 <div className="text-2xl font-bold text-blue-700">UHID {result.patient.uhid}</div>
               )}
+              {result.patient?.aadhar_number && (
+                <div className="text-slate-600">Aadhaar {String(result.patient.aadhar_number).replace(/(\d{4})(?=\d)/g, "$1 ")}</div>
+              )}
               <div className="text-slate-600">
                 {result.token
                   ? <>Token <strong>{result.token.token_number ?? result.token.token ?? ""}</strong>
@@ -1282,7 +1286,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
                 <span className="text-slate-500 font-normal">
                   {emr.patient.uhid ? ` · UHID ${emr.patient.uhid}` : ""}
                   {emr.patient.abha_id ? ` · ABHA ${emr.patient.abha_id}` : ""}
-                  {emr.patient.aadhar_number ? ` · Aadhaar ${emr.patient.aadhar_number}` : ""}
+                  {emr.patient.aadhar_number ? ` · Aadhaar ${String(emr.patient.aadhar_number).replace(/(\d{4})(?=\d)/g, "$1 ")}` : ""}
                   {emr.patient.phone ? ` · ${emr.patient.phone}` : ""}
                 </span>
               </div>

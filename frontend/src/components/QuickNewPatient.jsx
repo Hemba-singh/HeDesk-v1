@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, Loader2, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatApiErrorDetail } from "../lib/api";
-import { aadhaarDigits, aadhaarError, formatAadhaarInput, maskedAadhaar } from "../lib/aadhaar";
+import { aadhaarDigits, aadhaarError, formatAadhaarInput, displayAadhaar } from "../lib/aadhaar";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -173,7 +173,7 @@ export default function QuickNewPatient({ open, mode = "clinic", onClose, onSave
               <Input value={form.aadhar_number} inputMode="numeric" autoComplete="off"
                 onChange={(e) => setForm((f) => ({ ...f, aadhar_number: formatAadhaarInput(e.target.value) }))}
                 placeholder="1234 5678 9012" data-testid="quick-patient-aadhaar" />
-              <span className="mt-1 block text-xs text-slate-400">Stored securely, shown masked (XXXX XXXX 1234).</span>
+              <span className="mt-1 block text-xs text-slate-400">Stored securely; full number shown to authorized staff only.</span>
             </label>
             {dup && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3"
@@ -226,7 +226,7 @@ export default function QuickNewPatient({ open, mode = "clinic", onClose, onSave
                     {result.token.department ? ` · ${result.token.department}` : ""}</span>
                 )}
                 {patient?.phone && <span>{patient.phone}</span>}
-                {maskedAadhaar(patient) && <span>Aadhaar {maskedAadhaar(patient)}</span>}
+                {displayAadhaar(patient) && <span>Aadhaar {displayAadhaar(patient)}</span>}
               </div>
             </div>
             <div>

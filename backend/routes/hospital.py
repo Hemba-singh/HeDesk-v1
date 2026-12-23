@@ -1078,7 +1078,7 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
             _tpl=(await _hospital_settings(cid))["whatsapp"]["templates"]["token"] \
                 .replace("{token}",str(seq)).replace("{department}",dept)
             await _whatsapp_notify(user,patient,"token",_tpl,token["token_id"])
-    return {"patient":mask_patient_aadhaar(dict(patient)),"token":token,"is_new_patient":is_new_patient,"duplicate_reused":duplicate_reused}
+    return {"patient":reveal_patient_aadhaar(dict(patient),user),"token":token,"is_new_patient":is_new_patient,"duplicate_reused":duplicate_reused}
 
 @api_router.get("/hospital/tokens")
 async def list_tokens(status:Optional[str]=Query(None), user:dict=Depends(require_module_read("front_office"))):
@@ -1128,7 +1128,7 @@ async def patient_emr(patient_id:str, user:dict=Depends(require_module_read("opd
         {"clinic_id":cid,"admission_id":{"$in":adm_ids}},{"_id":0}).sort("created_at",-1).to_list(200) if adm_ids else []
     prescriptions=await rows("prescriptions"); invoices=await rows("invoices")
     for row in prescriptions+invoices: row.pop("share_token",None)
-    return {"patient":mask_patient_aadhaar(dict(patient)),"visits":await rows("visits"),"prescriptions":prescriptions,
+    return {"patient":reveal_patient_aadhaar(dict(patient),user),"visits":await rows("visits"),"prescriptions":prescriptions,
             "admissions":admissions,"lab_orders":await rows("hospital_lab_orders"),
             "radiology_orders":await rows("hospital_radiology_orders"),
             "vitals":await rows("hospital_vitals"),"consultations":await rows("hospital_consultations"),
@@ -2320,7 +2320,8 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
     readable = await _readable_modules(user)
     can_clinical = bool({"opd", "nursing"} & readable)
     if not ({"opd", "front_office"} & readable):
-        for key in ("allergies", "abha_id", "aadhar_number", "aadhar_last4", "address", "email"):
+        for key in ("allergies", "abha_id", "aadhar_number", "aadhar_last4",
+                    "aadhar_hash", "aadhar_enc", "address", "email"):
             patient.pop(key, None)
 
     async def rows(coll, query=None, sort="created_at", limit=200):
@@ -2533,7 +2534,7 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
         "balance_due": round(sum(max(0, b.get("balance") or 0) for b in bills), 2)
                        if can_bill else None,
     }
-    return {"patient": mask_patient_aadhaar(dict(patient)), "status": status, "can_see_billing": can_bill,
+    return {"patient": reveal_patient_aadhaar(dict(patient), user), "status": status, "can_see_billing": can_bill,
             "open_items": open_items, "bills": bills,
             "standalone_bills": standalone_bills, "invoices": invoices,
             "timeline": timeline[:200],

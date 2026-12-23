@@ -1,6 +1,7 @@
-// Aadhaar helpers — optional patient ID. Only the masked form
-// ("XXXX XXXX 1234") ever comes back from the API; the full number is
-// hashed server-side and never displayed or logged.
+// Aadhaar helpers — optional patient ID. Authorized staff (admin, doctor,
+// receptionist, nurse) see the full number in the patient record and
+// entry/edit forms; lists/search return it masked. It is encrypted at
+// rest server-side and never logged.
 
 export const aadhaarDigits = (s) => String(s || "").replace(/\D/g, "").slice(0, 12);
 
@@ -15,12 +16,14 @@ export const aadhaarError = (s) => {
   return d.length === 12 ? "" : "Aadhaar must be 12 digits";
 };
 
-// Masked display from an API patient doc (aadhar_number is already masked;
-// fall back to last4 for older payloads). "" when none on file.
-export const maskedAadhaar = (patient) => {
+// Display value from an API patient doc: full formatted number when the
+// API revealed it (authorized staff), otherwise the masked form.
+export const displayAadhaar = (patient) => {
   if (!patient) return "";
   const raw = String(patient.aadhar_number || "");
+  const digits = raw.replace(/\D/g, "");
+  if (!raw.includes("X") && digits.length === 12) return formatAadhaarInput(digits);
   if (raw.includes("X")) return raw;
-  const last4 = String(patient.aadhar_last4 || raw.replace(/\D/g, "").slice(-4) || "");
+  const last4 = String(patient.aadhar_last4 || digits.slice(-4) || "");
   return last4.length === 4 ? `XXXX XXXX ${last4}` : "";
 };

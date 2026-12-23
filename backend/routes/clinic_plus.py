@@ -1235,7 +1235,7 @@ async def doctor_context(patient_id: str, user: dict = Depends(get_current_user)
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
     # Never leak identity documents into the consult screen payload.
-    for field in ("aadhar_number", "aadhar_last4", "aadhar_hash"):
+    for field in ("aadhar_number", "aadhar_last4", "aadhar_hash", "aadhar_enc"):
         patient.pop(field, None)
 
     last_visit = await db.visits.find_one(

@@ -667,9 +667,13 @@ class AttachmentRef(BaseModel):
 
 
 # ----------------------- Aadhaar (patient ID) -----------------------
-# Stored as HMAC hash + last 4 only — never plaintext. aadhar_number in the
-# DB/API always holds the masked form "XXXX XXXX 1234" (legacy rows may still
-# hold plaintext; mask_patient_aadhaar hides it on every read path).
+# Full number is Fernet-encrypted at rest (aadhar_enc) + HMAC hash/last4 for
+# search; aadhar_number in the DB holds only the masked form. Authorized
+# staff (admin/doctor/receptionist/nurse) see the full number in the patient
+# record and entry/edit forms via reveal_patient_aadhaar; lists, search
+# results, documents and logs never carry it. Set AADHAAR_ENCRYPTION_KEY
+# (Fernet key) in production so JWT_SECRET rotation cannot orphan records;
+# otherwise the key is derived from AADHAAR_HASH_SECRET / JWT_SECRET.
 _AADHAAR_KEY = hashlib.sha256(
     ("hedesk-aadhaar-v1:" + (os.environ.get("AADHAAR_HASH_SECRET") or JWT_SECRET)).encode()
 ).digest()
@@ -695,6 +699,15 @@ def aadhaar_hash(digits: str) -> str:
 def masked_aadhaar(last4: str) -> str:
     return f"XXXX XXXX {last4}" if last4 else ""
 
+def _aadhaar_fernet():
+    from cryptography.fernet import Fernet
+    import base64
+    env_key = os.environ.get("AADHAAR_ENCRYPTION_KEY", "").strip()
+    if env_key:
+        return Fernet(env_key.encode())
+    derived = hashlib.sha256(b"hedesk-aadhaar-enc-v1:" + _AADHAAR_KEY).digest()
+    return Fernet(base64.urlsafe_b64encode(derived))
+
 def aadhaar_storage_fields(value) -> dict:
     """DB fields for a submitted Aadhaar. {} = leave existing value alone
     (masked placeholder); empty string clears it."""
@@ -702,9 +715,42 @@ def aadhaar_storage_fields(value) -> dict:
     if digits is None:
         return {}
     if not digits:
-        return {"aadhar_number": "", "aadhar_hash": "", "aadhar_last4": ""}
+        return {"aadhar_number": "", "aadhar_hash": "", "aadhar_last4": "",
+                "aadhar_enc": ""}
     return {"aadhar_number": masked_aadhaar(digits[-4:]),
-            "aadhar_hash": aadhaar_hash(digits), "aadhar_last4": digits[-4:]}
+            "aadhar_hash": aadhaar_hash(digits), "aadhar_last4": digits[-4:],
+            "aadhar_enc": _aadhaar_fernet().encrypt(digits.encode()).decode()}
+
+AADHAAR_VIEW_ROLES = ("admin", "doctor", "receptionist", "reception",
+                      "nurse", "super_admin")
+
+def can_view_aadhaar(user) -> bool:
+    return str((user or {}).get("role") or "").strip().lower() in AADHAAR_VIEW_ROLES
+
+def reveal_patient_aadhaar(doc, user=None):
+    """Patient record/entry view: full Aadhaar for authorized staff only;
+    everyone else gets the masked form. Hash/enc never leave the API."""
+    if not isinstance(doc, dict):
+        return doc
+    if user is not None and not can_view_aadhaar(user):
+        return mask_patient_aadhaar(doc)
+    enc = doc.pop("aadhar_enc", None)
+    doc.pop("aadhar_hash", None)
+    full = ""
+    if enc:
+        try:
+            full = _aadhaar_fernet().decrypt(str(enc).encode()).decode()
+        except Exception:
+            full = ""  # key rotated/unreadable -> fall back to masked
+    if not full:  # legacy plaintext row
+        digits = re.sub(r"\D", "", str(doc.get("aadhar_number") or ""))
+        full = digits if len(digits) == 12 else ""
+    if full:
+        doc["aadhar_number"] = full
+        doc["aadhar_last4"] = full[-4:]
+    else:
+        mask_patient_aadhaar(doc)
+    return doc
 
 def mask_patient_aadhaar(doc):
     """Strip hash + hide any legacy plaintext before a patient doc leaves
@@ -712,6 +758,7 @@ def mask_patient_aadhaar(doc):
     if not isinstance(doc, dict):
         return doc
     doc.pop("aadhar_hash", None)
+    doc.pop("aadhar_enc", None)
     last4 = str(doc.get("aadhar_last4") or "")
     raw = str(doc.get("aadhar_number") or "")
     if not last4:

@@ -34,7 +34,7 @@ import QuickBillDialog from "../components/QuickBillDialog";
 import FollowUpDialog from "../components/FollowUpDialog";
 import PatientTypeahead, { searchPatients } from "../components/PatientTypeahead";
 import { getSelectedBranchId } from "../components/BranchSwitcher";
-import { aadhaarDigits, aadhaarError, formatAadhaarInput, maskedAadhaar } from "../lib/aadhaar";
+import { aadhaarDigits, aadhaarError, formatAadhaarInput, displayAadhaar } from "../lib/aadhaar";
 
 const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
 
@@ -503,7 +503,9 @@ export function PatientDialog({ open, onOpenChange, onSaved, onSavedWithAction, 
           phone: initial.phone || "+91 ",
           address: initial.address || "",
           blood_group: initial.blood_group || "",
-          aadhar_number: "", // masked on file; blank = keep existing
+          // Full number prefilled for authorized staff; masked/blank = keep.
+          aadhar_number: String(initial.aadhar_number || "").includes("X")
+            ? "" : formatAadhaarInput(initial.aadhar_number || ""),
         });
       } else {
         setForm({ name: "", age: "", gender: "male", phone: "+91 ", address: "", blood_group: "", aadhar_number: "" });
@@ -623,14 +625,14 @@ export function PatientDialog({ open, onOpenChange, onSaved, onSavedWithAction, 
             <Input
               value={form.aadhar_number}
               onChange={(e) => setForm({ ...form, aadhar_number: formatAadhaarInput(e.target.value) })}
-              placeholder={isEdit && maskedAadhaar(initial) ? `${maskedAadhaar(initial)} — leave blank to keep` : "1234 5678 9012"}
+              placeholder={isEdit && displayAadhaar(initial) && !form.aadhar_number ? `${displayAadhaar(initial)} — leave blank to keep` : "1234 5678 9012"}
               inputMode="numeric"
               autoComplete="off"
               maxLength={14}
               data-testid="patient-aadhar-input"
               className="mt-1.5"
             />
-            <p className="text-xs text-slate-400 mt-1">Stored securely and shown masked (XXXX XXXX 1234) only.</p>
+            <p className="text-xs text-slate-400 mt-1">Stored securely; full number shown to authorized staff only.</p>
           </div>
           {error && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>
