@@ -21,7 +21,7 @@ export function openWhatsApp(phone, message) {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
-// Auto-send helpers (WaSender-powered via backend).
+// Auto-send helpers (Fast2SMS template via backend, WaSender fallback).
 // These wrap the /api/whatsapp/* endpoints. Callers should render both the manual
 // wa.me button (existing) AND an auto-send button; auto-send only shows a warning
 // when WaSender is not configured (checked via /api/whatsapp/status).
@@ -43,8 +43,8 @@ async function _autoSend(endpoint, body) {
 export const wa = {
   status: () => api.get("/whatsapp/status").then((r) => r.data),
   sendText: (phone, text, patient_id, type = "manual") => _autoSend("/whatsapp/send-text", { phone, text, patient_id, type }),
-  sendInvoice: (invoice_id) => _autoSend(`/whatsapp/invoice/${invoice_id}`, { origin: window.location.origin }),
-  sendPrescription: (prescription_id, attachPdf = false) => _autoSend(`/whatsapp/prescription/${prescription_id}`, { origin: window.location.origin, attach_pdf: attachPdf }),
+  sendInvoice: (invoice_id) => _autoSend(`/whatsapp/fast2sms/invoice/${invoice_id}`, { origin: window.location.origin }),
+  sendPrescription: (prescription_id) => _autoSend(`/whatsapp/fast2sms/prescription/${prescription_id}`, { origin: window.location.origin }),
   sendAppointmentReminder: (appointment_id) => _autoSend("/whatsapp/appointment-reminder", { appointment_id }),
   sendBookingConfirmation: (appointment_id) => _autoSend("/whatsapp/booking-confirmation", { appointment_id }),
   sendToken: (invoice_id) => _autoSend("/whatsapp/token", { invoice_id }),

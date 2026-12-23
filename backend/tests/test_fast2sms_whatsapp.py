@@ -24,11 +24,13 @@ wa._normalize_indian_phone = lambda p: "+91" + "".join(c for c in p if c.isdigit
 async def _ok(*a, **k): return None
 wa._assert_not_opted_out = _ok; wa._assert_send_allowed = _ok
 wa.require_whatsapp_sender = lambda: None
+wa.send_text = _ok; wa.send_document = _ok
+wa._safe_origin = lambda o: o if o.startswith("https://") else ""
 sys.modules["routes"] = routes_pkg; sys.modules["routes.whatsapp"] = wa
 
 
 # Stub fastapi/httpx if not installed locally (present on Emergent).
-for _name in ("fastapi", "httpx"):
+for _name in ("fastapi", "httpx", "pydantic"):
     try:
         __import__(_name)
     except ImportError:
@@ -40,6 +42,11 @@ for _name in ("fastapi", "httpx"):
             _m.HTTPException = HTTPException
             _m.Depends = lambda f=None: f
             _m.Request = object
+        elif _name == "pydantic":
+            class BaseModel:
+                def __init__(self, **kw):
+                    for k, v in kw.items(): setattr(self, k, v)
+            _m.BaseModel = BaseModel
         else:
             _m.AsyncClient = object
             class RequestError(Exception): pass
@@ -108,5 +115,39 @@ check("cancel frees slot", u["status"] == "cancelled")
 u = asyncio.run(f.apply_patient_action(apt, "reschedule"))
 check("reschedule task", u["confirmation_status"] == "reschedule_requested"
       and len(fake.followups.docs) == 1)
+
+
+# invoice / prescription document templates
+os.environ["FAST2SMS_INVOICE_TEMPLATE_ID"] = "56250"
+os.environ["FAST2SMS_PRESCRIPTION_TEMPLATE_ID"] = "56251"
+iv = f.invoice_template_variables("Priya", "Elite Dental Clinic", 1500.5,
+                                  "https://hedesk.help/invoice/SECRETTOKEN")
+check("invoice vars clinic", iv == ["Priya", "Elite Dental Clinic", "1,500.5",
+                                    "https://hedesk.help/invoice/SECRETTOKEN"])
+pv = f.prescription_template_variables("Priya", "City Hospital",
+                                       "https://hedesk.help/api/public/prescription/SECRETTOKEN/pdf")
+check("rx vars clinic", pv[1] == "City Hospital" and pv[0] == "Priya")
+b = f.build_template_payload("56251", "9876543210", pv, "rx_abc", udf2="prescription_pdf",
+                             media_url=pv[2], document_filename="Prescription abc.pdf")
+check("pdf media", b["media_url"] == pv[2] and b["document_filename"] == "Prescription-abc.pdf")
+check("udf2 type", b["udf2"] == "prescription_pdf")
+red = f._redact_payload(b)
+check("token not logged", "SECRETTOKEN" not in str(red))
+tok, changed = f._secure_share_token("short")
+check("weak token rotated", changed and len(tok) >= 32)
+tok2, changed2 = f._secure_share_token(tok)
+check("strong token kept", not changed2 and tok2 == tok)
+check("balance due", f._invoice_amount_due({"status": "partial", "balance_due": 400}) == 400)
+check("paid due zero", f._invoice_amount_due({"status": "paid", "balance_due": 400}) == 0)
+check("invoice route", '/whatsapp/fast2sms/invoice/{invoice_id}' in src)
+check("rx route", '/whatsapp/fast2sms/prescription/{prescription_id}' in src)
+check("env invoice", "FAST2SMS_INVOICE_TEMPLATE_ID" in src)
+check("env rx", "FAST2SMS_PRESCRIPTION_TEMPLATE_ID" in src)
+check("cancelled env", "FAST2SMS_CANCELLED_TEMPLATE_ID" in src)
+fe = (BACKEND.parent / "frontend/src/lib/whatsapp.js").read_text()
+check("frontend invoice fast2sms", "/whatsapp/fast2sms/invoice/" in fe)
+check("frontend rx fast2sms", "/whatsapp/fast2sms/prescription/" in fe)
+rxsrc = (BACKEND / "routes" / "prescriptions.py").read_text()
+check("public rx strips token", 'k != "share_token"' in rxsrc)
 
 print(f"{passed} passed")

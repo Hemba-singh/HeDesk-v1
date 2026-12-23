@@ -63,7 +63,7 @@ async def create_prescription(payload: PrescriptionCreate, user: dict = Depends(
         "doctor_specialty": user.get("specialty") or clinic.get("doctor_specialty") or "",
         "doctor_qualifications": user.get("qualifications") or clinic.get("doctor_qualifications") or "",
         "doctor_signature": user.get("signature") or clinic.get("doctor_signature") or "",
-        "share_token": secrets.token_urlsafe(16),
+        "share_token": secrets.token_urlsafe(32),
         "created_at": now.isoformat(),
     }
     await db.prescriptions.insert_one(doc)
@@ -184,8 +184,9 @@ async def public_prescription(token: str):
     if not rx:
         raise HTTPException(status_code=404, detail="Prescription not found")
     clinic = await db.clinics.find_one({"clinic_id": rx["clinic_id"]}, {"_id": 0}) or {}
+    rx_public = {k: v for k, v in rx.items() if k != "share_token"}
     return {
-        "prescription": rx,
+        "prescription": rx_public,
         "clinic": {
             # Uploaded letterhead only — no auto-generated clinic branding.
             "letterhead_header_file_id": clinic.get("letterhead_header_file_id"),
