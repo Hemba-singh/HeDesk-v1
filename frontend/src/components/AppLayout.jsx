@@ -156,8 +156,9 @@ export default function AppLayout({ children }) {
         ? "bg-blue-50 text-blue-700 font-semibold shadow-nav-selected"
         : "font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
     }`;
+  const myRole = { reception: "receptionist", lab: "lab_tech" }[user?.role] || user?.role;
   const navItems = orderedNav.filter((n) =>
-    (!user?.role || n.roles.includes(user.role)) &&
+    (!myRole || myRole === "super_admin" || n.roles.includes(myRole)) &&
     !(n.to === "/pharmacy" && user?.features?.pharmacy === false)
   );
 
@@ -171,7 +172,7 @@ export default function AppLayout({ children }) {
     { to: "/billing/upgrade", label: "Subscription", icon: CreditCard, testid: "nav-subscription", roles: ["admin", "doctor", "accountant"] },
     { to: "/hospital?tab=settings", label: "Settings", icon: SettingsIcon, testid: "nav-hospital-configuration", roles: ["admin", "doctor"] },
   ] : PROFILE_NAV;
-  const profileItems = profileSource.filter((n) => !user?.role || n.roles.includes(user.role));
+  const profileItems = profileSource.filter((n) => !myRole || myRole === "super_admin" || n.roles.includes(myRole));
 
   const handleLogout = async () => {
     await logout();

@@ -391,7 +391,8 @@ async def admit(body:AdmissionIn, user:dict=Depends(require_module("ipd"))):
     patient=await db.patients.find_one({"patient_id":body.patient_id,"clinic_id":cid},{"_id":0,"name":1,"phone":1,"uhid":1})
     if not patient: raise HTTPException(404,"Patient not found")
     doc={"admission_id":_id("adm"),"clinic_id":cid,**body.dict(),"patient_name":patient.get("name",""),
-         "uhid":patient.get("uhid"),"status":"admitted","admitted_at":_now(),"discharged_at":None,"created_by":user.get("user_id")}
+         "uhid":patient.get("uhid"),"status":"admitted","admitted_at":_now(),"discharged_at":None,"created_by":user.get("user_id"),
+         "bed_segments":[{"bed_id":body.bed_id,"bed_label":bed.get("label"),"daily_rate":float(bed.get("daily_rate") or 0),"from_at":_now(),"to_at":None}]}
     # Atomic bed claim: concurrent admits cannot double-book the same bed.
     claimed=await db.hospital_beds.update_one(
         {"bed_id":body.bed_id,"clinic_id":cid,"status":"available"},
@@ -430,7 +431,13 @@ async def transfer(admission_id:str, body:TransferIn, user:dict=Depends(require_
     await db.hospital_beds.update_one({"bed_id":adm["bed_id"],"clinic_id":cid},{"$set":{"status":"cleaning","current_admission_id":None}})
     await db.hospital_transfers.insert_one({"transfer_id":_id("trf"),"clinic_id":cid,"admission_id":admission_id,
         "from_bed_id":adm["bed_id"],"to_bed_id":body.bed_id,"reason":body.reason,"created_at":_now()})
-    await db.hospital_admissions.update_one({"admission_id":admission_id},{"$set":{"bed_id":body.bed_id}})
+    now=_now(); segments=list(adm.get("bed_segments") or [])
+    if segments and not segments[-1].get("to_at"): segments[-1]={**segments[-1],"to_at":now}
+    elif not segments:
+        old=await db.hospital_beds.find_one({"bed_id":adm["bed_id"],"clinic_id":cid},{"_id":0}) or {}
+        segments=[{"bed_id":adm["bed_id"],"bed_label":old.get("label"),"daily_rate":float(old.get("daily_rate") or 0),"from_at":adm.get("admitted_at"),"to_at":now}]
+    segments.append({"bed_id":body.bed_id,"bed_label":new.get("label"),"daily_rate":float(new.get("daily_rate") or 0),"from_at":now,"to_at":None})
+    await db.hospital_admissions.update_one({"admission_id":admission_id,"clinic_id":cid},{"$set":{"bed_id":body.bed_id,"bed_segments":segments}})
     await log_audit(user,"hospital.transfer","admission",admission_id,{"to_bed_id":body.bed_id})
     return {"ok":True,"admission_id":admission_id,"bed_id":body.bed_id}
 
@@ -459,7 +466,19 @@ async def _bill(cid, admission_id):
         start=datetime.fromisoformat(adm["admitted_at"]); end=datetime.fromisoformat(adm["discharged_at"]) if adm.get("discharged_at") else datetime.now(timezone.utc)
         days=max(1,(end-start).days+ (1 if (end-start).seconds>0 else 0))
     except Exception: days=1
-    bed_charge=days*float(bed.get("daily_rate") or 0)
+    bed_segments=[]
+    for seg in adm.get("bed_segments") or []:
+        try:
+            seg_start=datetime.fromisoformat(seg["from_at"])
+            seg_end=datetime.fromisoformat(seg["to_at"]) if seg.get("to_at") else (datetime.fromisoformat(adm["discharged_at"]) if adm.get("discharged_at") else datetime.now(timezone.utc))
+            seg_days=max(1,(seg_end-seg_start).days+(1 if (seg_end-seg_start).seconds>0 else 0))
+        except Exception: seg_days=1
+        rate=float(seg.get("daily_rate") or 0)
+        bed_segments.append({**seg,"days":seg_days,"amount":round(seg_days*rate,2)})
+    if bed_segments:
+        days=sum(x["days"] for x in bed_segments); bed_charge=round(sum(x["amount"] for x in bed_segments),2)
+    else:
+        bed_charge=days*float(bed.get("daily_rate") or 0)
     items=await db.hospital_bill_items.find({"clinic_id":cid,"admission_id":admission_id},{"_id":0}).to_list(500)
     for i in items:
         i["amount"]=round(i["quantity"]*i["unit_price"],2)
@@ -471,7 +490,8 @@ async def _bill(cid, admission_id):
         discount=round(subtotal*float(adm["discount_percent"])/100,2)
     else:
         discount=float(adm.get("discount_amount") or 0)
-    total=round(subtotal+gst_total-discount,2)
+    discount=round(min(discount,subtotal+gst_total),2)
+    total=round(max(0,subtotal+gst_total-discount),2)
     deposits=await db.hospital_deposits.find({"clinic_id":cid,"admission_id":admission_id},{"_id":0}).to_list(200)
     payments=await db.hospital_payments.find({"clinic_id":cid,"admission_id":admission_id},{"_id":0}).to_list(200)
     refunds=await db.hospital_refunds.find({"clinic_id":cid,"admission_id":admission_id},{"_id":0}).to_list(200)
@@ -481,7 +501,8 @@ async def _bill(cid, admission_id):
             "subtotal":subtotal,"gst_total":round(gst_total,2),"discount":discount,
             "discount_reason":adm.get("discount_reason"),"total":total,
             "deposits":deposits,"payments":payments,"refunds":refunds,
-            "paid":paid,"balance":round(total-paid,2),
+            "paid":paid,"balance":round(max(0,total-paid),2),
+            "refund_due":round(max(0,paid-total),2),"bed_segments":bed_segments,
             "finalized_invoice_id":adm.get("bill_finalized_invoice_id")}
 
 @api_router.get("/hospital/admissions/{admission_id}/bill")
@@ -1516,6 +1537,9 @@ async def set_discount(admission_id:str, body:DiscountIn, user:dict=Depends(requ
     bill=await _bill(user["clinic_id"],admission_id)
     if body.amount and body.amount>bill["subtotal"]+bill["gst_total"]:
         raise HTTPException(400,"Discount cannot exceed the bill total")
+    new_discount=round(bill["subtotal"]*body.percent/100,2) if body.percent else float(body.amount or 0)
+    if bill["subtotal"]+bill["gst_total"]-new_discount < bill["paid"]-0.01:
+        raise HTTPException(400,"Discount would make total less than already paid; refund first")
     pct=body.percent or (100*body.amount/bill["subtotal"] if bill["subtotal"] else 0)
     threshold=float((await _hospital_settings(user["clinic_id"]))["billing"]["discount_approval_pct"])
     if pct>threshold and user.get("role") not in ("admin","doctor","super_admin"):
@@ -1565,6 +1589,7 @@ async def finalize_bill(admission_id:str, user:dict=Depends(require_module("bill
                         "amount":i["amount"],"gst_pct":i.get("gst_pct",0)} for i in bill["items"]],
              "payments":[{"method":d.get("mode","cash"),"amount":d["amount"]} for d in bill["deposits"]]
                      +[{"method":p["mode"],"amount":p["amount"]} for p in bill["payments"]],
+             "total":bill["total"],"paid_amount":bill["paid"],"balance_due":bill["balance"],
              "status":"paid" if bill["balance"]<=0 else ("partial" if bill["paid"]>0 else "unpaid"),
              "share_token":secrets.token_urlsafe(16),"created_at":_now()}
     claimed=await db.hospital_admissions.update_one(
@@ -1647,10 +1672,10 @@ def _standalone_bill_totals(items, discount_amount, discount_percent, payments,
     discount=min(discount,gross)
     total=round(gross-discount,2)
     paid=round(sum(float(p.get("amount") or 0) for p in payments),2)
-    balance=round(total-paid,2)
+    balance=round(max(0,total-paid),2)
     status="paid" if balance<=0 else ("partial" if paid>0 else "unpaid")
     return {"subtotal":subtotal,"gst_total":gst_total,"discount":discount,
-            "total":total,"paid":paid,"balance":balance,"status":status,
+            "total":total,"paid":paid,"balance":balance,"refund_due":round(max(0,paid-total),2),"status":status,
             "referral_share_amount":round(total*float(referral_share_pct or 0)/100,2),
             "runner_share_amount":round(total*float(runner_share_pct or 0)/100,2)}
 
@@ -1796,6 +1821,10 @@ async def add_hospital_bill_payments(bill_id:str, body:SplitPaymentsIn,
     bill["payments"]=(bill.get("payments") or [])+_payment_docs(body.payments,user)
     _recompute_standalone_bill(bill); bill["updated_at"]=_now()
     await db.hospital_bills.update_one({"bill_id":bill_id,"clinic_id":cid},{"$set":bill})
+    if bill.get("finalized_invoice_id"):
+        await db.invoices.update_one({"invoice_id":bill["finalized_invoice_id"],"clinic_id":cid},
+            {"$set":{"paid_amount":bill["paid"],"balance_due":bill["balance"],"status":bill["status"],
+                     "payments":[{"method":p.get("mode","cash"),"amount":p["amount"]} for p in bill.get("payments") or []]}})
     await log_audit(user,"hospital.bill_payment","hospital_bill",bill_id,
                     {"total":incoming,"balance":bill["balance"],"status":bill["status"]})
     return bill
@@ -1826,6 +1855,7 @@ async def finalize_hospital_bill(bill_id:str, user:dict=Depends(require_module("
                        "gst_pct":i.get("gst_pct",0)} for i in bill.get("items") or []],
              "payments":[{"method":p.get("mode","cash"),"amount":p["amount"]}
                          for p in bill.get("payments") or []],
+             "total":bill["total"],"paid_amount":bill.get("paid",0),"balance_due":max(0,float(bill.get("balance") or 0)),
              "status":bill["status"],"share_token":secrets.token_urlsafe(16),
              "created_at":_now()}
     claimed=await db.hospital_bills.update_one(
@@ -1920,7 +1950,7 @@ async def billing_summary(user:dict=Depends(require_module("billing"))):
             "discount_requests_pending":await db.hospital_discount_requests.count_documents(
                 {"clinic_id":cid,"status":"pending"}),
             "advance_deposits_total":round(
-                sum(float(d.get("amount") or 0) for d in advances),2)}
+                sum(float(d.get("remaining_amount",d.get("amount") or 0)) for d in advances),2)}
 
 @api_router.post("/hospital/billing/discount-requests")
 async def create_discount_request(body:DiscountRequestIn,
@@ -1971,6 +2001,9 @@ async def review_discount_request(request_id:str, body:DiscountRequestReviewIn,
             gross=round(float(bill.get("subtotal") or 0)+float(bill.get("gst_total") or 0),2)
             if req.get("amount") and float(req["amount"])>gross:
                 raise HTTPException(400,"Discount cannot exceed the bill total")
+            new_disc=round(gross*float(req["percent"])/100,2) if req.get("percent") else float(req.get("amount") or 0)
+            if gross-new_disc < float(bill.get("paid") or 0)-0.01:
+                raise HTTPException(400,"Discount would make total less than already paid; refund first")
             bill["discount_amount"]=req.get("amount")
             bill["discount_percent"]=req.get("percent")
             bill["discount_reason"]=req.get("reason") or bill.get("discount_reason")
@@ -1985,6 +2018,9 @@ async def review_discount_request(request_id:str, body:DiscountRequestReviewIn,
             ip=await _bill(cid,req["admission_id"])
             if req.get("amount") and float(req["amount"])>ip["subtotal"]+ip["gst_total"]:
                 raise HTTPException(400,"Discount cannot exceed the bill total")
+            new_disc=round(ip["subtotal"]*float(req["percent"])/100,2) if req.get("percent") else float(req.get("amount") or 0)
+            if ip["subtotal"]+ip["gst_total"]-new_disc < ip["paid"]-0.01:
+                raise HTTPException(400,"Discount would make total less than already paid; refund first")
             await db.hospital_admissions.update_one(
                 {"admission_id":req["admission_id"],"clinic_id":cid},
                 {"$set":{"discount_amount":req.get("amount") or 0,
@@ -2037,6 +2073,67 @@ async def list_advance_deposits(patient_id:Optional[str]=Query(None),
     if patient_id: q["patient_id"]=patient_id
     items=await db.hospital_advance_deposits.find(q,{"_id":0}).sort("created_at",-1).to_list(200)
     return {"items":items}
+
+class AdvanceApplyIn(BaseModel):
+    bill_id: Optional[str]=None; admission_id: Optional[str]=None
+    amount: Optional[float]=Field(None, gt=0)
+
+@api_router.post("/hospital/billing/advance-deposits/{deposit_id}/apply")
+async def apply_advance_deposit(deposit_id:str, body:AdvanceApplyIn,
+                                user:dict=Depends(require_module("billing"))):
+    """Apply held advance to a due bill / IP admission. Partial allowed;
+    remainder stays held. Atomic claim prevents double-apply."""
+    cid=user["clinic_id"]
+    if bool(body.bill_id)==bool(body.admission_id):
+        raise HTTPException(400,"Give exactly one of bill_id or admission_id")
+    dep=await _get("hospital_advance_deposits","deposit_id",deposit_id,cid)
+    if dep.get("status") not in ("held","partially_applied"):
+        raise HTTPException(409,"Advance already applied")
+    remaining=round(float(dep.get("remaining_amount",dep.get("amount") or 0)),2)
+    if remaining<=0: raise HTTPException(409,"No advance balance left")
+    if body.bill_id:
+        bill=await _get("hospital_bills","bill_id",body.bill_id,cid)
+        if bill.get("patient_id") and dep.get("patient_id")!=bill.get("patient_id"):
+            raise HTTPException(400,"Advance belongs to another patient")
+        due=max(0,float(bill.get("balance") or 0))
+    else:
+        adm=await _get("hospital_admissions","admission_id",body.admission_id,cid)
+        if dep.get("patient_id")!=adm.get("patient_id"):
+            raise HTTPException(400,"Advance belongs to another patient")
+        due=(await _bill(cid,body.admission_id))["balance"]
+    if due<=0: raise HTTPException(409,"No balance due to apply advance to")
+    amount=round(min(body.amount or remaining,remaining,due),2)
+    if body.amount and body.amount>min(remaining,due)+0.01:
+        raise HTTPException(400,"Amount exceeds advance balance or bill due")
+    new_remaining=round(remaining-amount,2)
+    claimed=await db.hospital_advance_deposits.update_one(
+        {"deposit_id":deposit_id,"clinic_id":cid,"status":dep.get("status"),
+         "$or":[{"remaining_amount":remaining},{"remaining_amount":{"$exists":False}}]},
+        {"$set":{"remaining_amount":new_remaining,
+                 "status":"held" if new_remaining>0 else "applied",
+                 "applied_to":body.bill_id or body.admission_id,"updated_at":_now()},
+         "$push":{"applications":{"amount":amount,"bill_id":body.bill_id,
+                                  "admission_id":body.admission_id,"applied_at":_now(),
+                                  "applied_by":user.get("user_id")}}})
+    if not claimed.modified_count: raise HTTPException(409,"Advance changed; refresh and retry")
+    if body.bill_id:
+        bill["payments"]=(bill.get("payments") or [])+[{"payment_id":_id("pay"),"mode":"advance",
+            "amount":amount,"ref":deposit_id,"created_at":_now(),"created_by":user.get("user_id")}]
+        _recompute_standalone_bill(bill); bill["updated_at"]=_now()
+        await db.hospital_bills.update_one({"bill_id":body.bill_id,"clinic_id":cid},{"$set":bill})
+        if bill.get("finalized_invoice_id"):
+            await db.invoices.update_one({"invoice_id":bill["finalized_invoice_id"],"clinic_id":cid},
+                {"$set":{"paid_amount":bill["paid"],"balance_due":bill["balance"],"status":bill["status"]}})
+        result={"bill":bill}
+    else:
+        await db.hospital_deposits.insert_one({"deposit_id":_id("dep"),"clinic_id":cid,
+            "admission_id":body.admission_id,"patient_id":dep.get("patient_id"),
+            "amount":amount,"mode":"advance","note":f"Advance applied ({deposit_id})",
+            "created_by":user.get("user_id"),"created_at":_now()})
+        result={"bill":await _bill(cid,body.admission_id)}
+    await log_audit(user,"hospital.advance_apply","advance_deposit",deposit_id,
+                    {"amount":amount,"bill_id":body.bill_id,"admission_id":body.admission_id})
+    return {"ok":True,"applied":amount,"remaining":new_remaining,**result}
 
 @api_router.get("/hospital/billing/shares")
 async def billing_shares(user:dict=Depends(require_module("billing"))):

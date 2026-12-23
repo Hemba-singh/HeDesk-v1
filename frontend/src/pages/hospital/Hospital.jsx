@@ -1492,6 +1492,8 @@ function BillPanel({ admissionId, patientId, onChanged }) {
   const [discount, setDiscount] = useFormState({ amount: "", percent: "", reason: "" });
   const [refund, setRefund] = useFormState({ amount: "", mode: "cash", reason: "" });
   const { data: tariffs } = useLoad(() => getItems("/hospital/tariffs"));
+  const { data: packages } = useLoad(() => getItems("/hospital/packages"));
+  const [packageId, setPackageId] = useState("");
 
   const loadBill = useCallback(async () => {
     if (!admissionId) { setBill(null); return; }
@@ -1537,8 +1539,19 @@ function BillPanel({ admissionId, patientId, onChanged }) {
         <div>
           <div className="text-xs text-slate-500">Balance due</div>
           <strong className={bill.balance > 0 ? "text-red-600" : "text-emerald-700"}>{formatINR(bill.balance)}</strong>
+          {bill.refund_due > 0 && <div className="text-xs text-amber-700">Refund due {formatINR(bill.refund_due)}</div>}
         </div>
       </div>
+      {(bill.bed_segments || []).length > 0 && (
+        <div className="text-xs text-slate-500 space-y-1">
+          {bill.bed_segments.map((seg, i) => (
+            <div key={i} className="flex justify-between border-t pt-1.5">
+              <span>Bed {seg.bed_label || ""} · {seg.days} day(s) × {formatINR(seg.daily_rate)}</span>
+              <span>{formatINR(seg.amount)}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {(bill.items || []).map((i, idx) => (
         <div key={i.item_id || idx} className="flex justify-between text-sm border-t pt-2">
@@ -1573,6 +1586,20 @@ function BillPanel({ admissionId, patientId, onChanged }) {
           <F label="₹ price" type="number" value={item.unit_price} onChange={setItem("unit_price")} />
           <F label="GST %" type="number" value={item.gst_pct} onChange={setItem("gst_pct")} />
         </div>
+        {(packages || []).filter((x) => x.is_active !== false).length > 0 && (
+          <div className="flex gap-2 items-end">
+            <Sel label="Apply package" value={packageId} onChange={setPackageId} className="flex-1"
+              placeholder="Select package"
+              options={(packages || []).filter((x) => x.is_active !== false).map((x) => ({
+                value: idOf(x, "package_id"), label: `${x.name} · ${formatINR(x.price)}`,
+              }))} />
+            <Button size="sm" variant="outline" disabled={!packageId}
+              onClick={async () => {
+                const r = await post(`/hospital/admissions/${admissionId}/apply-package?package_id=${encodeURIComponent(packageId)}`, {}, "Package applied", refresh);
+                if (r) setPackageId("");
+              }}>Apply</Button>
+          </div>
+        )}
         <Button size="sm" disabled={!item.description.trim()}
           onClick={async () => {
             const r = await post(`/hospital/admissions/${admissionId}/bill-items`, {
@@ -3162,6 +3189,8 @@ function AdvanceBilling({ refreshKey, onChanged, patientContext = null, onPatien
       form.patient_id ? { patient_id: form.patient_id } : {}),
     [refreshKey, form.patient_id]);
   const refresh = () => { reload(); if (onChanged) onChanged(); };
+  const { data: duesData } = useLoad(() => getData("/hospital/billing/dues"), [refreshKey]);
+  const dues = duesData?.items || [];
   return (
     <div className="grid lg:grid-cols-2 gap-4">
       <Panel title="Advance Deposit" icon={Wallet}>
@@ -3205,11 +3234,23 @@ function AdvanceBilling({ refreshKey, onChanged, patientContext = null, onPatien
           <Empty text="No advance deposits yet." />
         ) : (
           <div className="space-y-2 max-h-[560px] overflow-y-auto">
-            {data.map((d, i) => (
+            {data.map((d, i) => {
+              const remaining = Number(d.remaining_amount ?? d.amount ?? 0);
+              const due = dues.find((x) => x.patient_id && x.patient_id === d.patient_id && x.balance > 0);
+              return (
               <Row key={idOf(d, "deposit_id", "advance_deposit_id") || i}
-                title={`${d.patient_name || "Patient"} · ${formatINR(d.amount)}`}
-                sub={[title(d.mode), d.note, fmtDT(d.created_at)].filter(Boolean).join(" · ")} />
-            ))}
+                title={`${d.patient_name || "Patient"} · ${formatINR(d.amount)}${remaining !== Number(d.amount) ? ` · ${formatINR(remaining)} left` : ""}`}
+                sub={[title(d.status || "held"), title(d.mode), d.note, fmtDT(d.created_at)].filter(Boolean).join(" · ")}
+                right={remaining > 0 && due ? (
+                  <Button size="sm" onClick={() => post(
+                    `/hospital/billing/advance-deposits/${idOf(d, "deposit_id")}/apply`,
+                    due.kind === "ip" ? { admission_id: due.admission_id } : { bill_id: due.bill_id },
+                    "Advance applied to bill", refresh)}>
+                    Apply to due {formatINR(Math.min(remaining, due.balance))}
+                  </Button>
+                ) : null} />
+              );
+            })}
           </div>
         )}
       </Panel>
