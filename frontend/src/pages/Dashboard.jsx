@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api, formatINR } from "../lib/api";
 import { useAuth } from "../contexts/AuthContext";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { openWhatsApp, TEMPLATES, formatAppointmentDateTime } from "../lib/whatsapp";
+import QuickNewPatient from "../components/QuickNewPatient";
 
 function QuickAction({ to, state, icon: Icon, label, color, testid }) {
   return (
@@ -84,6 +85,8 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [clinicName, setClinicName] = useState("our clinic");
+  const [quickNewOpen, setQuickNewOpen] = useState(false);
+  const navigate = useNavigate();
 
   useEffect(() => {
     api.get("/clinic/settings").then(({ data }) => setClinicName(data?.name || "our clinic")).catch(() => {});
@@ -190,12 +193,19 @@ export default function Dashboard() {
           </h1>
           <p className="text-slate-600 mt-1">{user?.account_type === "hospital" ? "Here's what's happening in your hospital OPD today." : "Here's what's happening at your clinic today."}</p>
         </div>
-        <Link to="/appointments">
-          <Button className="bg-blue-600 hover:bg-blue-700 hidden sm:inline-flex" data-testid="dashboard-book-btn">
-            <Calendar className="w-4 h-4 mr-2" />
-            New appointment
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button className="h-11 bg-blue-600 px-5 text-base shadow-md hover:bg-blue-700"
+            data-testid="dashboard-new-patient" onClick={() => setQuickNewOpen(true)}>
+            <UserPlus className="w-5 h-5 mr-2" />
+            New patient
           </Button>
-        </Link>
+          <Link to="/appointments">
+            <Button variant="outline" className="h-11 hidden sm:inline-flex" data-testid="dashboard-book-btn">
+              <Calendar className="w-4 h-4 mr-2" />
+              New appointment
+            </Button>
+          </Link>
+        </div>
       </div>
 
 
@@ -241,14 +251,11 @@ export default function Dashboard() {
 
       {/* Quick actions bar */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 mb-8" data-testid="dashboard-quick-actions">
-        <QuickAction
-          to="/patients"
-          state={{ openNewPatient: true }}
-          icon={UserPlus}
-          label="New patient"
-          color="bg-blue-50 text-blue-700 hover:bg-blue-100"
-          testid="quick-new-patient"
-        />
+        <button type="button" onClick={() => setQuickNewOpen(true)} data-testid="quick-new-patient"
+          className="flex items-center gap-2 px-3 py-2.5 rounded-lg font-medium text-sm transition-all bg-blue-600 text-white shadow-md hover:bg-blue-700">
+          <UserPlus className="w-4 h-4 flex-shrink-0" strokeWidth={2} />
+          <span className="truncate">New patient</span>
+        </button>
         <QuickAction
           to="/appointments"
           state={{ openWalkIn: true }}
@@ -462,6 +469,20 @@ export default function Dashboard() {
           </CardContent>
         </Card>
       </div>
+      <QuickNewPatient open={quickNewOpen} mode="clinic" onClose={() => setQuickNewOpen(false)}
+        onSaved={() => { load(); }}
+        actions={[
+          { id: "book", label: "Book appointment", sub: "Pick doctor & time" },
+          { id: "walkin", label: "Walk-in / Queue", sub: "Check in now" },
+          { id: "billing", label: "Billing", sub: "Generate bill" },
+          { id: "record", label: "Patient record", sub: "Full history" },
+        ]}
+        onNext={(id, pt) => {
+          if (id === "book") navigate("/appointments", { state: { openBook: true, patient_id: pt.patient_id } });
+          else if (id === "walkin") navigate("/appointments", { state: { openWalkIn: true, patient_id: pt.patient_id } });
+          else if (id === "billing") navigate("/billing");
+          else if (id === "record") navigate(`/patients/${pt.patient_id}`);
+        }} />
     </div>
   );
 }

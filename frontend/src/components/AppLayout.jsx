@@ -69,23 +69,23 @@ const PROFILE_NAV = [
 // Clinic accounts get ALL_NAV (clinic only, no Hospital tab).
 const HOSPITAL_ROLES = ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"];
 const HOSPITAL_NAV = [
-  { to: "/hospital?tab=home", label: "Dashboard", icon: Home, testid: "nav-hospital-home", roles: HOSPITAL_ROLES },
-  { to: "/hospital?tab=patient", label: "Patient", icon: Users, testid: "nav-hospital-patient", roles: HOSPITAL_ROLES },
-  { to: "/hospital?tab=opd", label: "OPD", icon: Stethoscope, testid: "nav-hospital-opd", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/hospital?tab=emergency", label: "Emergency", icon: Siren, testid: "nav-hospital-emergency", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/hospital?tab=ipd", label: "IPD", icon: BedDouble, testid: "nav-hospital-ipd", roles: ["admin", "doctor", "receptionist", "nurse", "accountant"] },
-  { to: "/hospital?tab=billing", label: "Billing", icon: Receipt, testid: "nav-hospital-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
-  { to: "/hospital?tab=lab", label: "Lab", icon: FlaskConical, testid: "nav-hospital-lab", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
-  { to: "/hospital?tab=radiology", label: "Radiology", icon: Scan, testid: "nav-hospital-radiology", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
-  { to: "/hospital?tab=pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-hospital-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
-  { to: "/hospital?tab=nursing", label: "Nursing", icon: HeartPulse, testid: "nav-hospital-nursing", roles: ["admin", "doctor", "nurse"] },
-  { to: "/hospital?tab=ot", label: "OT", icon: Scissors, testid: "nav-hospital-ot", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/hospital?tab=inventory", label: "Inventory", icon: Boxes, testid: "nav-hospital-inventory", roles: ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"] },
-  { to: "/hospital?tab=insurance", label: "Insurance", icon: ShieldCheck, testid: "nav-hospital-insurance", roles: ["admin", "doctor", "receptionist", "accountant"] },
-  { to: "/hospital?tab=mis", label: "Reports", icon: BarChart3, testid: "nav-hospital-mis", roles: ["admin", "doctor", "accountant"] },
-  { to: "/team", label: "Team", icon: UsersRound, testid: "nav-hospital-team", roles: ["admin", "doctor"] },
-  { to: "/hospital?tab=audit", label: "Audit", icon: ScrollText, testid: "nav-hospital-audit", roles: ["admin", "doctor", "accountant"] },
-  { to: "/hospital?tab=settings", label: "Settings", icon: SettingsIcon, testid: "nav-hospital-settings", roles: ["admin", "doctor"] },
+  { to: "/hospital?tab=home", label: "Dashboard", icon: Home, testid: "nav-hospital-home", group: "Main", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=patient", label: "Patient", icon: Users, testid: "nav-hospital-patient", group: "Main", roles: HOSPITAL_ROLES },
+  { to: "/hospital?tab=opd", label: "OPD", icon: Stethoscope, testid: "nav-hospital-opd", group: "Patient flow", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=emergency", label: "Emergency", icon: Siren, testid: "nav-hospital-emergency", group: "Patient flow", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=ipd", label: "IPD", icon: BedDouble, testid: "nav-hospital-ipd", group: "Patient flow", roles: ["admin", "doctor", "receptionist", "nurse", "accountant"] },
+  { to: "/hospital?tab=billing", label: "Billing", icon: Receipt, testid: "nav-hospital-billing", group: "Patient flow", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/hospital?tab=lab", label: "Lab", icon: FlaskConical, testid: "nav-hospital-lab", group: "Clinical", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
+  { to: "/hospital?tab=radiology", label: "Radiology", icon: Scan, testid: "nav-hospital-radiology", group: "Clinical", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech"] },
+  { to: "/hospital?tab=pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-hospital-pharmacy", group: "Clinical", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
+  { to: "/hospital?tab=nursing", label: "Nursing", icon: HeartPulse, testid: "nav-hospital-nursing", group: "Clinical", roles: ["admin", "doctor", "nurse"] },
+  { to: "/hospital?tab=ot", label: "OT", icon: Scissors, testid: "nav-hospital-ot", group: "Clinical", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/hospital?tab=inventory", label: "Inventory", icon: Boxes, testid: "nav-hospital-inventory", group: "Operations", roles: ["admin", "doctor", "receptionist", "nurse", "pharmacist", "lab_tech", "accountant"] },
+  { to: "/hospital?tab=insurance", label: "Insurance", icon: ShieldCheck, testid: "nav-hospital-insurance", group: "Operations", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/hospital?tab=mis", label: "Reports", icon: BarChart3, testid: "nav-hospital-mis", group: "Operations", roles: ["admin", "doctor", "accountant"] },
+  { to: "/team", label: "Team", icon: UsersRound, testid: "nav-hospital-team", group: "Admin", roles: ["admin", "doctor"] },
+  { to: "/hospital?tab=audit", label: "Audit", icon: ScrollText, testid: "nav-hospital-audit", group: "Admin", roles: ["admin", "doctor", "accountant"] },
+  { to: "/hospital?tab=settings", label: "Settings", icon: SettingsIcon, testid: "nav-hospital-settings", group: "Admin", roles: ["admin", "doctor"] },
 ];
 
 export default function AppLayout({ children }) {
@@ -151,7 +151,7 @@ export default function AppLayout({ children }) {
     return location.pathname === path || location.pathname.startsWith(`${path}/`);
   };
   const navClass = (item) =>
-    `flex items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] leading-5 transition-colors duration-150 ${
+    `flex min-h-10 items-center gap-2.5 px-3 py-2 rounded-[10px] text-[13.5px] leading-5 transition-colors duration-150 ${
       isNavActive(item)
         ? "bg-blue-50 text-blue-700 font-semibold shadow-nav-selected"
         : "font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900"
@@ -213,7 +213,7 @@ export default function AppLayout({ children }) {
           <div className="font-bold text-slate-900 text-[17px] leading-tight tracking-tight">
             HeDesk
           </div>
-          <div className="text-xs text-slate-500">{isHospital ? "Hospital" : "Practice Manager"}</div>
+          <div className="text-xs text-slate-500">{isHospital ? "Hospital Management" : "Practice Manager"}</div>
         </div>
       </div>
 
@@ -239,18 +239,24 @@ export default function AppLayout({ children }) {
           <kbd className="hidden lg:inline-flex items-center gap-0.5 text-[10px] font-mono text-slate-400 border border-slate-200 rounded px-1 py-0.5 bg-white">⌘K</kbd>
         </button>
         )}
-        {navItems.map((item) => (
+        {navItems.map((item, index) => (
+          <React.Fragment key={item.testid}>
+          {isHospital && item.group && item.group !== navItems[index - 1]?.group && (
+            <div className="px-3 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-400 first:pt-1">
+              {item.group}
+            </div>
+          )}
           <NavLink
-            key={item.testid}
             to={item.to}
             data-testid={item.testid}
             aria-current={isNavActive(item) ? "page" : undefined}
             onClick={() => setMobileOpen(false)}
             className={navClass(item)}
           >
-            <item.icon className="w-[18px] h-[18px] shrink-0" strokeWidth={1.75} />
+            <item.icon className={`w-[18px] h-[18px] shrink-0 ${isNavActive(item) ? "text-blue-600" : "text-slate-400"}`} strokeWidth={1.75} />
             <span className="truncate">{item.label}</span>
           </NavLink>
+          </React.Fragment>
         ))}
       </nav>
 
@@ -336,7 +342,7 @@ export default function AppLayout({ children }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    <div className={`flex min-h-screen ${isHospital ? "bg-[linear-gradient(180deg,#F8FAFC_0%,#EFF6FF_100%)]" : "bg-slate-50"}`}>
       {/* Mobile header */}
       <div className="md:hidden fixed top-0 left-0 right-0 z-40 bg-white/90 backdrop-blur border-b border-slate-200/80 shadow-card px-4 py-3 flex items-center justify-between">
         <div className="flex items-center gap-2">

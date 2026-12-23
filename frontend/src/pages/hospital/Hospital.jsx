@@ -13,6 +13,7 @@ import {
   Clock3, Home, Wallet, Waypoints, ArrowRight, X,
 } from "lucide-react";
 import { toast } from "sonner";
+import QuickNewPatient from "../../components/QuickNewPatient";
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -89,7 +90,7 @@ function useFormState(init) {
 function Field({ label, children, className = "" }) {
   return (
     <label className={`block ${className}`}>
-      {label && <span className="block text-xs font-medium text-slate-500 mb-1">{label}</span>}
+      {label && <span className="board-label mb-1.5 block">{label}</span>}
       {children}
     </label>
   );
@@ -105,7 +106,7 @@ function F({ label, value, onChange, type = "text", placeholder, className, step
 function Sel({ label, value, onChange, options = [], placeholder = "Select", className }) {
   return (
     <Field label={label} className={className}>
-      <select className="w-full border rounded-md h-10 px-2 bg-white text-sm" value={value ?? ""}
+      <select className="board-input pr-8" value={value ?? ""}
         onChange={(e) => onChange(e.target.value)}>
         <option value="">{placeholder}</option>
         {options.map((o) => {
@@ -120,35 +121,38 @@ function Sel({ label, value, onChange, options = [], placeholder = "Select", cla
 function Area({ label, value, onChange, placeholder, rows = 3, className }) {
   return (
     <Field label={label} className={className}>
-      <textarea className="w-full border rounded-md px-3 py-2 text-sm" rows={rows}
+      <textarea className="board-input h-auto px-3 py-2.5 leading-relaxed" rows={rows}
         placeholder={placeholder || label} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />
     </Field>
   );
 }
 function Check({ label, checked, onChange }) {
   return (
-    <label className="flex items-center gap-2 text-sm text-slate-700 py-1">
-      <input type="checkbox" className="h-4 w-4" checked={!!checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-slate-700 transition-colors hover:bg-slate-50">
+      <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={!!checked} onChange={(e) => onChange(e.target.checked)} />
       {label}
     </label>
   );
 }
 function Panel({ title: t, icon: Icon, children, action, testid, className = "" }) {
   return (
-    <Card className={className} data-testid={testid}>
-      <CardHeader className="pb-2 flex flex-row items-center justify-between gap-2">
-        <CardTitle className="text-base flex items-center gap-2">
-          {Icon && <Icon className="w-4 h-4 text-blue-600" />}{t}
+    <Card className={`hospital-panel ${className}`} data-testid={testid}>
+      <CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-slate-100 bg-white px-5 pb-3.5 pt-4">
+        <CardTitle className="flex min-w-0 items-center gap-2.5 text-[15px]">
+          {Icon && <span className="hospital-icon-chip"><Icon className="h-4 w-4" /></span>}
+          <span className="truncate">{t}</span>
         </CardTitle>
-        {action}
+        {action && <div className="shrink-0">{action}</div>}
       </CardHeader>
-      <CardContent className="space-y-3">{children}</CardContent>
+      <CardContent className="space-y-3 px-5 pb-5 pt-4">{children}</CardContent>
     </Card>
   );
 }
-const Empty = ({ text = "Nothing here yet." }) => <p className="text-sm text-slate-500 py-2">{text}</p>;
+const Empty = ({ text = "Nothing here yet." }) => <p className="hospital-empty">{text}</p>;
 const Spinner = () => (
-  <div className="flex justify-center py-10"><Loader2 className="w-7 h-7 animate-spin text-blue-600" /></div>
+  <div className="flex flex-col items-center justify-center gap-3 py-14 text-sm font-medium text-slate-500" role="status">
+    <Loader2 className="h-7 w-7 animate-spin text-blue-600" /> Loading…
+  </div>
 );
 
 const STATUS_CLS = {
@@ -164,16 +168,16 @@ const STATUS_CLS = {
 };
 const StatusBadge = ({ status }) =>
   status ? (
-    <Badge variant="outline" className={STATUS_CLS[status] || "bg-slate-50 border-slate-200 text-slate-600"}>
+    <Badge variant="outline" className={`font-semibold shadow-none ${STATUS_CLS[status] || "bg-slate-50 border-slate-200 text-slate-600"}`}>
       {title(status)}
     </Badge>
   ) : null;
 
 function Row({ title: t, sub, right, children }) {
   return (
-    <div className="border rounded-lg p-3 flex flex-wrap items-start justify-between gap-3">
+    <div className="hospital-row">
       <div className="min-w-0">
-        <div className="font-medium text-sm text-slate-900">{t}</div>
+        <div className="text-sm font-semibold text-slate-900">{t}</div>
         {sub && <div className="text-xs text-slate-500 mt-0.5">{sub}</div>}
         {children}
       </div>
@@ -184,13 +188,13 @@ function Row({ title: t, sub, right, children }) {
 
 function Kpi({ label, value, sub, icon: Icon }) {
   return (
-    <Card><CardContent className="p-4">
-      <div className="flex items-center justify-between">
-        <div className="text-xs uppercase tracking-wide text-slate-500">{label}</div>
-        {Icon && <Icon className="w-4 h-4 text-blue-600" />}
+    <Card className="hospital-kpi"><CardContent className="p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="pt-1 text-[11px] font-semibold uppercase tracking-[0.1em] text-slate-500">{label}</div>
+        {Icon && <span className="hospital-icon-chip"><Icon className="h-4 w-4" /></span>}
       </div>
-      <div className="text-2xl font-bold text-slate-900 mt-1">{value}</div>
-      {sub && <div className="text-xs text-slate-500 mt-0.5">{sub}</div>}
+      <div className="tnum mt-2 text-[28px] font-bold leading-none tracking-tight text-slate-900">{value}</div>
+      {sub && <div className="mt-2 text-xs leading-relaxed text-slate-500">{sub}</div>}
     </CardContent></Card>
   );
 }
@@ -217,9 +221,9 @@ function AmountList({ value, empty = "No data yet." }) {
     <div className="space-y-2">
       {rows.map((r) => (
         <div key={r.label}>
-          <div className="flex justify-between text-sm"><span>{title(r.label)}</span><strong>{formatINR(r.amount)}</strong></div>
+          <div className="flex justify-between gap-3 text-sm"><span className="truncate text-slate-600">{title(r.label)}</span><strong className="tnum shrink-0 text-slate-900">{formatINR(r.amount)}</strong></div>
           <div className="h-1.5 bg-slate-100 rounded mt-1">
-            <div className="h-1.5 bg-blue-600 rounded" style={{ width: `${Math.round((r.amount / max) * 100)}%` }} />
+            <div className="h-1.5 rounded-full bg-gradient-to-r from-blue-500 to-sky-400" style={{ width: `${Math.round((r.amount / max) * 100)}%` }} />
           </div>
         </div>
       ))}
@@ -250,17 +254,17 @@ function PatientPicker({ label = "Patient", value, onChange, placeholder = "Sear
         <Input className="pl-9" placeholder={placeholder} value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       {selected && value === selected.patient_id && (
-        <div className="mt-1.5 text-xs text-emerald-700 flex items-center gap-2">
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-[10px] border border-emerald-100 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
           <CheckCircle2 className="w-3.5 h-3.5" />
           {selected.name}{selected.uhid ? ` · UHID ${selected.uhid}` : ""}{selected.phone ? ` · ${selected.phone}` : ""}
           <button type="button" className="text-slate-400 underline" onClick={() => { setSelected(null); onChange("", null); }}>clear</button>
         </div>
       )}
       {results.length > 0 && (
-        <div className="mt-1 border rounded-md divide-y max-h-48 overflow-y-auto bg-white">
+        <div className="relative z-20 mt-1.5 max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-dropdown">
           {results.map((pt) => (
             <button type="button" key={pt.patient_id}
-              className="w-full text-left px-3 py-2 text-sm hover:bg-blue-50"
+              className="w-full px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-blue-50"
               onClick={() => { setSelected(pt); setResults([]); setQ(""); onChange(pt.patient_id, pt); }}>
               {pt.name}
               <span className="text-xs text-slate-500">
@@ -339,13 +343,13 @@ function PatientActionScreen({ patient, go, onDone, heading = "What next?" }) {
   if (!patient?.patient_id) return null;
   return (
     <div data-testid="patient-action-screen">
-      <div className="text-sm font-semibold text-slate-900 mb-2">{heading}</div>
+      <div className="mb-3"><div className="text-base font-bold tracking-tight text-slate-900">{heading}</div><div className="text-xs text-slate-500">Patient details carry into the next step — no re-search.</div></div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         {PATIENT_ACTIONS.map((a) => (
           <button key={a.id} type="button" data-testid={`patient-action-${a.id}`}
             onClick={() => (a.tab ? go(a.tab, a.extra || {}) : onDone && onDone())}
-            className={`rounded-lg border bg-white p-3 text-left transition-colors ${a.cls}`}>
-            <a.icon className="w-5 h-5 text-blue-700 mb-1.5" />
+            className={`rounded-2xl border bg-white p-4 text-left shadow-card transition-all hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/30 ${a.cls}`}>
+            <span className="hospital-icon-chip mb-3"><a.icon className="h-4 w-4" /></span>
             <div className="font-semibold text-sm text-slate-900 flex items-center gap-1">
               {a.label} <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
             </div>
@@ -367,13 +371,18 @@ function PatientContextBar({ patient, go, onClear, canTab }) {
     patient.doctor_name && `Dr ${patient.doctor_name}`,
   ].filter(Boolean).join(" · ");
   return (
-    <div className="sticky top-2 z-20 mb-4 rounded-xl border border-blue-200 bg-blue-50/95 backdrop-blur px-4 py-3 shadow-sm"
+    <div className="sticky top-2 z-20 mb-5 rounded-2xl border border-blue-200/80 bg-white/95 px-4 py-3.5 shadow-md backdrop-blur"
       data-testid="patient-context-bar">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-700">Current patient</div>
-          <div className="font-bold text-slate-900 truncate">{patient.name || "Patient"}</div>
-          {meta && <div className="text-xs text-slate-600">{meta}</div>}
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-blue-600 to-sky-500 text-base font-bold text-white">
+            {(patient.name || "P").charAt(0).toUpperCase()}
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-blue-700">Current patient</div>
+            <div className="truncate text-base font-bold tracking-tight text-slate-900">{patient.name || "Patient"}</div>
+            {meta && <div className="truncate text-xs text-slate-500">{meta}</div>}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {[["opd","OPD"],["lab","Lab"],["radiology","Radiology"],["ipd","Admit"],["billing","Billing"],["patient","Record"]].filter(([t]) => !canTab || canTab(t)).map(([t,label]) => (
@@ -515,7 +524,7 @@ function JourneyTab({ go, initialPatientId, onPatient }) {
             </div>
           </CardContent></Card>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
             <Kpi label="OPD visits" icon={Stethoscope} value={data.counts?.consultations ?? 0}
               sub={`${data.counts?.tokens ?? 0} tokens total`} />
             <Kpi label="Lab / Radiology" icon={FlaskConical}
@@ -690,7 +699,7 @@ function RoleHomeTab({ go }) {
     <div className="space-y-4" data-testid="hospital-role-home">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="text-lg font-bold text-slate-900">{meta.title}</div>
+          <div className="text-lg font-bold tracking-tight text-slate-900">Today at a glance</div>
           <div className="text-sm text-slate-500">{meta.sub} · {fmtD(data.date)}</div>
         </div>
         <Button variant="outline" size="sm" onClick={reload}>
@@ -700,7 +709,7 @@ function RoleHomeTab({ go }) {
 
       {home === "reception" && (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
             <Kpi label="Tokens waiting" icon={ClipboardList} value={c.tokens_waiting || 0}
               sub={`${c.tokens_in_consultation || 0} in consultation · ${c.tokens_completed || 0} done`} />
             <Kpi label="Emergency waiting" icon={Siren} value={c.emergency_waiting || 0}
@@ -728,13 +737,13 @@ function RoleHomeTab({ go }) {
                     { status: "completed" }, "Token completed", reload)}>Done</Button>)}
               </>))}
           </Panel>
-          <div className="grid lg:grid-cols-2 gap-4">{emergencyPanel}{admissionsPanel("Admitted now")}</div>
+          <div className="grid items-start gap-5 lg:grid-cols-2">{emergencyPanel}{admissionsPanel("Admitted now")}</div>
         </>
       )}
 
       {home === "nurse" && (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
             <Kpi label="Admitted patients" icon={BedDouble} value={c.admitted || 0}
               sub={`${c.beds_available || 0} beds available`} />
             <Kpi label="Medicines due" icon={Syringe} value={c.mar_due || 0} sub="Scheduled, not given yet" />
@@ -762,7 +771,7 @@ function RoleHomeTab({ go }) {
                 </>} />
             ))}
           </Panel>
-          <div className="grid lg:grid-cols-2 gap-4">
+          <div className="grid items-start gap-5 lg:grid-cols-2">
             {admissionsPanel("My ward patients")}
             <Panel title="Latest shift handovers" icon={ScrollText}
               action={<Button size="sm" variant="outline" onClick={() => go("nursing")}>Open nursing</Button>}>
@@ -779,7 +788,7 @@ function RoleHomeTab({ go }) {
 
       {home === "doctor" && (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
             <Kpi label="OPD waiting" icon={ClipboardList} value={c.tokens_waiting || 0}
               sub={`${c.tokens_in_consultation || 0} in consultation · ${c.tokens_completed || 0} done`} />
             <Kpi label="Admitted (rounds)" icon={BedDouble} value={c.admitted || 0}
@@ -795,7 +804,7 @@ function RoleHomeTab({ go }) {
             <Button variant="outline" onClick={() => go("patient", { view: "history" })}>Patient</Button>
             <Button variant="outline" onClick={() => go("ot")}>OT list</Button>
                       </div>
-          <div className="grid lg:grid-cols-2 gap-4">
+          <div className="grid items-start gap-5 lg:grid-cols-2">
             <Panel title="OPD queue today" icon={ClipboardList}>
               {!(data.tokens || []).filter((t) => !["completed", "cancelled"].includes(t.status)).length &&
                 <Empty text="OPD queue is clear." />}
@@ -805,7 +814,7 @@ function RoleHomeTab({ go }) {
             </Panel>
             {admissionsPanel("Rounds — admitted patients")}
           </div>
-          <div className="grid lg:grid-cols-2 gap-4">
+          <div className="grid items-start gap-5 lg:grid-cols-2">
             <Panel title="Lab reports ready today" icon={FlaskConical}
               action={<Button size="sm" variant="outline" onClick={() => go("lab")}>Open lab</Button>}>
               {!(data.lab_reported_today || []).length && <Empty text="No reports completed today yet." />}
@@ -835,7 +844,7 @@ function RoleHomeTab({ go }) {
 
       {home === "billing" && (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
             <Kpi label="Collections today" icon={IndianRupee}
               value={formatINR(data.collections_today?.total || 0)}
               sub={`${data.collections_today?.receipts || 0} receipts`} />
@@ -866,7 +875,7 @@ function RoleHomeTab({ go }) {
                 </>} />
             ))}
           </Panel>
-          <div className="grid lg:grid-cols-2 gap-4">
+          <div className="grid items-start gap-5 lg:grid-cols-2">
             <Panel title="Collections today by mode" icon={IndianRupee}>
               <AmountList value={data.collections_today?.by_mode} empty="No collections today yet." />
             </Panel>
@@ -921,7 +930,7 @@ function RoleHomeTab({ go }) {
             <Button variant="outline" onClick={() => go("radiology")}>Radiology</Button>
             <Button variant="outline" onClick={() => go("patient", { view: "history" })}>Patient</Button>
           </div>
-          <div className="grid lg:grid-cols-2 gap-4">
+          <div className="grid items-start gap-5 lg:grid-cols-2">
             <Panel title="Lab pending" icon={FlaskConical}>
               {!(data.lab_pending || []).length && <Empty text="Lab worklist is clear." />}
               {(data.lab_pending || []).slice(0, 12).map((o) => (
@@ -953,7 +962,7 @@ function RoleHomeTab({ go }) {
 
 /* ---------------------------------------------------------------- dashboard */
 
-function DashboardTab({ go }) {
+function DashboardTab({ go, onQuickNew }) {
   const { data, loading, reload } = useLoad(async () => {
     const [status, mis, board, tokens, emergency, alerts] = await settled([
       getData("/hospital/status"),
@@ -979,7 +988,7 @@ function DashboardTab({ go }) {
         <div className="text-base font-semibold text-slate-900">Today</div>
         <Button variant="outline" size="sm" onClick={reload}><RefreshCw className="w-4 h-4 mr-1" /> Refresh</Button>
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
         <Kpi label="Beds occupied" icon={BedDouble} value={`${occupied} / ${totalBeds}`}
           sub={occ.rate_pct != null ? `${occ.rate_pct}% occupancy` : `${board.summary?.available || 0} available`} />
         <Kpi label="Collections (30d)" icon={IndianRupee} value={formatINR(mis.collections?.total || 0)}
@@ -994,7 +1003,7 @@ function DashboardTab({ go }) {
         <Kpi label="Low-stock items" icon={Boxes} value={lowStock}
           sub={`${data?.alerts?.expiring?.length || 0} expiring soon`} />
       </div>
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Collections by mode (30 days)" icon={Receipt}>
           <AmountList value={mis.collections?.by_mode} empty="No collections recorded yet." />
         </Panel>
@@ -1008,8 +1017,10 @@ function DashboardTab({ go }) {
             ["billing", "Billing"], ["emergency", "Emergency"], ["ipd", "Admit"],
             ["lab", "Lab"], ["pharmacy", "Pharmacy"]].map(([tab, label]) => (
             <Button key={tab} variant={tab === "patient-new" ? "default" : "outline"}
-              className="h-12 text-base" onClick={() => tab.startsWith("patient-")
-                ? go("patient", { view: tab === "patient-new" ? "new" : "find", clearPatient: tab === "patient-new" })
+              className="h-12 text-base" data-testid={tab === "patient-new" ? "dashboard-new-patient" : undefined}
+              onClick={() => tab === "patient-new" && onQuickNew ? onQuickNew()
+                : tab.startsWith("patient-")
+                ? go("patient", { view: "find" })
                 : go(tab)}>{label}</Button>
           ))}
         </div>
@@ -1091,7 +1102,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
 
   return (
     <div className="space-y-4" data-testid="hospital-front-office-tab">
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Registration" icon={UserPlus}>
           <div className="grid grid-cols-2 gap-2" role="group" aria-label="Patient type">
             {[["new", "New patient", "First visit — create UHID"],
@@ -1251,7 +1262,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
         </Panel>
       </div>
 
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Patient record (EMR)" icon={ClipboardList}>
           <PatientPicker label="Search patient" value={emr?.patient?.patient_id || ""}
             onChange={(id) => openEmr(id)} />
@@ -1394,7 +1405,7 @@ function OpdTab({ go, patientContext, onPatient }) {
           </div>
         )}
       </Panel>
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Vitals" icon={Activity}>
           <div className="grid grid-cols-3 gap-2">
             <F label="BP systolic" type="number" value={vitals.bp_systolic} onChange={setVitals("bp_systolic")} />
@@ -1919,7 +1930,7 @@ function NursingTab() {
         {needAdmission && <p className="text-xs text-slate-500">Select an admitted patient for notes, MAR, fluids and rounds. Shift handover works without one.</p>}
       </Panel>
       {loading && !data ? <Spinner /> : (
-        <div className="grid lg:grid-cols-2 gap-4">
+        <div className="grid items-start gap-5 lg:grid-cols-2">
           <Panel title="Nursing notes & vitals" icon={ClipboardList}>
             <Area label="Note" rows={2} value={note.note} onChange={setNote("note")} />
             <div className="grid grid-cols-4 gap-2">
@@ -2179,7 +2190,7 @@ function OtTab() {
 
   return (
     <div className="space-y-4" data-testid="hospital-ot-tab">
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Book operation theatre" icon={Scissors}>
           <AdmissionPicker label="Admitted patient (optional)" value={form.admission_id}
             onChange={set("admission_id")} />
@@ -2279,7 +2290,7 @@ function LabTab({ go, patientContext, onPatient }) {
 
   return (
     <div className="space-y-4" data-testid="hospital-lab-tab">
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Order lab test" icon={FlaskConical}>
           <PatientPicker value={form.patient_id} initialPatient={patientContext}
             onChange={(id, pt) => { set("patient_id")(id); if (onPatient) onPatient(pt || null); }} />
@@ -2403,7 +2414,7 @@ function RadiologyTab({ go, patientContext, onPatient }) {
 
   return (
     <div className="space-y-4" data-testid="hospital-radiology-tab">
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Order imaging" icon={Scan}>
           <PatientPicker value={form.patient_id} initialPatient={patientContext}
             onChange={(id, pt) => { set("patient_id")(id); if (onPatient) onPatient(pt || null); }} />
@@ -2561,7 +2572,7 @@ function InventoryTab() {
         </Card>
       )}
       {loading && !data ? <Spinner /> : (
-        <div className="grid lg:grid-cols-2 gap-4">
+        <div className="grid items-start gap-5 lg:grid-cols-2">
           <Panel title="Items" icon={Boxes}>
             <div className="grid grid-cols-2 gap-2">
               <F label="Item name" value={item.name} onChange={setItem("name")} />
@@ -3004,7 +3015,7 @@ function LabRadioBilling({ refreshKey, onChanged, patientContext = null, onPatie
   })), 0, 0);
 
   return (
-    <div className="grid lg:grid-cols-2 gap-4">
+    <div className="grid items-start gap-5 lg:grid-cols-2">
       <Panel title="Lab & Radio billing — unbilled orders" icon={FlaskConical}>
         <PatientPicker label="Patient (optional filter)" value={patientId} initialPatient={patientContext}
           onChange={(id, pt) => { setPatientId(id); if (onPatient) onPatient(pt || null); }} />
@@ -3116,7 +3127,7 @@ function DiscountBilling({ refreshKey, onChanged }) {
     `/hospital/billing/discount-requests/${idOf(r, "request_id", "discount_request_id")}`,
     { status }, `Discount ${status}`, refresh);
   return (
-    <div className="grid lg:grid-cols-2 gap-4">
+    <div className="grid items-start gap-5 lg:grid-cols-2">
       <Panel title="Request discount" icon={IndianRupee}>
         <div className="grid grid-cols-2 gap-2">
           {[["bill", "OPD / Lab / EMG bill"], ["admission", "IP admission"]].map(([id, label]) => (
@@ -3192,7 +3203,7 @@ function AdvanceBilling({ refreshKey, onChanged, patientContext = null, onPatien
   const { data: duesData } = useLoad(() => getData("/hospital/billing/dues"), [refreshKey]);
   const dues = duesData?.items || [];
   return (
-    <div className="grid lg:grid-cols-2 gap-4">
+    <div className="grid items-start gap-5 lg:grid-cols-2">
       <Panel title="Advance Deposit" icon={Wallet}>
         <div className="grid grid-cols-2 gap-2">
           {[["patient", "For patient"], ["admission", "For admission (IP)"]].map(([id, label]) => (
@@ -3291,7 +3302,7 @@ function EmergencyBilling({ tariffs, refreshKey, onChanged }) {
           </div>
         )}
       </Panel>
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <StandaloneBillCreator key={triageId || "emg-free"} billType="emergency"
           heading={selected ? `EMG bill · ${selected.patient_name || "Unknown"}` : "EMG bill (free name)"}
           tariffs={tariffs} onCreated={onChanged} allowFreeName finaliseLabel="EMG finalise"
@@ -3440,7 +3451,7 @@ function BillingTab({ go, patientContext, onPatient, initialSection = "opd" }) {
           )}
           {section === "shares" && <SharesBilling refreshKey={refreshKey} />}
           {section === "masters" && (
-            <div className="grid lg:grid-cols-2 gap-4">
+            <div className="grid items-start gap-5 lg:grid-cols-2">
               <Panel title="Tariff master" icon={ClipboardList}>
                 <div className="grid grid-cols-2 gap-2">
                   <F label="Service / item name" value={tariff.name} onChange={setTariff("name")} />
@@ -3513,7 +3524,7 @@ function InsuranceTab() {
 
   return (
     <div className="space-y-4" data-testid="hospital-insurance-tab">
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="New insurance / TPA claim" icon={ShieldCheck}>
           <AdmissionPicker label="Admission" value={form.admission_id} onChange={set("admission_id")} status="" />
           <F label="Insurer / TPA" value={form.insurer} onChange={set("insurer")} />
@@ -3601,7 +3612,7 @@ function MisTab() {
             { value: "90", label: "Last 90 days" }]} />
         <Button variant="outline" size="sm" onClick={reload}><RefreshCw className="w-4 h-4 mr-1" /> Refresh</Button>
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
         <Kpi label="Collections" icon={IndianRupee} value={formatINR(m.collections?.total || 0)}
           sub={`Dues ${formatINR(m.dues_total || 0)}`} />
         <Kpi label="Bed occupancy" icon={BedDouble}
@@ -3614,7 +3625,7 @@ function MisTab() {
           sub={`${m.opd_visits ?? 0} OPD visits · ${m.tokens_today ?? 0} tokens today`} />
         <Kpi label="Emergency waiting" icon={Siren} value={m.emergency_waiting ?? 0} />
       </div>
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Collections by mode" icon={Receipt}>
           <AmountList value={m.collections?.by_mode} />
         </Panel>
@@ -3968,7 +3979,7 @@ function SettingsTab() {
         </p>
       </Panel>
 
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <Panel title="Hospital profile" icon={Building2}>
           <div className="grid sm:grid-cols-2 gap-2">
             {[["name", "Hospital name"], ["legal_name", "Legal name"], ["phone", "Phone"],
@@ -4136,7 +4147,7 @@ function SettingsTab() {
         <Button size="sm" onClick={() => save("roles")}>Save roles</Button>
       </Panel>
 
-      <div className="grid lg:grid-cols-2 gap-4">
+      <div className="grid items-start gap-5 lg:grid-cols-2">
         <MasterManager title="Departments" icon={Building2} endpoint="/hospital/departments"
           idKey="department_id" items={data.departments} reload={reload}
           fields={[{ k: "name", label: "Department name" }, { k: "code", label: "Code" },
@@ -4202,22 +4213,22 @@ function SettingsTab() {
 /* --------------------------------------------------------------------- main */
 
 const TABS = [
-  { id: "home", label: "Dashboard", icon: Home },
-  { id: "patient", label: "Patient", icon: Users },
-  { id: "opd", label: "OPD", icon: Stethoscope },
-  { id: "ipd", label: "IPD", icon: BedDouble },
-  { id: "nursing", label: "Nursing", icon: HeartPulse },
-  { id: "emergency", label: "Emergency", icon: Siren },
-  { id: "ot", label: "OT", icon: Scissors },
-  { id: "lab", label: "Lab", icon: FlaskConical },
-  { id: "radiology", label: "Radiology", icon: Scan },
-  { id: "pharmacy", label: "Pharmacy", icon: Pill },
-  { id: "inventory", label: "Inventory", icon: Boxes },
-  { id: "billing", label: "Billing", icon: Receipt },
-  { id: "insurance", label: "Insurance", icon: ShieldCheck },
-  { id: "mis", label: "Reports", icon: BarChart3 },
-  { id: "audit", label: "Audit", icon: ScrollText },
-  { id: "settings", label: "Settings", icon: SettingsIcon },
+  { id: "home", label: "Dashboard", icon: Home, desc: "Live queues, beds, emergency and today’s work — by role." },
+  { id: "patient", label: "Patient", icon: Users, desc: "Register, find and open the full patient record." },
+  { id: "opd", label: "OPD", icon: Stethoscope, desc: "Tokens, vitals, consultation and prescription." },
+  { id: "ipd", label: "IPD", icon: BedDouble, desc: "Admissions, bed board, transfer and discharge." },
+  { id: "nursing", label: "Nursing", icon: HeartPulse, desc: "Vitals, medicines due, rounds and handovers." },
+  { id: "emergency", label: "Emergency", icon: Siren, desc: "Fast triage, stabilise, admit or refer." },
+  { id: "ot", label: "OT", icon: Scissors, desc: "Operation list, team, status and notes." },
+  { id: "lab", label: "Lab", icon: FlaskConical, desc: "Orders, sample status and reports." },
+  { id: "radiology", label: "Radiology", icon: Scan, desc: "Imaging orders and reports." },
+  { id: "pharmacy", label: "Pharmacy", icon: Pill, desc: "Prescriptions waiting and dispensing." },
+  { id: "inventory", label: "Inventory", icon: Boxes, desc: "Stock, indents, purchase and issue." },
+  { id: "billing", label: "Billing", icon: Receipt, desc: "OPD, lab, IPD final, dues and deposits." },
+  { id: "insurance", label: "Insurance", icon: ShieldCheck, desc: "Pre-auth, claims, queries and settlement." },
+  { id: "mis", label: "Reports", icon: BarChart3, desc: "Collections, occupancy and hospital reports." },
+  { id: "audit", label: "Audit", icon: ScrollText, desc: "Who changed what, and when." },
+  { id: "settings", label: "Settings", icon: SettingsIcon, desc: "Hospital profile, masters, roles and letterhead." },
 ];
 
 // Tab -> RBAC module (backend /hospital/permissions read_modules).
@@ -4246,6 +4257,7 @@ export default function Hospital() {
   const [enriched, setEnriched] = useState(null);
   const [showMore, setShowMore] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [quickNewOpen, setQuickNewOpen] = useState(false);
   const [paletteQ, setPaletteQ] = useState("");
   const [paletteResults, setPaletteResults] = useState([]);
   const [recentPatients, setRecentPatients] = useState(() => {
@@ -4388,49 +4400,60 @@ export default function Hospital() {
   const fastTabs = visibleTabs.filter((t) => FAST.includes(t.id));
   const moreTabs = visibleTabs.filter((t) => !FAST.includes(t.id));
   return (
-    <div className="p-4 sm:p-6 lg:p-10 max-w-7xl mx-auto fade-in" data-testid="hospital-page">
-      <div className="mb-5">
-        <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2 flex items-center gap-2">
-          <Building2 className="w-3.5 h-3.5" /> Hospital
+    <div className="hospital-page mx-auto max-w-[1440px] p-4 fade-in sm:p-6 lg:p-8" data-testid="hospital-page">
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <div className="hospital-eyebrow mb-2.5">
+            <Building2 className="h-3.5 w-3.5" /> Hospital
+          </div>
+          <h1 className="text-[28px] font-bold leading-tight tracking-tight text-slate-900 lg:text-[32px]">
+            {active?.label || "Hospital"}
+          </h1>
+          {active?.desc && <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-500">{active.desc}</p>}
         </div>
-        <h1 className="text-2xl lg:text-3xl font-bold text-slate-900">
-          {active?.label || "Hospital"}
-        </h1>
+        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
+        {canRegister && (
+          <Button className="h-11 px-5 text-base shadow-md" data-testid="hospital-new-patient"
+            onClick={() => setQuickNewOpen(true)}>
+            <UserPlus className="mr-2 h-5 w-5" /> New patient
+          </Button>
+        )}
+        <button type="button" onClick={() => setPaletteOpen(true)} data-testid="hospital-search-patient"
+          className="flex w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 shadow-card transition-colors hover:border-blue-200 hover:bg-blue-50/50 sm:w-[340px]">
+          <Search className="h-4 w-4 shrink-0 text-slate-400" />
+          <span className="flex-1 truncate text-left">Search patient — name, phone, UHID</span>
+          <kbd className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">Ctrl K</kbd>
+        </button>
+        </div>
       </div>
-      <div className="flex flex-wrap gap-1.5 pb-2 mb-5" data-testid="hospital-tabs">
+      <div className="hospital-tabbar mb-5" data-testid="hospital-tabs" role="tablist" aria-label="Hospital sections">
         {fastTabs.map((t) => (
           <button key={t.id} type="button" onClick={() => go(t.id)} data-testid={`hospital-tab-${t.id}`}
-            className={`flex items-center gap-1.5 whitespace-nowrap px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${
-              tab === t.id ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700"
-            }`}>
+            role="tab" aria-selected={tab === t.id}
+            className={`hospital-tab ${tab === t.id ? "hospital-tab-active" : ""}`}>
             <t.icon className="w-4 h-4" /> {t.label}
           </button>
         ))}
         <button type="button" onClick={() => setShowMore((v) => !v)} data-testid="hospital-tab-more"
-          className="px-4 py-2.5 rounded-lg text-sm font-medium bg-white border border-slate-200 text-slate-600 hover:bg-slate-50">
+          aria-expanded={showMore}
+          className="hospital-tab">
           {showMore ? "Less" : "More"} ▾
         </button>
         {(showMore || moreTabs.some((t) => t.id === tab)) && moreTabs.map((t) => (
           <button key={t.id} type="button" onClick={() => go(t.id)} data-testid={`hospital-tab-${t.id}`}
-            className={`flex items-center gap-1.5 whitespace-nowrap px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-              tab === t.id ? "bg-blue-600 text-white" : "bg-slate-50 border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
-            }`}>
+            role="tab" aria-selected={tab === t.id}
+            className={`hospital-tab ${tab === t.id ? "hospital-tab-active" : ""}`}>
             <t.icon className="w-4 h-4" /> {t.label}
           </button>
         ))}
       </div>
-      <button type="button" onClick={() => setPaletteOpen(true)} data-testid="hospital-search-patient"
-        className="mb-4 flex w-full sm:w-auto items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-500 hover:bg-blue-50">
-        <Search className="w-4 h-4" /> Search patient — name, phone, UHID
-        <kbd className="ml-2 rounded border border-slate-200 bg-slate-50 px-1.5 text-xs">Ctrl K</kbd>
-      </button>
       {!patientContext && recentPatients.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-1.5" data-testid="recent-patients">
           <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">Recent</span>
           {recentPatients.map((r) => (
             <button key={r.patient_id} type="button"
               onClick={() => go("patient", { view: "history", ...patientToParams(r) })}
-              className="rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-blue-50">
+              className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-card transition-colors hover:border-blue-200 hover:bg-blue-50">
               {r.name || "Patient"}{r.uhid ? ` · ${r.uhid}` : ""}
             </button>
           ))}
@@ -4448,8 +4471,8 @@ export default function Hospital() {
       )}
       <PatientContextBar patient={patientContext} go={go} onClear={clearPatient} canTab={canTab} />
       {paletteOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 p-4" onClick={() => setPaletteOpen(false)} data-testid="patient-palette">
-          <div className="mx-auto mt-16 max-w-lg rounded-xl bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="fixed inset-0 z-50 bg-slate-900/40 p-4 backdrop-blur-[2px]" onClick={() => setPaletteOpen(false)} data-testid="patient-palette">
+          <div className="mx-auto mt-16 max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center gap-2 border-b border-slate-100 px-4 py-3">
               <Search className="w-4 h-4 text-slate-400" />
               <input autoFocus value={paletteQ} onChange={(e) => setPaletteQ(e.target.value)}
@@ -4461,7 +4484,7 @@ export default function Hospital() {
               {(paletteQ.trim().length >= 2 ? paletteResults : recentPatients).map((pt) => (
                 <button key={pt.patient_id} type="button"
                   onClick={() => { setPaletteOpen(false); setPaletteQ(""); go("patient", { view: "history", ...patientToParams(pt) }); }}
-                  className="w-full rounded-lg px-3 py-2.5 text-left text-sm hover:bg-blue-50">
+                  className="w-full rounded-xl px-3.5 py-3 text-left text-sm transition-colors hover:bg-blue-50">
                   <span className="font-semibold text-slate-900">{pt.name || "Patient"}</span>
                   <span className="text-xs text-slate-500">{pt.uhid ? ` · UHID ${pt.uhid}` : ""}{pt.phone ? ` · ${pt.phone}` : ""}</span>
                 </button>
@@ -4485,13 +4508,14 @@ export default function Hospital() {
           <Button className="mt-4" onClick={() => go("home")}>Go to Dashboard</Button>
         </CardContent></Card>
       )}
-      {!tabDenied && tab === "home" && (<div className="space-y-6"><RoleHomeTab go={go} /><DashboardTab go={go} /></div>)}
+      {!tabDenied && tab === "home" && (<div className="space-y-6"><RoleHomeTab go={go} /><DashboardTab go={go} onQuickNew={canRegister ? () => setQuickNewOpen(true) : null} /></div>)}
       {!tabDenied && tab === "patient" && (
         <div className="space-y-4" data-testid="hospital-patient-tab">
-          <div className="flex flex-wrap gap-1.5" data-testid="patient-views">
+          <div className="flex w-fit max-w-full flex-wrap gap-1 rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-card" data-testid="patient-views">
             {[["new", "New patient", UserPlus], ["find", "Find patient", Search], ["history", "History", Waypoints]].map(([v, label, Icon]) => (
               <button key={v} type="button" onClick={() => go("patient", { view: v })} data-testid={`patient-view-${v}`}
-                className={`flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-sm font-semibold transition-colors ${patientView === v ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-700 hover:bg-blue-50 hover:text-blue-700"}`}>
+                aria-pressed={patientView === v}
+                className={`hospital-tab ${patientView === v ? "hospital-tab-active" : ""}`}>
                 <Icon className="w-4 h-4" /> {label}
               </button>
             ))}
@@ -4516,6 +4540,21 @@ export default function Hospital() {
       {!tabDenied && tab === "mis" && <MisTab />}
       {!tabDenied && tab === "audit" && <AuditTab />}
       {!tabDenied && tab === "settings" && <SettingsTab />}
+      <QuickNewPatient open={quickNewOpen} mode="hospital" onClose={() => setQuickNewOpen(false)}
+        onSaved={(pt, res) => setPatientContext(pt, {
+          token_number: res?.token?.token_number, token_id: res?.token?.token_id,
+          department: res?.token?.department,
+        })}
+        actions={[
+          { id: "opd", label: "OPD", sub: "Doctor visit" },
+          { id: "lab", label: "Lab", sub: "Order tests" },
+          { id: "ipd", label: "Admit", sub: "IPD · pick a bed" },
+          { id: "emergency", label: "Emergency", sub: "Triage now" },
+          { id: "billing", label: "Billing", sub: "OPD / Lab / dues" },
+          { id: "record", label: "Patient record", sub: "Full history" },
+        ]}
+        onNext={(id) => id === "record" ? go("patient", { view: "history" })
+          : go(id, id === "billing" ? { bill: "opd" } : {})} />
     </div>
   );
 }
