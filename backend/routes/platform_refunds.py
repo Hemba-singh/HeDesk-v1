@@ -283,6 +283,9 @@ async def padmin_refund_payment(session_id: str, body: RefundRequest, request: R
         meta={"amount": amount, "payment_session_id": session_id, "mode": mode,
               "status": doc["status"], "is_partial": doc["is_partial"]},
     )
+    if doc["status"] == "completed":
+        from routes.notifications import send_refund_email
+        await send_refund_email(txn.get("clinic_id"), amount, refund_id)
     await send_owner_alert("Refund issued", [
         f"Clinic: <b>{doc['clinic_name']}</b> ({txn.get('clinic_id')})",
         f"Amount: <b>₹{amount:,.2f}</b> of ₹{amount_paid:,.2f} ({'partial' if doc['is_partial'] else 'full'})",
@@ -324,6 +327,10 @@ async def padmin_sync_refund(refund_id: str, request: Request,
     if status == "failed":
         await _release_refund_reservation(
             refund["payment_session_id"], float(refund.get("amount") or 0))
+    if status == "completed":
+        from routes.notifications import send_refund_email
+        await send_refund_email(refund.get("clinic_id"), refund.get("amount"),
+                                refund.get("refund_id"))
     return {"ok": True, "refund": {**refund, **update}, "synced": True}
 
 
@@ -410,11 +417,20 @@ async def razorpay_webhook(request: Request):
         payment = ((entities.get("payment") or {}).get("entity")) or {}
         order_id = payment.get("order_id")
         if order_id:
-            await db.payment_transactions.update_one(
-                {"session_id": order_id, "payment_status": {"$nin": ["paid"]}},
+            failed_txn = await db.payment_transactions.find_one(
+                {"session_id": order_id}, {"_id": 0})
+            result = await db.payment_transactions.update_one(
+                {"session_id": order_id, "payment_status": {"$nin": ["paid", "failed"]}},
                 {"$set": {"payment_status": "failed", "status": "failed",
                           "failure_reason": payment.get("error_description") or "Payment failed",
                           "updated_at": _iso(datetime.now(timezone.utc))}})
+            if result.modified_count and failed_txn and failed_txn.get("provider") != "razorpay_invoice":
+                from routes.notifications import send_payment_failed_email
+                await send_payment_failed_email(
+                    failed_txn.get("clinic_id"), failed_txn.get("plan_id"),
+                    amount=failed_txn.get("amount"),
+                    payment_ref=payment.get("id") or order_id,
+                    reason=payment.get("error_description"))
         return {"received": True, "event": event}
 
     entity = ((entities.get("refund") or {}).get("entity")) or {}
@@ -444,4 +460,8 @@ async def razorpay_webhook(request: Request):
     if status == "failed" and result.modified_count and refund:
         await _release_refund_reservation(
             refund["payment_session_id"], float(refund.get("amount") or 0))
+    if status == "completed" and result.modified_count and refund:
+        from routes.notifications import send_refund_email
+        await send_refund_email(refund.get("clinic_id"), refund.get("amount"),
+                                refund.get("refund_id"))
     return {"received": True, "matched": result.matched_count}

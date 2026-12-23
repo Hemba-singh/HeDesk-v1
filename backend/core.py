@@ -92,7 +92,10 @@ EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
 APP_NAME = os.environ.get('APP_NAME', 'hedesk')
 STRIPE_API_KEY = os.environ.get('STRIPE_API_KEY', '')
 RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
-SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'onboarding@resend.dev')
+SENDER_EMAIL = os.environ.get('SENDER_EMAIL', 'hello@hedesk.help')
+SENDER_NAME = os.environ.get('SENDER_NAME', 'HeDesk')
+REPLY_TO_EMAIL = os.environ.get('REPLY_TO_EMAIL', 'support@hedesk.help')
+APP_BASE_URL = os.environ.get('APP_BASE_URL', 'https://hedesk.help').rstrip('/')
 RAZORPAY_KEY_ID = os.environ.get('RAZORPAY_KEY_ID', '')
 RAZORPAY_KEY_SECRET = os.environ.get('RAZORPAY_KEY_SECRET', '')
 MSG91_AUTH_KEY = os.environ.get('MSG91_AUTH_KEY', '')
@@ -126,6 +129,40 @@ if not TRUST_PROXY:
 
 if RESEND_API_KEY:
     resend.api_key = RESEND_API_KEY
+
+
+def _sender_address() -> str:
+    raw = (SENDER_EMAIL or 'hello@hedesk.help').strip()
+    if '<' in raw and '>' in raw:
+        return raw
+    name = (SENDER_NAME or 'HeDesk').strip()
+    return f"{name} <{raw}>" if name else raw
+
+
+def _send_email_sync(to_email: str, subject: str, html: str = None,
+                     text: str = None, reply_to: str = None):
+    if not RESEND_API_KEY:
+        logger.warning("[EMAIL STUB] No Resend key. Would send to %s: %s", to_email, subject)
+        return None
+    params = {"from": _sender_address(), "to": [to_email], "subject": subject,
+              "reply_to": reply_to or REPLY_TO_EMAIL}
+    if html:
+        params["html"] = html
+    if text:
+        params["text"] = text
+    if not html and not text:
+        params["text"] = subject
+    try:
+        return resend.Emails.send(params)
+    except Exception as e:
+        logger.error(f"Resend send failed to {to_email}: {e}")
+        return None
+
+
+async def send_email(to_email: str, subject: str, html: str = None,
+                     text: str = None, reply_to: str = None):
+    return await asyncio.to_thread(
+        _send_email_sync, to_email, subject, html, text, reply_to)
 
 razorpay_client = None
 if RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET:

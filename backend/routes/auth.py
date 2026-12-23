@@ -136,6 +136,8 @@ async def signup(payload: SignupRequest, response: Response, request: Request):
     })
 
     await _send_verification_email(user_id, email, payload.name)
+    from routes.notifications import send_welcome_email
+    await send_welcome_email(clinic_id)
     token = create_access_token(user_id, email, token_version=0)
     set_auth_cookie(response, token)
 
@@ -356,6 +358,8 @@ async def google_session(request: Request, response: Response):
             "token_version": 0,
             "created_at": now_iso,
         })
+        from routes.notifications import send_welcome_email
+        await send_welcome_email(clinic_id)
 
     expires_at = datetime.now(timezone.utc) + timedelta(days=7)
     await db.user_sessions.insert_one({
@@ -385,19 +389,7 @@ async def google_session(request: Request, response: Response):
 
 
 # ----------------------- Password Reset -----------------------
-def _send_email_async(to_email: str, subject: str, html: str):
-    if not RESEND_API_KEY:
-        logger.warning(f"[EMAIL STUB] No Resend key. Would send to {to_email}: {subject}")
-        return None
-    try:
-        params = {"from": SENDER_EMAIL, "to": [to_email], "subject": subject, "html": html}
-        return resend.Emails.send(params)
-    except Exception as e:
-        logger.error(f"Resend send failed: {e}")
-        return None
-
-async def send_email(to_email: str, subject: str, html: str):
-    return await asyncio.to_thread(_send_email_async, to_email, subject, html)
+# send_email lives in core.py (HeDesk <hello@hedesk.help>, reply-to support)
 
 @api_router.post("/auth/forgot-password")
 async def forgot_password(payload: ForgotPasswordRequest, request: Request):

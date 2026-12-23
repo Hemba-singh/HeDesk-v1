@@ -73,7 +73,8 @@ async def system_integrations(user: dict = Depends(get_current_user)):
         },
         "razorpay": {"configured": bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)},
         "stripe": {"configured": bool(STRIPE_API_KEY)},
-        "resend": {"configured": bool(RESEND_API_KEY)},
+        "resend": {"configured": bool(RESEND_API_KEY),
+                   "sender": "hello@hedesk.help", "reply_to": "support@hedesk.help"},
         "object_storage": {"configured": bool(EMERGENT_LLM_KEY)},
         "patient_app_api": {"configured": bool(PATIENT_APP_API_KEY)},
         "whatsapp_fast2sms": {
@@ -319,6 +320,8 @@ async def on_startup():
         await db.health_alert_acks.create_index("alert_key", unique=True)
         await db.users.create_index([("clinic_id", 1), ("last_login_at", -1)])
         await db.webhook_events.create_index("event_key", unique=True)
+        await db.email_notifications.create_index("notification_key", unique=True)
+        await db.email_notifications.create_index([("clinic_id", 1), ("created_at", -1)])
         await db.auth_attempts.create_index([("scope", 1), ("email", 1), ("created_at", -1)])
         await db.auth_attempts.create_index("expires_at", expireAfterSeconds=0)
         await db.payment_transactions.create_index("session_id")
@@ -436,10 +439,16 @@ async def _trial_reminder_loop():
 
 
 async def _send_trial_reminders():
+    # Email pass first: independent of WhatsApp configuration.
+    try:
+        from routes.notifications import send_trial_billing_email_pass
+        await send_trial_billing_email_pass()
+    except Exception as e:
+        logger.warning(f"Trial/billing email pass failed: {e}")
     from routes.whatsapp import send_text, _wasender_configured
 
     if not _wasender_configured():
-        logger.info("Trial reminders skipped: WASENDER_API_KEY not set")
+        logger.info("Trial WhatsApp reminders skipped: WASENDER_API_KEY not set")
         return
 
     now = datetime.now(timezone.utc)

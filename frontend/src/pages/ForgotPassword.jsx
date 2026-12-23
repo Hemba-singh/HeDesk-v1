@@ -147,7 +147,7 @@ export default function ForgotPassword() {
               </div>
               <div>
                 <dt className="text-sm font-semibold text-slate-900">I didn't get the email — what now?</dt>
-                <dd className="text-sm text-slate-600">Check your spam or promotions folder. If your clinic admin set you up with a custom email domain, also check with your IT team that emails from <span className="font-mono text-xs">onboarding@resend.dev</span> are allow-listed.</dd>
+                <dd className="text-sm text-slate-600">Check your spam or promotions folder. If your clinic admin set you up with a custom email domain, also check with your IT team that emails from <span className="font-mono text-xs">hello@hedesk.help</span> are allow-listed.</dd>
               </div>
             </div>
           </dl>

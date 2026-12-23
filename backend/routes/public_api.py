@@ -814,22 +814,14 @@ async def create_payment_order(payload: CreateOrderRequest, request: Request,
     }
 
 async def _send_clinic_email_async(clinic_id: str, subject: str, body_text: str):
-    if not RESEND_API_KEY:
-        return
     try:
-        # Find first admin/doctor email
         admin = await db.users.find_one(
             {"clinic_id": clinic_id, "role": {"$in": ["admin", "doctor"]}},
             {"_id": 0, "email": 1},
         )
         if not admin or not admin.get("email"):
             return
-        await asyncio.to_thread(resend.Emails.send, {
-            "from": f"HeDesk <{SENDER_EMAIL}>",
-            "to": [admin["email"]],
-            "subject": subject,
-            "text": body_text,
-        })
+        await send_email(admin["email"], subject, text=body_text)
     except Exception as e:
         logger.warning(f"Resend email failed: {e}")
 

@@ -519,7 +519,7 @@ def _add_calendar_months(dt, months: int):
     return dt.replace(year=year, month=month, day=day)
 
 
-async def activate_paid_plan(clinic_id: str, plan_id: str):
+async def activate_paid_plan(clinic_id: str, plan_id: str, amount=None, payment_ref=None):
     """Store the plan's tier on clinic.plan and extend expiry by the plan's months.
 
     Renewals extend from the later of now or the current expiry, so paying
@@ -548,6 +548,11 @@ async def activate_paid_plan(clinic_id: str, plan_id: str):
         {"$set": {"plan": plan["tier"], "plan_expires_at": new_expiry.isoformat()}},
     )
     logger.info(f"Clinic {clinic_id} activated {plan_id} (tier={plan['tier']}, expires {new_expiry.isoformat()})")
+    from routes.notifications import send_payment_success_email
+    await send_payment_success_email(
+        clinic_id, plan_id, amount=amount or plan["amount"],
+        payment_ref=payment_ref, expires_at=new_expiry.isoformat())
+    return new_expiry
 
 def _make_stripe(http_request: Request):
     host = str(http_request.base_url).rstrip("/")
@@ -665,7 +670,8 @@ async def payment_status(session_id: str, http_request: Request, user: dict = De
     if new_pay_status == "paid" and txn.get("payment_status") != "paid":
         plan_id = txn.get("plan_id")
         clinic_id = txn.get("clinic_id")
-        await activate_paid_plan(clinic_id, plan_id)
+        await activate_paid_plan(clinic_id, plan_id, amount=txn.get("amount"),
+                                 payment_ref=session_id)
 
     return {"status": new_status, "payment_status": new_pay_status, "plan_id": txn.get("plan_id")}
 
@@ -687,7 +693,8 @@ async def stripe_webhook(request: Request):
                 )
                 clinic_id = txn.get("clinic_id")
                 plan_id = txn.get("plan_id")
-                await activate_paid_plan(clinic_id, plan_id)
+                await activate_paid_plan(clinic_id, plan_id, amount=txn.get("amount"),
+                                         payment_ref=session_id)
         return {"received": True}
     except Exception as e:
         logger.error(f"Webhook error: {e}")
@@ -1727,7 +1734,8 @@ async def claim_and_activate_razorpay(order_id: str, payment_id: str, source: st
     )
     if not claimed:
         return txn  # another path (verify/webhook) already activated it
-    await activate_paid_plan(txn["clinic_id"], txn.get("plan_id"))
+    await activate_paid_plan(txn["clinic_id"], txn.get("plan_id"),
+                             amount=txn.get("amount"), payment_ref=payment_id or order_id)
     logger.info(f"Razorpay ({source}): clinic {txn['clinic_id']} upgraded to {txn.get('plan_id')}")
     return txn
 
