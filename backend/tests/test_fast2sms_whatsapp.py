@@ -26,6 +26,7 @@ wa._assert_not_opted_out = _ok; wa._assert_send_allowed = _ok
 wa.require_whatsapp_sender = lambda: None
 wa.send_text = _ok; wa.send_document = _ok
 wa._safe_origin = lambda o: o if o.startswith("https://") else ""
+wa._wasender_configured = lambda: True
 sys.modules["routes"] = routes_pkg; sys.modules["routes.whatsapp"] = wa
 
 
@@ -183,5 +184,61 @@ rxpage = (BACKEND.parent / "frontend/src/pages/PublicPrescription.jsx").read_tex
 check("prescription page pdf", "/public/prescription/${token}/pdf" in rxpage)
 rxsrc = (BACKEND / "routes" / "prescriptions.py").read_text()
 check("public rx strips token", 'k != "share_token"' in rxsrc)
+
+
+# --- No new env: template defaults + WaSender/MSG91 reminder fallback ---
+for _k in ("FAST2SMS_REMINDER_TEMPLATE_ID", "FAST2SMS_CONFIRMED_TEMPLATE_ID",
+           "FAST2SMS_RESCHEDULE_TEMPLATE_ID", "FAST2SMS_CANCELLED_TEMPLATE_ID"):
+    os.environ.pop(_k, None)
+check("reminder default id", f.reminder_template_id() == "56224")
+check("ack default ids", (f.ack_template_id("confirm"), f.ack_template_id("reschedule"),
+      f.ack_template_id("cancel")) == ("56248", "56247", "56249"))
+check("fast2sms needs only key", f.fast2sms_configured() is True)
+check("active provider fast2sms", f.active_whatsapp_provider() == "fast2sms")
+os.environ.pop("FAST2SMS_API_KEY", None)
+check("active provider wasender fallback", f.active_whatsapp_provider() == "wasender")
+check("reminder fallback wired", "_reminder_via_wasender_or_msg91" in src
+      and "msg91_sms" in src)
+wasrc = (BACKEND / "routes" / "whatsapp.py").read_text()
+check("wasender log redacts tokens", "_redact_log_payload" in wasrc
+      and "<redacted secure link>" in wasrc)
+
+# Behaviour: no Fast2SMS key -> WaSender text with clinic name, stamped
+from datetime import datetime as _dt
+f.parse_appointment_datetime = lambda v: _dt(2026, 12, 24, 10, 30)
+sent = {}
+async def _fake_send_text(cid, pid, phone, text, mtype, sent_by=None):
+    sent.update(cid=cid, phone=phone, text=text, type=mtype); return {"success": True}
+f.send_text = _fake_send_text
+f.db = types.SimpleNamespace(appointments=FakeColl(), followups=FakeColl(),
+                             whatsapp_messages=FakeColl())
+apt2 = {"appointment_id": "apt_2", "clinic_id": "c1", "patient_id": "p1",
+        "patient_name": "Priya", "patient_phone": "9876543210",
+        "date_time": "2026-12-24T10:30:00", "doctor_name": "Dr A"}
+r = asyncio.run(f.send_appointment_reminder(apt2, "Elite Dental Clinic"))
+check("reminder via wasender", r["provider"] == "wasender"
+      and "Elite Dental Clinic" in sent["text"] and "24 Dec 2026" in sent["text"])
+check("reminder stamped wasender",
+      f.db.appointments.updates[-1][1]["$set"]["reminder_provider"] == "wasender")
+
+# WaSender absent -> MSG91 SMS with DLT variables; neither -> 503
+f._wasender_configured = lambda: False
+f.MSG91_AUTH_KEY = "k"; f.MSG91_TEMPLATE_ID = "t"
+f._format_msg91_mobile = lambda ph: "91" + "".join(c for c in ph if c.isdigit())[-10:]
+sms = {}
+async def _fake_sms(mobile, variables):
+    sms.update(mobile=mobile, variables=variables); return {"ok": True}
+f.send_msg91_sms = _fake_sms
+r = asyncio.run(f.send_appointment_reminder(apt2, "Elite Dental Clinic"))
+check("reminder via msg91 sms", r["provider"] == "msg91_sms"
+      and sms["mobile"] == "919876543210"
+      and sms["variables"]["clinic"] == "Elite Dental Clinic"
+      and sms["variables"]["name"] == "Priya")
+f.MSG91_AUTH_KEY = ""; f.MSG91_TEMPLATE_ID = ""
+try:
+    asyncio.run(f.send_appointment_reminder(apt2, "Elite Dental Clinic"))
+    check("no provider raises", False)
+except Exception as e:
+    check("no provider raises 503", getattr(e, "status_code", None) == 503)
 
 print(f"{passed} passed")

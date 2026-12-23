@@ -168,6 +168,23 @@ async def _assert_send_allowed(clinic_id: str, patient_id: Optional[str], phone:
                    "Please try again later or contact support to raise it.")
 
 
+def _redact_log_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Share tokens are secrets: never persist them in whatsapp_messages.
+
+    Invoice/prescription links and the PDF documentUrl carry the token;
+    redact those URLs (and any token-looking path segment) in the log
+    copy only — the message actually sent is unchanged."""
+    out = dict(payload or {})
+    for key in ("documentUrl", "document_url", "media_url"):
+        if out.get(key):
+            out[key] = "<redacted document link>"
+    if out.get("text"):
+        out["text"] = re.sub(
+            r"https?://\S+/(?:invoice|prescription)/\S+|https?://\S+/api/public/\S+",
+            "<redacted secure link>", str(out["text"]))
+    return out
+
+
 async def _log_message(clinic_id: str, patient_id: Optional[str], phone: str, msg_type: str,
                        payload: Dict[str, Any], response: Dict[str, Any], sent_by: Optional[str],
                        dedup_text: str = ""):
@@ -177,7 +194,7 @@ async def _log_message(clinic_id: str, patient_id: Optional[str], phone: str, ms
         "phone": phone,
         "type": msg_type,
         "dedup_key": _dedup_key(phone, dedup_text),
-        "payload": payload,
+        "payload": _redact_log_payload(payload),
         "response": response,
         "success": bool(response.get("success", True)) if isinstance(response, dict) else False,
         "sent_by": sent_by,

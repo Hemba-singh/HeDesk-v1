@@ -78,9 +78,9 @@ async def system_integrations(user: dict = Depends(get_current_user)):
         "object_storage": {"configured": bool(EMERGENT_LLM_KEY)},
         "patient_app_api": {"configured": bool(PATIENT_APP_API_KEY)},
         "whatsapp_fast2sms": {
-            "configured": bool(os.environ.get("FAST2SMS_API_KEY") and os.environ.get("FAST2SMS_REMINDER_TEMPLATE_ID")),
+            "configured": bool(os.environ.get("FAST2SMS_API_KEY")),  # template ids default in code
             "provider": "fast2sms",
-            "note": "Fast2SMS official WhatsApp API — appointment reminder templates with Confirm/Reschedule/Cancel webhook.",
+            "note": "Fast2SMS official WhatsApp API — reminder buttons/webhook. Without its key, reminders/invoice/prescription fall back to WaSender (reminders then MSG91 SMS).",
         },
         "whatsapp": {
             "configured": bool(WASENDER_API_KEY),

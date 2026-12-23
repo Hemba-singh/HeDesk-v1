@@ -13,12 +13,17 @@ Webhook: POST /api/webhook/fast2sms-whatsapp
   in the Fast2SMS panel; requests are rejected when it does not match.
 
 Env vars:
-  FAST2SMS_API_KEY                 required to send
-  FAST2SMS_REMINDER_TEMPLATE_ID    approved reminder template message_id
+  FAST2SMS_API_KEY                 only Fast2SMS env needed to send;
+                                   without it reminders/invoice/prescription
+                                   fall back to existing WaSender
+                                   (WASENDER_API_KEY), reminders then to
+                                   existing MSG91 SMS (MSG91_AUTH_KEY +
+                                   MSG91_TEMPLATE_ID) if WaSender is absent
+  FAST2SMS_REMINDER_TEMPLATE_ID    optional override; default 56224
   FAST2SMS_PHONE_NUMBER_ID         optional sender (virtual number) id
-  FAST2SMS_CONFIRMED_TEMPLATE_ID   optional, sent after Confirm tap
-  FAST2SMS_RESCHEDULE_TEMPLATE_ID  optional, sent after Reschedule tap
-  FAST2SMS_CANCELLED_TEMPLATE_ID   optional, sent after Cancel tap
+  FAST2SMS_CONFIRMED_TEMPLATE_ID   optional override; default 56248
+  FAST2SMS_RESCHEDULE_TEMPLATE_ID  optional override; default 56247
+  FAST2SMS_CANCELLED_TEMPLATE_ID   optional override; default 56249
   FAST2SMS_INVOICE_TEMPLATE_ID     optional override; default 56252
       (invoice_payment). No document header. variables_values in order:
       {{1}} patient name, {{2}} clinic/hospital name, {{3}} amount (Rs),
@@ -61,6 +66,7 @@ from urllib.parse import urlparse
 from routes.whatsapp import (
     _normalize_indian_phone, _assert_not_opted_out, _assert_send_allowed,
     require_whatsapp_sender, send_text, send_document, _safe_origin,
+    _wasender_configured,
 )
 
 ACTIONS = ("confirm", "reschedule", "cancel")
@@ -78,6 +84,10 @@ def _env(name: str) -> str:
 
 # Actual Fast2SMS templates submitted for HeDesk (message_ids are not
 # secrets). Env vars override them; 0/off/none disables that template.
+DEFAULT_REMINDER_TEMPLATE_ID = "56224"      # appointment_reminder
+DEFAULT_CONFIRMED_TEMPLATE_ID = "56248"     # appointment_confirmed_v2
+DEFAULT_RESCHEDULE_TEMPLATE_ID = "56247"    # appointment_reschedule
+DEFAULT_CANCELLED_TEMPLATE_ID = "56249"     # appointment_cancelled_v2
 DEFAULT_INVOICE_TEMPLATE_ID = "56252"       # invoice_payment
 DEFAULT_PRESCRIPTION_TEMPLATE_ID = "56255"  # prescription_pdf (document header)
 DEFAULT_PRESCRIPTION_LINK_TEMPLATE_ID = "56253"  # prescription_ready (link fallback)
@@ -88,6 +98,32 @@ def _template_id(env_name: str, default: str) -> str:
     if value.lower() in ("0", "off", "none", "disabled"):
         return ""
     return value or default
+
+
+def reminder_template_id() -> str:
+    return _template_id("FAST2SMS_REMINDER_TEMPLATE_ID", DEFAULT_REMINDER_TEMPLATE_ID)
+
+
+def ack_template_id(action: str) -> str:
+    env, default = {
+        "confirm": ("FAST2SMS_CONFIRMED_TEMPLATE_ID", DEFAULT_CONFIRMED_TEMPLATE_ID),
+        "reschedule": ("FAST2SMS_RESCHEDULE_TEMPLATE_ID", DEFAULT_RESCHEDULE_TEMPLATE_ID),
+        "cancel": ("FAST2SMS_CANCELLED_TEMPLATE_ID", DEFAULT_CANCELLED_TEMPLATE_ID),
+    }[action]
+    return _template_id(env, default)
+
+
+def msg91_sms_configured() -> bool:
+    return bool(globals().get("MSG91_AUTH_KEY") and globals().get("MSG91_TEMPLATE_ID"))
+
+
+def active_whatsapp_provider() -> str:
+    """What will actually send right now, with no new env vars added."""
+    if _env("FAST2SMS_API_KEY"):
+        return "fast2sms"
+    if _wasender_configured():
+        return "wasender"
+    return "none"
 
 
 def invoice_template_id() -> str:
@@ -105,7 +141,8 @@ def prescription_link_template_id() -> str:
 
 
 def fast2sms_configured() -> bool:
-    return bool(_env("FAST2SMS_API_KEY") and _env("FAST2SMS_REMINDER_TEMPLATE_ID"))
+    # Template ids have code defaults; the API key is the only env needed.
+    return bool(_env("FAST2SMS_API_KEY") and reminder_template_id())
 
 
 def parse_action(text: Any) -> Optional[str]:
@@ -314,13 +351,79 @@ def _fmt_date_time(date_time: str) -> tuple:
     return dt.strftime("%d %b %Y"), dt.strftime("%I:%M %p").lstrip("0")
 
 
+async def _stamp_reminder(appointment: dict, provider: str, request_id=None):
+    now = datetime.now(timezone.utc).isoformat()
+    await db.appointments.update_one(
+        {"appointment_id": appointment["appointment_id"],
+         "clinic_id": appointment["clinic_id"]},
+        {"$set": {"reminder_sent_at": now, "reminder_provider": provider,
+                  "reminder_request_id": request_id,
+                  "confirmation_status": appointment.get("confirmation_status") or "unconfirmed"}})
+    return now
+
+
+async def _reminder_via_wasender_or_msg91(appointment: dict, clinic_name: str,
+                                          sent_by: Optional[str] = None) -> Dict[str, Any]:
+    """No-Fast2SMS path: existing WaSender WhatsApp text (clinic name in
+    the message), else existing MSG91 DLT SMS. MSG91 is SMS-only — it
+    cannot carry WhatsApp buttons or PDF attachments, so it is used
+    only for this plain reminder, never invoice/prescription."""
+    phone = _normalize_indian_phone(appointment.get("patient_phone") or "")
+    date_s, time_s = _fmt_date_time(appointment.get("date_time") or "")
+    if _wasender_configured():
+        text = (
+            f"Hi {appointment.get('patient_name') or 'Patient'}, reminder from "
+            f"{clinic_name or 'your clinic'}. Your appointment is on {date_s} "
+            f"at {time_s}. Please reply here if you need to reschedule. Thank you.")
+        await send_text(appointment["clinic_id"], appointment.get("patient_id"),
+                        phone, text, "appointment_reminder", sent_by=sent_by)
+        await _stamp_reminder(appointment, "wasender")
+        return {"ok": True, "provider": "wasender",
+                "appointment_id": appointment["appointment_id"]}
+    if msg91_sms_configured():
+        # Same DLT variables as /appointments/sms-reminder.
+        await _assert_send_allowed(
+            appointment["clinic_id"], appointment.get("patient_id"), phone,
+            f"msg91_reminder:{appointment['appointment_id']}:{appointment.get('date_time')}",
+            "appointment_reminder")
+        result = await send_msg91_sms(_format_msg91_mobile(phone), {
+            "name": appointment.get("patient_name") or "Patient",
+            "doctor": appointment.get("doctor_name") or "",
+            "time": f"{time_s}, {date_s}",
+            "clinic": clinic_name or "Clinic",
+        })
+        if not result.get("ok"):
+            raise HTTPException(status_code=502,
+                                detail=result.get("message", "MSG91 SMS reminder failed"))
+        now = await _stamp_reminder(appointment, "msg91_sms")
+        await db.whatsapp_messages.insert_one({
+            "clinic_id": appointment["clinic_id"],
+            "patient_id": appointment.get("patient_id"), "phone": phone,
+            "type": "appointment_reminder", "provider": "msg91_sms",
+            "appointment_id": appointment["appointment_id"],
+            "dedup_key": hashlib.sha256(
+                f"{phone}\nmsg91_reminder:{appointment['appointment_id']}".encode()).hexdigest(),
+            "payload": {"channel": "sms"}, "response": {"ok": True},
+            "success": True, "sent_by": sent_by, "sent_at": now})
+        return {"ok": True, "provider": "msg91_sms",
+                "appointment_id": appointment["appointment_id"]}
+    raise HTTPException(
+        status_code=503,
+        detail="WhatsApp not configured: set WASENDER_API_KEY (existing) or "
+               "FAST2SMS_API_KEY, or MSG91_AUTH_KEY + MSG91_TEMPLATE_ID for SMS")
+
+
 async def send_appointment_reminder(appointment: dict, clinic_name: str,
                                     sent_by: Optional[str] = None) -> Dict[str, Any]:
-    """Send the approved reminder template for one appointment. Logs + stamps it."""
-    template_id = _env("FAST2SMS_REMINDER_TEMPLATE_ID")
-    if not template_id:
-        raise HTTPException(status_code=503,
-                            detail="Reminder template not configured (FAST2SMS_REMINDER_TEMPLATE_ID missing)")
+    """Reminder template when Fast2SMS key exists; otherwise WaSender/MSG91.
+
+    No new env vars are required for the fallback: template ids default
+    in code, and WaSender/MSG91 reuse their existing keys. Button taps
+    (Confirm/Reschedule/Cancel auto-update) need Fast2SMS + webhook
+    secret; the WaSender text asks the patient to reply instead."""
+    template_id = reminder_template_id()
+    if not template_id or not _env("FAST2SMS_API_KEY"):
+        return await _reminder_via_wasender_or_msg91(appointment, clinic_name, sent_by)
     phone = _normalize_indian_phone(appointment.get("patient_phone") or "")
     clinic_id = appointment["clinic_id"]
     date_s, time_s = _fmt_date_time(appointment.get("date_time") or "")
@@ -330,7 +433,13 @@ async def send_appointment_reminder(appointment: dict, clinic_name: str,
     await _assert_send_allowed(clinic_id, appointment.get("patient_id"), phone,
                                dedup_text, "appointment_reminder")
     body = build_template_payload(template_id, phone, variables, appointment["appointment_id"])
-    resp = await _fast2sms_send_template(body)
+    try:
+        resp = await _fast2sms_send_template(body)
+    except HTTPException as exc:
+        if not _template_not_approved(exc):
+            raise
+        logger.warning("appointment_reminder template not approved yet; WaSender/MSG91 fallback")
+        return await _reminder_via_wasender_or_msg91(appointment, clinic_name, sent_by)
     now = datetime.now(timezone.utc).isoformat()
     await db.whatsapp_messages.insert_one({
         "clinic_id": clinic_id, "patient_id": appointment.get("patient_id"),
@@ -341,11 +450,7 @@ async def send_appointment_reminder(appointment: dict, clinic_name: str,
         "response": resp, "request_id": resp.get("request_id"),
         "success": True, "sent_by": sent_by, "sent_at": now,
     })
-    await db.appointments.update_one(
-        {"appointment_id": appointment["appointment_id"], "clinic_id": clinic_id},
-        {"$set": {"reminder_sent_at": now, "reminder_provider": "fast2sms",
-                  "reminder_request_id": resp.get("request_id"),
-                  "confirmation_status": appointment.get("confirmation_status") or "unconfirmed"}})
+    await _stamp_reminder(appointment, "fast2sms", resp.get("request_id"))
     return {"ok": True, "provider": "fast2sms", "request_id": resp.get("request_id"),
             "appointment_id": appointment["appointment_id"]}
 
@@ -353,8 +458,15 @@ async def send_appointment_reminder(appointment: dict, clinic_name: str,
 @api_router.get("/whatsapp/fast2sms/status")
 async def fast2sms_status(user: dict = Depends(get_current_user)):
     return {"provider": "fast2sms", "configured": fast2sms_configured(),
+            "active_provider": active_whatsapp_provider(),
+            "wasender_configured": _wasender_configured(),
+            "msg91_sms_configured": msg91_sms_configured(),
             "has_api_key": bool(_env("FAST2SMS_API_KEY")),
-            "has_reminder_template": bool(_env("FAST2SMS_REMINDER_TEMPLATE_ID")),
+            "has_reminder_template": bool(reminder_template_id()),
+            "reminder_template_id": reminder_template_id() or None,
+            "confirmed_template_id": ack_template_id("confirm") or None,
+            "reschedule_template_id": ack_template_id("reschedule") or None,
+            "cancelled_template_id": ack_template_id("cancel") or None,
             "has_phone_number_id": bool(_env("FAST2SMS_PHONE_NUMBER_ID")),
             "has_invoice_template": bool(invoice_template_id()),
             "invoice_template_id": invoice_template_id() or None,
@@ -700,9 +812,7 @@ async def fast2sms_webhook(request: Request):
         return {"ok": True, "event": "ignored", "reason": f"appointment already {apt['status']}"}
     updates = await apply_patient_action(apt, info["action"])
     # Optional acknowledgement template (confirmed / reschedule help).
-    ack_template = _env("FAST2SMS_CONFIRMED_TEMPLATE_ID") if info["action"] == "confirm" \
-        else _env("FAST2SMS_RESCHEDULE_TEMPLATE_ID") if info["action"] == "reschedule" \
-        else _env("FAST2SMS_CANCELLED_TEMPLATE_ID")
+    ack_template = ack_template_id(info["action"])
     ack_sent = False
     if ack_template and _env("FAST2SMS_API_KEY"):
         try:
