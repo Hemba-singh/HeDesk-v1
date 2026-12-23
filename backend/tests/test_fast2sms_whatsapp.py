@@ -117,12 +117,14 @@ check("reschedule task", u["confirmation_status"] == "reschedule_requested"
       and len(fake.followups.docs) == 1)
 
 
-# invoice_payment 56252 / prescription_ready 56253: no document header,
-# body variables + dynamic URL-button suffix as the last variables_values slot
-for _k in ("FAST2SMS_INVOICE_TEMPLATE_ID", "FAST2SMS_PRESCRIPTION_TEMPLATE_ID"):
+# invoice_payment 56252 button; prescription_pdf 56255 document header
+# (PDF attached via media_url), 56253 link-button fallback while pending
+for _k in ("FAST2SMS_INVOICE_TEMPLATE_ID", "FAST2SMS_PRESCRIPTION_TEMPLATE_ID",
+           "FAST2SMS_PRESCRIPTION_LINK_TEMPLATE_ID"):
     os.environ.pop(_k, None)
 check("invoice default id", f.invoice_template_id() == "56252")
-check("rx default id", f.prescription_template_id() == "56253")
+check("rx default id", f.prescription_template_id() == "56255")
+check("rx link fallback id", f.prescription_link_template_id() == "56253")
 os.environ["FAST2SMS_INVOICE_TEMPLATE_ID"] = "99999"
 check("invoice env override", f.invoice_template_id() == "99999")
 os.environ["FAST2SMS_INVOICE_TEMPLATE_ID"] = "off"
@@ -132,9 +134,10 @@ os.environ.pop("FAST2SMS_INVOICE_TEMPLATE_ID", None)
 iv = f.invoice_template_variables("Priya", "Elite Dental Clinic", 1500.5, "SECRETTOKEN")
 check("invoice vars patient/clinic/amount/suffix",
       iv == ["Priya", "Elite Dental Clinic", "1,500.5", "SECRETTOKEN"])
-pv = f.prescription_template_variables("Priya", "City Hospital", "2026-12-23", "SECRETTOKEN")
-check("rx vars patient/clinic/date/suffix",
-      pv == ["Priya", "City Hospital", "23 Dec 2026", "SECRETTOKEN"])
+pv = f.prescription_template_variables("Priya", "City Hospital", "2026-12-23")
+check("rx vars patient/clinic/date", pv == ["Priya", "City Hospital", "23 Dec 2026"])
+lv = f.prescription_link_template_variables("Priya", "City Hospital", "2026-12-23", "SECRETTOKEN")
+check("rx link vars +suffix", lv == [*pv, "SECRETTOKEN"])
 check("rx date fallback", f._fmt_date_only("2026-12-23T10:00:00") == "23 Dec 2026")
 
 # Payloads exactly as Fast2SMS expects: pipe vars, suffix last, NO media
@@ -143,14 +146,22 @@ b = f.build_template_payload(f.invoice_template_id(), "9876543210", iv,
 check("invoice payload id", b["message_id"] == "56252")
 check("invoice payload vars", b["variables_values"] == "Priya|Elite Dental Clinic|1,500.5|SECRETTOKEN")
 check("invoice no media", "media_url" not in b and "document_filename" not in b)
+pdf_url = "https://hedesk.help/api/public/prescription/SECRETTOKEN/pdf"
 b = f.build_template_payload(f.prescription_template_id(), "9876543210", pv,
-                             "rx_abc", udf2="prescription_ready")
-check("rx payload id", b["message_id"] == "56253")
-check("rx payload vars", b["variables_values"] == "Priya|City Hospital|23 Dec 2026|SECRETTOKEN")
-check("rx no media", "media_url" not in b and "document_filename" not in b)
-check("udf2 type", b["udf2"] == "prescription_ready")
+                             "rx_abc", udf2="prescription_pdf",
+                             media_url=pdf_url,
+                             document_filename="Prescription-rx_abc.pdf")
+check("rx payload id", b["message_id"] == "56255")
+check("rx payload vars", b["variables_values"] == "Priya|City Hospital|23 Dec 2026")
+check("rx pdf attached", b["media_url"] == pdf_url
+      and b["document_filename"] == "Prescription-rx_abc.pdf")
+check("udf2 type", b["udf2"] == "prescription_pdf")
 red = f._redact_payload(b)
 check("token not logged", "SECRETTOKEN" not in str(red))
+lb = f.build_template_payload(f.prescription_link_template_id(), "9876543210", lv,
+                              "rx_abc", udf2="prescription_ready")
+check("rx link payload", lb["message_id"] == "56253" and "media_url" not in lb
+      and lb["variables_values"].endswith("|SECRETTOKEN"))
 tok, changed = f._secure_share_token("short")
 check("weak token rotated", changed and len(tok) >= 32)
 tok2, changed2 = f._secure_share_token(tok)
@@ -159,8 +170,7 @@ check("balance due", f._invoice_amount_due({"status": "partial", "balance_due": 
 check("paid due zero", f._invoice_amount_due({"status": "paid", "balance_due": 400}) == 0)
 check("invoice route", '/whatsapp/fast2sms/invoice/{invoice_id}' in src)
 check("rx route", '/whatsapp/fast2sms/prescription/{prescription_id}' in src)
-check("no media envs", "FAST2SMS_INVOICE_MEDIA" not in src
-      and "FAST2SMS_PRESCRIPTION_MEDIA" not in src)
+check("pdf media wired", "media_url=pdf_url" in src and "56255" in src)
 check("button urls documented", "hedesk.help/invoice/" in src
       and "hedesk.help/prescription/" in src)
 check("cancelled env", "FAST2SMS_CANCELLED_TEMPLATE_ID" in src)

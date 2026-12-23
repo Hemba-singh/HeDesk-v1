@@ -25,12 +25,17 @@ Env vars:
       then the dynamic URL-button suffix (secure share token) for
       https://hedesk.help/invoice/{{suffix}}. Set to 0/off to disable
       Fast2SMS for invoices and use the legacy sender.
-  FAST2SMS_PRESCRIPTION_TEMPLATE_ID optional override; default 56253
-      (prescription_ready). No document header. variables_values:
-      {{1}} patient name, {{2}} clinic/hospital name, {{3}} date, then
-      the dynamic URL-button suffix (secure share token) for
-      https://hedesk.help/prescription/{{suffix}} (page opens the PDF).
-      Set to 0/off to disable Fast2SMS for prescriptions.
+  FAST2SMS_PRESCRIPTION_TEMPLATE_ID optional override; default 56255
+      (prescription_pdf). Document (PDF) header: media_url is the
+      generated letterhead prescription PDF
+      (APP_BASE_URL/api/public/prescription/<token>/pdf), attached to
+      the WhatsApp message. variables_values: {{1}} patient name,
+      {{2}} clinic/hospital name, {{3}} date. Set to 0/off to disable
+      Fast2SMS for prescriptions.
+  FAST2SMS_PRESCRIPTION_LINK_TEMPLATE_ID optional override; default
+      56253 (prescription_ready, dynamic URL button to
+      https://hedesk.help/prescription/{{suffix}}). Link fallback used
+      while 56255 is pending approval.
   FAST2SMS_WEBHOOK_SECRET          required (webhook fails closed without it)
   FAST2SMS_BASE_URL                default https://www.fast2sms.com
   APP_BASE_URL                     public https origin for secure links
@@ -74,7 +79,8 @@ def _env(name: str) -> str:
 # Actual Fast2SMS templates submitted for HeDesk (message_ids are not
 # secrets). Env vars override them; 0/off/none disables that template.
 DEFAULT_INVOICE_TEMPLATE_ID = "56252"       # invoice_payment
-DEFAULT_PRESCRIPTION_TEMPLATE_ID = "56253"  # prescription_ready
+DEFAULT_PRESCRIPTION_TEMPLATE_ID = "56255"  # prescription_pdf (document header)
+DEFAULT_PRESCRIPTION_LINK_TEMPLATE_ID = "56253"  # prescription_ready (link fallback)
 
 
 def _template_id(env_name: str, default: str) -> str:
@@ -91,6 +97,11 @@ def invoice_template_id() -> str:
 def prescription_template_id() -> str:
     return _template_id("FAST2SMS_PRESCRIPTION_TEMPLATE_ID",
                         DEFAULT_PRESCRIPTION_TEMPLATE_ID)
+
+
+def prescription_link_template_id() -> str:
+    return _template_id("FAST2SMS_PRESCRIPTION_LINK_TEMPLATE_ID",
+                        DEFAULT_PRESCRIPTION_LINK_TEMPLATE_ID)
 
 
 def fast2sms_configured() -> bool:
@@ -257,12 +268,20 @@ def _fmt_date_only(value: Any) -> str:
 
 
 def prescription_template_variables(patient_name: str, clinic_name: str,
-                                    date_value: Any, token_suffix: str) -> list:
-    """56253 prescription_ready: body patient/clinic/date + button suffix
-    for https://hedesk.help/prescription/{{suffix}}. No document header,
-    so no media_url is sent; the landing page opens/downloads the PDF."""
+                                    date_value: Any) -> list:
+    """56255 prescription_pdf: body patient/clinic/date. The generated
+    prescription PDF rides as the document header (media_url), so no
+    link/token variable is in the body."""
     return [patient_name or "Patient", clinic_name or "your clinic",
-            _fmt_date_only(date_value), token_suffix]
+            _fmt_date_only(date_value)]
+
+
+def prescription_link_template_variables(patient_name: str, clinic_name: str,
+                                         date_value: Any, token_suffix: str) -> list:
+    """56253 prescription_ready fallback: body patient/clinic/date +
+    dynamic URL-button suffix for https://hedesk.help/prescription/{{suffix}}."""
+    return [*prescription_template_variables(patient_name, clinic_name, date_value),
+            token_suffix]
 
 
 async def _fast2sms_send_template(body: Dict[str, Any]) -> Dict[str, Any]:
@@ -341,6 +360,7 @@ async def fast2sms_status(user: dict = Depends(get_current_user)):
             "invoice_template_id": invoice_template_id() or None,
             "has_prescription_template": bool(prescription_template_id()),
             "prescription_template_id": prescription_template_id() or None,
+            "prescription_link_template_id": prescription_link_template_id() or None,
             "webhook_path": "/api/webhook/fast2sms-whatsapp"}
 
 
@@ -408,16 +428,19 @@ async def _patient_phone(clinic_id: str, patient_id: Optional[str], doc: dict) -
 async def _send_button_template(*, template_id: str, clinic_id: str,
                                 patient_id: Optional[str], phone: str, variables: list,
                                 udf1: str, msg_type: str, dedup_text: str,
-                                sent_by: Optional[str]) -> Dict[str, Any]:
-    """Send a no-header template whose last variable is the dynamic
-    URL-button suffix. Deliberately no media_url/document_filename:
-    invoice_payment (56252) and prescription_ready (56253) were approved
-    without a document header, so sending media would mismatch."""
+                                sent_by: Optional[str],
+                                media_url: Optional[str] = None,
+                                document_filename: Optional[str] = None) -> Dict[str, Any]:
+    """Send a template. media_url/document_filename only for templates
+    approved with a document header (prescription_pdf 56255 attaches the
+    generated PDF); button templates (56252/56253) pass neither."""
     if not template_id:
         raise HTTPException(status_code=503, detail="Template disabled")
     to = _normalize_indian_phone(phone)
     await _assert_send_allowed(clinic_id, patient_id, to, dedup_text, msg_type)
-    body = build_template_payload(template_id, to, variables, udf1, udf2=msg_type)
+    body = build_template_payload(template_id, to, variables, udf1, udf2=msg_type,
+                                  media_url=media_url,
+                                  document_filename=document_filename)
     resp = await _fast2sms_send_template(body)
     now = datetime.now(timezone.utc).isoformat()
     await db.whatsapp_messages.insert_one({
@@ -505,12 +528,14 @@ async def send_invoice_whatsapp(invoice_id: str, body: SendDocumentBody = None,
 @api_router.post("/whatsapp/fast2sms/prescription/{prescription_id}")
 async def send_prescription_whatsapp(prescription_id: str, body: SendDocumentBody = None,
                                      user: dict = Depends(require_whatsapp_sender)):
-    """Prescription button (56253 prescription_ready by default).
+    """Prescription PDF attachment (56255 prescription_pdf by default).
 
-    Body: patient / clinic / date; dynamic button suffix is the secure
-    share token -> https://hedesk.help/prescription/<token>, a landing
-    page that opens/downloads the letterhead PDF. No document header.
-    Legacy WaSender PDF document is the fallback as for invoices."""
+    Document header: media_url = generated letterhead PDF
+    (APP_BASE_URL/api/public/prescription/<token>/pdf), so the patient
+    receives the actual PDF attached in WhatsApp. Body: patient /
+    clinic / date. While 56255 is pending approval, falls back to the
+    56253 prescription_ready link-button template, then to the legacy
+    WaSender PDF document."""
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
     rx = await db.prescriptions.find_one(
@@ -520,6 +545,7 @@ async def send_prescription_whatsapp(prescription_id: str, body: SendDocumentBod
     phone, patient_name = await _patient_phone(user["clinic_id"], rx.get("patient_id"), rx)
     clinic_name = await _clinic_display_name(user["clinic_id"], rx.get("branch_id"))
     token = await _ensure_share_token(db.prescriptions, "prescription_id", rx, user["clinic_id"])
+    date_value = rx.get("date") or rx.get("created_at")
 
     async def _legacy():
         origin = _safe_origin((body.origin if body else "") or "") or _public_base_url()
@@ -537,28 +563,43 @@ async def send_prescription_whatsapp(prescription_id: str, body: SendDocumentBod
     template_id = prescription_template_id()
     if not template_id or not _env("FAST2SMS_API_KEY"):
         return await _legacy()
-    _public_base_url()
+    base = _public_base_url()
+    pdf_url = f"{base}/api/public/prescription/{token}/pdf"
     try:
         result = await _send_button_template(
             template_id=template_id, clinic_id=user["clinic_id"],
             patient_id=rx.get("patient_id"), phone=phone,
-            variables=prescription_template_variables(
-                patient_name, clinic_name,
-                rx.get("date") or rx.get("created_at"), token),
-            udf1=prescription_id, msg_type="prescription_ready",
-            dedup_text=f"fast2sms_prescription:{prescription_id}",
-            sent_by=user.get("user_id"))
+            variables=prescription_template_variables(patient_name, clinic_name, date_value),
+            udf1=prescription_id, msg_type="prescription_pdf",
+            dedup_text=f"fast2sms_prescription_pdf:{prescription_id}",
+            sent_by=user.get("user_id"), media_url=pdf_url,
+            document_filename=f"Prescription-{prescription_id[-8:]}.pdf")
     except HTTPException as exc:
         if not _template_not_approved(exc):
             raise
-        logger.warning("prescription_ready template not approved yet; legacy fallback")
-        return await _legacy()
+        logger.warning("prescription_pdf template not approved yet; link fallback")
+        link_id = prescription_link_template_id()
+        if not link_id:
+            return await _legacy()
+        try:
+            result = await _send_button_template(
+                template_id=link_id, clinic_id=user["clinic_id"],
+                patient_id=rx.get("patient_id"), phone=phone,
+                variables=prescription_link_template_variables(
+                    patient_name, clinic_name, date_value, token),
+                udf1=prescription_id, msg_type="prescription_ready",
+                dedup_text=f"fast2sms_prescription:{prescription_id}",
+                sent_by=user.get("user_id"))
+        except HTTPException as exc2:
+            if not _template_not_approved(exc2):
+                raise
+            logger.warning("prescription_ready template not approved yet; legacy fallback")
+            return await _legacy()
     await db.prescriptions.update_one(
         {"prescription_id": prescription_id, "clinic_id": user["clinic_id"]},
         {"$set": {"whatsapp_sent_at": datetime.now(timezone.utc).isoformat(),
                   "whatsapp_provider": "fast2sms"}})
     return {**result, "prescription_id": prescription_id}
-
 
 def _verify_webhook_secret(request: Request):
     secret = _env("FAST2SMS_WEBHOOK_SECRET")
