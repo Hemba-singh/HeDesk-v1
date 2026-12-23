@@ -882,6 +882,13 @@ class MicrositeSettings(BaseModel):
     facebook_url: str = ""
     seo_title: str = ""
     seo_description: str = ""
+    # Builder = HeDesk sections. Custom = clinic HTML/CSS/JS rendered only
+    # inside a sandboxed iframe (allow-scripts, opaque origin) on the
+    # microsite home page; never injected into the HeDesk app DOM.
+    content_mode: Literal["builder", "custom"] = "builder"
+    custom_html: str = Field(default="", max_length=100000)
+    custom_css: str = Field(default="", max_length=50000)
+    custom_js: str = Field(default="", max_length=50000)
     show_services: bool = True
     show_doctors: bool = True
     show_gallery: bool = True
@@ -937,6 +944,11 @@ def sanitize_microsite(raw) -> dict:
     email = text("email", 160)
     if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         email = ""
+    def code(key, cap):
+        # Preserve formatting; only bound size. Safety comes from the
+        # sandboxed iframe + CSP at render time, not from stripping code.
+        value = raw.get(key)
+        return value[:cap] if isinstance(value, str) else ""
     return {
         "hero_title": text("hero_title", 140),
         "hero_subtitle": text("hero_subtitle", 400),
@@ -958,6 +970,10 @@ def sanitize_microsite(raw) -> dict:
         "show_testimonials": raw.get("show_testimonials") is not False,
         "show_timings": raw.get("show_timings") is not False,
         "show_map": raw.get("show_map") is not False,
+        "content_mode": "custom" if raw.get("content_mode") == "custom" else "builder",
+        "custom_html": code("custom_html", 100000),
+        "custom_css": code("custom_css", 50000),
+        "custom_js": code("custom_js", 50000),
     }
 
 class ClinicSettingsUpdate(BaseModel):

@@ -534,7 +534,7 @@ export default function Settings() {
           {slug && slugDraft === slug && (
             <div className="grid sm:grid-cols-2 gap-3">
               <div className="p-3 rounded-lg bg-blue-50/40 border border-blue-100">
-                <div className="text-[10px] uppercase tracking-wider text-blue-700 font-semibold mb-1">Subdomain (recommended)</div>
+                <div className="text-[10px] uppercase tracking-wider text-blue-700 font-semibold mb-1">Subdomain</div>
                 <div className="text-sm font-mono text-slate-900 break-all">{slug}.hedesk.help</div>
                 <div className="mt-2 flex items-center gap-2">
                   <Button size="sm" variant="outline" onClick={() => { navigator.clipboard?.writeText(`https://${slug}.hedesk.help`); api.post("/clinic/booking-link-shared").catch(() => {}); toast.success("Subdomain copied"); }} data-testid="copy-subdomain-btn">
@@ -552,7 +552,7 @@ export default function Settings() {
                 </div>
               </div>
               <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-1">Path-based fallback</div>
+                <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-1">Working link</div>
                 <div className="text-sm font-mono text-slate-900 break-all">hedesk.help/c/{slug}</div>
                 <div className="mt-2 flex items-center gap-2">
                   <Button size="sm" variant="outline" onClick={copyMicrositeUrl} data-testid="copy-microsite-btn">
@@ -572,6 +572,7 @@ export default function Settings() {
             </div>
           )}
           <MicrositeEditor initial={micrositeInitial} slug={slug}
+            clinic={{ name: form.name, phone: form.phone, address: form.address }}
             bannerFileId={bannerFileId} onBanner={handleBannerUpload} />
         </CardContent>
       </Card>

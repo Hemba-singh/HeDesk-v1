@@ -4,7 +4,8 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Textarea } from "./ui/textarea";
-import { Loader2, Save, Upload, Trash2, Eye } from "lucide-react";
+import { Loader2, Save, Upload, Trash2, Eye, Code2, LayoutTemplate } from "lucide-react";
+import CustomMicrositeFrame, { CUSTOM_LIMITS } from "./CustomMicrositeFrame";
 import { toast } from "sonner";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || "";
@@ -16,7 +17,21 @@ const blank = {
   seo_title: "", seo_description: "",
   show_services: true, show_doctors: true, show_gallery: true,
   show_testimonials: true, show_timings: true, show_map: true,
+  content_mode: "builder", custom_html: "", custom_css: "", custom_js: "",
 };
+const STARTER_HTML = `<section class="hero">
+  <h1>{{CLINIC_NAME}}</h1>
+  <p>Quality care, easy online booking.</p>
+  <a class="btn" href="{{BOOKING_URL}}">Book appointment</a>
+  <a class="btn ghost" href="{{WHATSAPP_URL}}">WhatsApp us</a>
+  <p class="muted">{{ADDRESS}} · {{PHONE}}</p>
+</section>`;
+const STARTER_CSS = `body{font-family:system-ui,sans-serif;color:#0f172a}
+.hero{padding:64px 24px;text-align:center;background:linear-gradient(135deg,#eff6ff,#fff)}
+.hero h1{font-size:42px;margin:0 0 12px}
+.btn{display:inline-block;margin:16px 6px 0;padding:12px 22px;border-radius:12px;background:#2563eb;color:#fff;text-decoration:none;font-weight:600}
+.btn.ghost{background:#fff;color:#2563eb;border:1px solid #bfdbfe}
+.muted{color:#64748b;margin-top:24px}`;
 const servicesToText = (list) => (list || []).map((s) =>
   [s.title, s.description, s.price_label].filter(Boolean).join(" | ")).join("\n");
 const textToServices = (text) => text.split("\n").map((line) => {
@@ -32,7 +47,7 @@ const textToTestimonials = (text) => text.split("\n").map((line) => {
 }).filter((t) => t.name && t.text);
 
 /** Editable full landing page for the clinic microsite. */
-export default function MicrositeEditor({ initial, slug, bannerFileId, onBanner }) {
+export default function MicrositeEditor({ initial, slug, bannerFileId, onBanner, clinic }) {
   const [m, setM] = useState(blank);
   const [servicesText, setServicesText] = useState("");
   const [testimonialsText, setTestimonialsText] = useState("");
@@ -120,6 +135,66 @@ export default function MicrositeEditor({ initial, slug, bannerFileId, onBanner 
         </p>
       </div>
 
+      <div>
+        <Label>Home page design</Label>
+        <div className="mt-2 flex flex-wrap gap-2" role="radiogroup" aria-label="Microsite content mode">
+          <Button type="button" variant={m.content_mode !== "custom" ? "default" : "outline"}
+            onClick={() => set("content_mode", "builder")} data-testid="microsite-mode-builder">
+            <LayoutTemplate className="w-4 h-4 mr-2" /> Builder
+          </Button>
+          <Button type="button" variant={m.content_mode === "custom" ? "default" : "outline"}
+            onClick={() => set("content_mode", "custom")} data-testid="microsite-mode-custom">
+            <Code2 className="w-4 h-4 mr-2" /> Custom HTML / CSS / JS
+          </Button>
+        </div>
+        <p className="text-xs text-slate-500 mt-2">
+          {m.content_mode === "custom"
+            ? "Your code replaces the builder home page and runs in a secure sandbox. Header, booking and contact pages stay available."
+            : "Use the ready-made HeDesk sections below, or switch to custom code for your own design."}
+        </p>
+      </div>
+
+      {m.content_mode === "custom" ? (
+        <div className="space-y-4" data-testid="microsite-custom-editor">
+          {!(m.custom_html || m.custom_css || m.custom_js) && (
+            <Button type="button" variant="outline" onClick={() => setM((prev) => ({
+              ...prev, custom_html: STARTER_HTML, custom_css: STARTER_CSS,
+            }))}>
+              Insert starter template
+            </Button>
+          )}
+          {[
+            ["HTML", "custom_html", 10, "<section>…</section>"],
+            ["CSS", "custom_css", 8, ".hero { … }"],
+            ["JavaScript", "custom_js", 8, "document.querySelector(…)"],
+          ].map(([label, key, rows, placeholder]) => (
+            <div key={key}>
+              <div className="flex items-center justify-between gap-3">
+                <Label>{label}</Label>
+                <span className="text-xs text-slate-400">
+                  {(m[key] || "").length.toLocaleString()} / {CUSTOM_LIMITS[key].toLocaleString()} characters
+                </span>
+              </div>
+              <Textarea value={m[key] || ""} onChange={(e) => set(key, e.target.value)}
+                rows={rows} maxLength={CUSTOM_LIMITS[key]} spellCheck={false}
+                className="mt-1.5 font-mono text-sm" placeholder={placeholder}
+                data-testid={`microsite-${key}`} />
+            </div>
+          ))}
+          <p className="text-xs text-slate-500">
+            Placeholders in HTML: {"{{CLINIC_NAME}}"}, {"{{PHONE}}"}, {"{{ADDRESS}}"}, {"{{EMAIL}}"}, {"{{BOOKING_URL}}"}, {"{{WHATSAPP_URL}}"}. Use https images/fonts/scripts only.
+          </p>
+          <div>
+            <Label>Live preview (sandboxed)</Label>
+            <div className="mt-2 overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <CustomMicrositeFrame microsite={m}
+                clinic={{ ...(clinic || {}), microsite: m }}
+                bookingUrl={slug ? `/c/${slug}/book` : "/book"}
+                title="Custom microsite preview" minHeight={420} />
+            </div>
+          </div>
+        </div>
+      ) : (<>
       <div className="grid sm:grid-cols-2 gap-4">
         {field("Hero headline", "hero_title", { placeholder: "Gentle dental care in Imphal" })}
         {field("Contact email", "email", { placeholder: "care@yourclinic.in" })}
@@ -224,6 +299,7 @@ export default function MicrositeEditor({ initial, slug, bannerFileId, onBanner 
         </div>
       </div>
 
+      </>)}
       <div className="flex flex-wrap gap-3">
         <Button type="button" onClick={save} disabled={saving} className="bg-blue-600 hover:bg-blue-700"
           data-testid="microsite-save-btn">

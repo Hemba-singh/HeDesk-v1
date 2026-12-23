@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { publicApi, useMicrositeContext } from "./MicrositeLayout";
 import { Card, CardContent } from "../../components/ui/card";
+import CustomMicrositeFrame from "../../components/CustomMicrositeFrame";
 import {
   Calendar, ShieldCheck, Clock, Heart, ArrowRight, MapPin, Phone,
   Stethoscope, MessageCircle, Mail, Navigation, Quote,
@@ -21,12 +22,20 @@ export default function MicrositeHome() {
   const embed = mapEmbedUrl(clinic);
 
   useEffect(() => {
-    if (m.show_doctors === false) return;
+    if (m.content_mode === "custom" || m.show_doctors === false) return;
     publicApi.get(`/public/clinic/${slug}/doctors`)
       .then(({ data }) => setDoctors(Array.isArray(data) ? data : []))
       .catch(() => setDoctors([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug]);
+
+  if (m.content_mode === "custom" && (m.custom_html || m.custom_css || m.custom_js)) {
+    return (
+      <div data-testid="microsite-home-custom" className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+        <CustomMicrositeFrame microsite={m} clinic={clinic} bookingUrl={`${basePath}/book`} />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-16" data-testid="microsite-home">
