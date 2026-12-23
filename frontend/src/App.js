@@ -33,6 +33,7 @@ import Queue from "./pages/Queue";
 import Pharmacy from "./pages/Pharmacy";
 import Hospital from "./pages/hospital/Hospital";
 import PublicInvoice from "./pages/PublicInvoice";
+import PublicPrescription from "./pages/PublicPrescription";
 import MicrositeLayout from "./pages/microsite/MicrositeLayout";
 import MicrositeHome from "./pages/microsite/MicrositeHome";
 import MicrositeAbout from "./pages/microsite/MicrositeAbout";
@@ -158,6 +159,7 @@ function AppRouter() {
       <Route path="/blog" element={<BlogIndex />} />
       <Route path="/blog/:slug" element={<BlogPost />} />
       <Route path="/invoice/:token" element={<PublicInvoice />} />
+      <Route path="/prescription/:token" element={<PublicPrescription />} />
       {/* Public clinic microsite */}
       <Route path="/c/:slug" element={<MicrositeLayout />}>
         <Route index element={<MicrositeHome />} />
