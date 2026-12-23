@@ -6,7 +6,7 @@ import { Loader2, Truck, Undo2, ScrollText } from "lucide-react";
 import { toast } from "sonner";
 
 /** Purchase history, returns and the immutable stock ledger. */
-export default function PurchasesTab({ refreshKey }) {
+export default function PurchasesTab({ branchId, refreshKey }) {
   const [purchases, setPurchases] = useState([]);
   const [returns, setReturns] = useState([]);
   const [ledger, setLedger] = useState([]);
@@ -16,7 +16,7 @@ export default function PurchasesTab({ refreshKey }) {
     setLoading(true);
     try {
       const [p, r, t] = await Promise.allSettled([
-        api.get("/pharmacy/purchases", { params: { limit: 20 } }),
+        api.get("/pharmacy/purchases", { params: { limit: 20, branch_id: branchId || undefined } }),
         api.get("/pharmacy/returns", { params: { limit: 20 } }),
         api.get("/pharmacy/transactions", { params: { limit: 40 } }),
       ]);
@@ -36,7 +36,7 @@ export default function PurchasesTab({ refreshKey }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [branchId]);
 
   useEffect(() => { load(); }, [load, refreshKey]);
 

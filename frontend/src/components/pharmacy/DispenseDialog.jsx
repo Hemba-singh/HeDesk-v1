@@ -18,7 +18,7 @@ import { toast } from "sonner";
  * Quantities default to what the doctor asked for, capped by live stock.
  * Stock only leaves when this dialog is confirmed — and only once.
  */
-export default function DispenseDialog({ open, onOpenChange, prescription, onDone }) {
+export default function DispenseDialog({ open, onOpenChange, prescription, branchId, onDone }) {
   const [quantities, setQuantities] = useState({});
   const [billing, setBilling] = useState("new_invoice");
   const [invoiceId, setInvoiceId] = useState("");
@@ -85,6 +85,7 @@ export default function DispenseDialog({ open, onOpenChange, prescription, onDon
         prescription_id: prescription.prescription_id,
       });
       const { data } = await api.post(`/pharmacy/dispensations/${disp.dispensation_id}/confirm`, {
+        branch_id: branchId || null,
         items: payloadItems,
         billing,
         invoice_id: billing === "append_invoice" ? invoiceId : null,

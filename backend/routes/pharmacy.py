@@ -8,6 +8,15 @@ Data model (MongoDB, clinic_id-isolated on every query):
   pharmacy_dispensations       prescription → dispensing record (items + batch allocations)
   pharmacy_inventory_transactions  immutable ledger of every stock movement
   pharmacy_returns             medicine taken back into stock
+  pharmacy_otc_sales           counter sale without a prescription (Schedule H blocked)
+
+Branch stock: batches/purchases/dispensations/OTC sales carry `branch_id`.
+Legacy rows without one belong to the default branch (same rule as
+clinic_plus.branch_filter_query); reads without branch_id see all branches,
+writes resolve to the default branch. FEFO never crosses branches.
+Loose quantity: stock stays in packs (`unit`, e.g. strip); a medicine with
+pack_size=10 sells loose tablets as qty/10 of a pack at MRP/10 each, so
+existing stock/prices need no migration.
 
 Safety guarantees (the Mongo equivalent of the requested RPC/RLS behaviour):
   * stock only ever leaves on `confirm`, never on prescribing or billing
@@ -46,6 +55,10 @@ class MedicineCreate(BaseModel):
     reorder_level: float = 10
     default_mrp: Optional[float] = None
     notes: Optional[str] = ""
+    pack_size: float = Field(default=1, gt=0)   # loose units per pack (strip of 10 → 10)
+    loose_unit: Optional[str] = ""              # tablet / capsule / ml …
+    schedule: Optional[str] = ""                # "" | H | H1 | X
+    rx_required: bool = False                   # True blocks OTC counter sale
 
 
 class MedicineUpdate(BaseModel):
@@ -61,6 +74,10 @@ class MedicineUpdate(BaseModel):
     default_mrp: Optional[float] = None
     notes: Optional[str] = None
     is_active: Optional[bool] = None
+    pack_size: Optional[float] = Field(default=None, gt=0)
+    loose_unit: Optional[str] = None
+    schedule: Optional[str] = None
+    rx_required: Optional[bool] = None
 
 
 class SupplierCreate(BaseModel):
@@ -82,6 +99,7 @@ class PurchaseItem(BaseModel):
 
 
 class PurchaseCreate(BaseModel):
+    branch_id: Optional[str] = None
     supplier_id: Optional[str] = None
     invoice_number: Optional[str] = ""
     purchase_date: Optional[str] = None
@@ -96,9 +114,11 @@ class DispensationCreate(BaseModel):
 class DispenseItemInput(BaseModel):
     medicine_id: str
     quantity: float = Field(ge=0)         # what is actually handed over (0 = not dispensed)
+    quantity_unit: Literal["pack", "loose"] = "pack"
 
 
 class DispenseConfirm(BaseModel):
+    branch_id: Optional[str] = None
     items: List[DispenseItemInput]
     billing: Literal["new_invoice", "append_invoice", "no_bill"] = "new_invoice"
     invoice_id: Optional[str] = None      # required when billing == append_invoice
@@ -119,6 +139,32 @@ class ReturnCreate(BaseModel):
     refund_amount: Optional[float] = 0
 
 
+class OtcItemInput(BaseModel):
+    medicine_id: str
+    quantity: float = Field(gt=0)
+    quantity_unit: Literal["pack", "loose"] = "pack"
+
+
+class OtcSaleCreate(BaseModel):
+    branch_id: Optional[str] = None
+    patient_id: Optional[str] = None
+    patient_name: Optional[str] = ""
+    patient_phone: Optional[str] = ""
+    items: List[OtcItemInput]
+    billing: Literal["new_invoice", "no_bill"] = "new_invoice"
+    payment_amount: float = Field(default=0, ge=0)
+    payment_method: Optional[str] = "cash"   # cash | upi | card
+    idempotency_key: Optional[str] = None
+    notes: Optional[str] = ""
+
+
+class StockTransfer(BaseModel):
+    batch_id: str
+    to_branch_id: str
+    quantity: float = Field(gt=0)            # in packs (the stock unit)
+    notes: Optional[str] = ""
+
+
 class StockAdjustment(BaseModel):
     batch_id: str
     quantity: float                        # signed: negative = write-off
@@ -131,13 +177,51 @@ def _today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
+def _pack_size(med: dict) -> float:
+    try:
+        return max(float(med.get("pack_size") or 1), 0.001)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _to_pack_qty(med: dict, quantity: float, quantity_unit: str) -> float:
+    """Convert a sold quantity to packs (the stock unit). Loose 6 of a
+    strip-of-10 is 0.6 packs, priced at 0.6 × pack MRP by allocation."""
+    if quantity_unit == "loose":
+        ps = _pack_size(med)
+        if ps <= 1:
+            raise HTTPException(status_code=400,
+                detail=f"{med.get('name')}: set pack size (loose units per {med.get('unit') or 'pack'}) before selling loose")
+        return round(float(quantity) / ps, 4)
+    return float(quantity)
+
+
+async def _resolve_branch(clinic_id: str, branch_id: Optional[str]) -> str:
+    from routes.clinic_plus import resolve_branch_id
+    return await resolve_branch_id(clinic_id, branch_id)
+
+
+async def _branch_fragment(clinic_id: str, branch_id: Optional[str]) -> dict:
+    """{} = all branches; otherwise a fragment where legacy rows without
+    branch_id count as the default branch."""
+    if not branch_id:
+        return {}
+    from routes.clinic_plus import branch_filter_query
+    return await branch_filter_query(clinic_id, branch_id)
+
+
+def _with_branch(base: dict, fragment: dict) -> dict:
+    return {"$and": [base, fragment]} if fragment else base
+
+
 async def _ledger(user: dict, *, medicine_id: str, batch_id: Optional[str], txn_type: str,
                   qty_delta: float, ref_type: str, ref_id: str, balance_after: Optional[float] = None,
-                  meta: Optional[dict] = None):
+                  meta: Optional[dict] = None, branch_id: Optional[str] = None):
     """Append an immutable inventory transaction. Never updated, never deleted."""
     await db.pharmacy_inventory_transactions.insert_one({
         "txn_id": f"ptx_{uuid.uuid4().hex[:12]}",
         "clinic_id": user["clinic_id"],
+        "branch_id": branch_id,
         "medicine_id": medicine_id,
         "batch_id": batch_id,
         "type": txn_type,                  # purchase_in | dispense_out | return_in | adjustment
@@ -161,12 +245,16 @@ async def _medicine(clinic_id: str, medicine_id: str) -> dict:
     return med
 
 
-async def _stock_map(clinic_id: str, medicine_ids: List[str]) -> dict:
-    """medicine_id → {stock, batches, nearest_expiry, mrp} from live batch rows."""
+async def _stock_map(clinic_id: str, medicine_ids: List[str], branch_id: Optional[str] = None) -> dict:
+    """medicine_id → {stock, batches, nearest_expiry, mrp} from live batch rows.
+    branch_id=None aggregates every branch (legacy behaviour)."""
     if not medicine_ids:
         return {}
+    match = _with_branch(
+        {"clinic_id": clinic_id, "medicine_id": {"$in": medicine_ids}, "qty_available": {"$gt": 0}},
+        await _branch_fragment(clinic_id, branch_id))
     pipeline = [
-        {"$match": {"clinic_id": clinic_id, "medicine_id": {"$in": medicine_ids}, "qty_available": {"$gt": 0}}},
+        {"$match": match},
         {"$sort": {"expiry_date": 1}},
         {"$group": {
             "_id": "$medicine_id",
@@ -188,7 +276,8 @@ async def _stock_map(clinic_id: str, medicine_ids: List[str]) -> dict:
     }
 
 
-async def _allocate_fefo(clinic_id: str, medicine_id: str, quantity: float):
+async def _allocate_fefo(clinic_id: str, medicine_id: str, quantity: float,
+                         branch_id: Optional[str] = None):
     """Consume `quantity` units, nearest expiry first.
 
     Returns (allocations, allocated_qty). Each conditional update guarantees stock
@@ -199,8 +288,9 @@ async def _allocate_fefo(clinic_id: str, medicine_id: str, quantity: float):
     remaining = float(quantity)
     today = _today()
     batches = await db.medicine_batches.find(
-        {"clinic_id": clinic_id, "medicine_id": medicine_id, "qty_available": {"$gt": 0},
-         "expiry_date": {"$gte": today}},
+        _with_branch({"clinic_id": clinic_id, "medicine_id": medicine_id, "qty_available": {"$gt": 0},
+                      "expiry_date": {"$gte": today}},
+                     await _branch_fragment(clinic_id, branch_id)),
         {"_id": 0},
     ).sort("expiry_date", 1).to_list(200)
 
@@ -226,6 +316,7 @@ async def _allocate_fefo(clinic_id: str, medicine_id: str, quantity: float):
             "mrp": float(b.get("mrp") or 0),
             "cost_price": float(b.get("cost_price") or 0),
             "balance_after": float(updated["qty_available"]),
+            "branch_id": b.get("branch_id"),
         })
         remaining -= take
 
@@ -247,6 +338,7 @@ async def list_medicines(
     q: Optional[str] = None,
     low_stock: bool = False,
     include_inactive: bool = False,
+    branch_id: Optional[str] = None,
     limit: int = Query(50, le=200),
     user: dict = Depends(require_pharmacy_access),
 ):
@@ -259,11 +351,13 @@ async def list_medicines(
             {"generic_name": {"$regex": q, "$options": "i"}},
         ]
     meds = await db.clinic_medicines.find(query, {"_id": 0}).sort("name", 1).to_list(limit)
-    stock = await _stock_map(user["clinic_id"], [m["medicine_id"] for m in meds])
+    stock = await _stock_map(user["clinic_id"], [m["medicine_id"] for m in meds], branch_id)
     out = []
     for m in meds:
         s = stock.get(m["medicine_id"], {"stock": 0, "batches": 0, "nearest_expiry": None, "mrp": None})
         m["stock"] = s["stock"]
+        m["pack_size"] = _pack_size(m)
+        m["loose_stock"] = round(s["stock"] * m["pack_size"], 2) if m["pack_size"] > 1 else s["stock"]
         m["batch_count"] = s["batches"]
         m["nearest_expiry"] = s["nearest_expiry"]
         m["current_mrp"] = s["mrp"] if s["mrp"] else m.get("default_mrp")
@@ -322,10 +416,12 @@ async def deactivate_medicine(medicine_id: str, user: dict = Depends(require_pha
 
 
 @api_router.get("/pharmacy/medicines/{medicine_id}/batches")
-async def medicine_batches(medicine_id: str, user: dict = Depends(require_pharmacy_access)):
+async def medicine_batches(medicine_id: str, branch_id: Optional[str] = None,
+                           user: dict = Depends(require_pharmacy_access)):
     await _medicine(user["clinic_id"], medicine_id)
     batches = await db.medicine_batches.find(
-        {"clinic_id": user["clinic_id"], "medicine_id": medicine_id}, {"_id": 0}
+        _with_branch({"clinic_id": user["clinic_id"], "medicine_id": medicine_id},
+                     await _branch_fragment(user["clinic_id"], branch_id)), {"_id": 0}
     ).sort("expiry_date", 1).to_list(200)
     today = _today()
     for b in batches:
@@ -374,6 +470,7 @@ async def deactivate_supplier(supplier_id: str, user: dict = Depends(require_pha
 async def create_purchase(payload: PurchaseCreate, user: dict = Depends(require_pharmacy_access)):
     """Receive stock. Every line creates (or tops up) a batch and writes a ledger row."""
     clinic_id = user["clinic_id"]
+    branch_id = await _resolve_branch(clinic_id, payload.branch_id)
     supplier = None
     if payload.supplier_id:
         supplier = await db.pharmacy_suppliers.find_one(
@@ -391,15 +488,16 @@ async def create_purchase(payload: PurchaseCreate, user: dict = Depends(require_
         med = await _medicine(clinic_id, item.medicine_id)
         if item.expiry_date < _today():
             raise HTTPException(status_code=400, detail=f"{med['name']}: expiry date is in the past")
-        existing = await db.medicine_batches.find_one({
+        existing = await db.medicine_batches.find_one(_with_branch({
             "clinic_id": clinic_id, "medicine_id": item.medicine_id,
             "batch_number": item.batch_number, "expiry_date": item.expiry_date,
-        }, {"_id": 0})
+        }, await _branch_fragment(clinic_id, branch_id)), {"_id": 0})
         if existing:
             batch = await db.medicine_batches.find_one_and_update(
                 {"batch_id": existing["batch_id"], "clinic_id": clinic_id},
                 {"$inc": {"qty_available": item.quantity, "qty_received": item.quantity},
-                 "$set": {"mrp": item.mrp, "cost_price": item.cost_price, "updated_at": now_iso}},
+                 "$set": {"mrp": item.mrp, "cost_price": item.cost_price, "updated_at": now_iso,
+                          "branch_id": branch_id}},
                 projection={"_id": 0},
                 return_document=ReturnDocument.AFTER,
             )
@@ -410,6 +508,7 @@ async def create_purchase(payload: PurchaseCreate, user: dict = Depends(require_
             await db.medicine_batches.insert_one({
                 "batch_id": batch_id,
                 "clinic_id": clinic_id,
+                "branch_id": branch_id,
                 "medicine_id": item.medicine_id,
                 "medicine_name": med["name"],
                 "batch_number": item.batch_number,
@@ -440,11 +539,13 @@ async def create_purchase(payload: PurchaseCreate, user: dict = Depends(require_
         })
         await _ledger(user, medicine_id=item.medicine_id, batch_id=batch_id, txn_type="purchase_in",
                       qty_delta=item.quantity, ref_type="purchase", ref_id=purchase_id,
-                      balance_after=balance, meta={"batch_number": item.batch_number})
+                      balance_after=balance, branch_id=branch_id,
+                      meta={"batch_number": item.batch_number})
 
     doc = {
         "purchase_id": purchase_id,
         "clinic_id": clinic_id,
+        "branch_id": branch_id,
         "supplier_id": payload.supplier_id,
         "supplier_name": (supplier or {}).get("name"),
         "invoice_number": payload.invoice_number or "",
@@ -465,9 +566,11 @@ async def create_purchase(payload: PurchaseCreate, user: dict = Depends(require_
 
 
 @api_router.get("/pharmacy/purchases")
-async def list_purchases(limit: int = Query(50, le=200), user: dict = Depends(require_pharmacy_access)):
+async def list_purchases(limit: int = Query(50, le=200), branch_id: Optional[str] = None,
+                         user: dict = Depends(require_pharmacy_access)):
     items = await db.pharmacy_purchases.find(
-        {"clinic_id": user["clinic_id"]}, {"_id": 0}
+        _with_branch({"clinic_id": user["clinic_id"]},
+                     await _branch_fragment(user["clinic_id"], branch_id)), {"_id": 0}
     ).sort("created_at", -1).to_list(limit)
     return {"items": items, "count": len(items)}
 
@@ -492,7 +595,8 @@ async def adjust_stock(payload: StockAdjustment, user: dict = Depends(require_ph
         raise HTTPException(status_code=400, detail="Not enough stock in this batch")
     await _ledger(user, medicine_id=batch["medicine_id"], batch_id=payload.batch_id, txn_type="adjustment",
                   qty_delta=qty, ref_type="adjustment", ref_id=payload.batch_id,
-                  balance_after=float(updated["qty_available"]), meta={"reason": payload.reason})
+                  balance_after=float(updated["qty_available"]), branch_id=batch.get("branch_id"),
+                  meta={"reason": payload.reason})
     await log_audit(user, "pharmacy.stock_adjusted", "batch", payload.batch_id,
                     {"quantity": qty, "reason": payload.reason})
     return updated
@@ -550,6 +654,7 @@ async def _net_dispensed_by_medicine(clinic_id: str, prescription_id: str) -> di
 @api_router.get("/pharmacy/prescriptions/pending")
 async def pending_prescriptions(
     days: int = Query(2, le=30),
+    branch_id: Optional[str] = None,
     user: dict = Depends(require_pharmacy_access),
 ):
     """Finalized prescriptions that still need dispensing (reception worklist)."""
@@ -582,7 +687,7 @@ async def pending_prescriptions(
             if cat:
                 ids.append(cat["medicine_id"])
             matched.append({**m, "catalogue": cat})
-        stock = await _stock_map(clinic_id, list({i for i in ids if i}))
+        stock = await _stock_map(clinic_id, list({i for i in ids if i}), branch_id)
         net_given = await _net_dispensed_by_medicine(clinic_id, rx["prescription_id"])
         items = []
         for m in matched:
@@ -606,6 +711,8 @@ async def pending_prescriptions(
                 "gst_pct": (cat or {}).get("gst_pct"),
                 "mrp": s.get("mrp") or (cat or {}).get("default_mrp"),
                 "available_stock": s.get("stock", 0),
+                "pack_size": _pack_size(cat) if cat else 1,
+                "loose_unit": (cat or {}).get("loose_unit") or "",
                 "nearest_expiry": s.get("nearest_expiry"),
             })
         # Off the worklist once nothing is left to hand over. A medicine with no
@@ -714,7 +821,9 @@ async def confirm_dispensation(
         if prior:
             return prior
 
-    requested = {i.medicine_id: float(i.quantity) for i in payload.items if i.quantity > 0}
+    branch_id = await _resolve_branch(clinic_id, payload.branch_id)
+    requested = {i.medicine_id: (float(i.quantity), i.quantity_unit)
+                 for i in payload.items if i.quantity > 0}
     if not requested:
         raise HTTPException(status_code=400, detail="Nothing to dispense")
 
@@ -749,11 +858,11 @@ async def confirm_dispensation(
     try:
         for item in claimed["items"]:
             med_id = item.get("medicine_id")
-            qty = requested.get(med_id, 0) if med_id else 0
+            qty_raw, qty_unit = requested.get(med_id, (0, "pack")) if med_id else (0, "pack")
             prev_qty = float(item.get("dispensed_quantity") or 0)
             prev_allocs = list(item.get("allocations") or [])
             prev_total = float(item.get("line_total") or 0)
-            if qty <= 0:
+            if qty_raw <= 0:
                 items_out.append({**item, "dispensed_quantity": prev_qty,
                                   "allocations": prev_allocs, "line_total": prev_total})
                 if prev_qty > 0:
@@ -761,6 +870,7 @@ async def confirm_dispensation(
                     gst_total += float(item.get("gst_amount") or 0)
                 continue
             med = await _medicine(clinic_id, med_id)
+            qty = _to_pack_qty(med, qty_raw, qty_unit)   # stock/pricing are per pack
             prescribed = float(item.get("prescribed_quantity") or 0)
             already = float(net_given.get(med_id, 0))
             if prescribed > 0 and already + qty > prescribed + 0.001:
@@ -775,9 +885,9 @@ async def confirm_dispensation(
                     detail=(f"{med['name']}: {already:g} of {prescribed:g} already dispensed — "
                             f"only {remaining:g} left on this prescription"),
                 )
-            allocations, allocated = await _allocate_fefo(clinic_id, med_id, qty)
+            allocations, allocated = await _allocate_fefo(clinic_id, med_id, qty, branch_id)
             all_allocations.extend(allocations)
-            if allocated < qty:
+            if allocated < qty - 0.0001:
                 await _rollback(clinic_id, all_allocations)
                 await db.pharmacy_dispensations.update_one(
                     {"dispensation_id": dispensation_id},
@@ -814,8 +924,9 @@ async def confirm_dispensation(
             for a in allocations:
                 await _ledger(user, medicine_id=med_id, batch_id=a["batch_id"], txn_type="dispense_out",
                               qty_delta=-a["qty"], ref_type="dispensation", ref_id=dispensation_id,
-                              balance_after=a["balance_after"],
-                              meta={"patient_id": claimed.get("patient_id"), "batch_number": a["batch_number"]})
+                              balance_after=a["balance_after"], branch_id=branch_id,
+                              meta={"patient_id": claimed.get("patient_id"), "batch_number": a["batch_number"],
+                                    "sold_quantity": qty_raw, "sold_unit": qty_unit})
     except HTTPException:
         raise
     except Exception as e:
@@ -878,6 +989,7 @@ async def confirm_dispensation(
             invoice_doc = {
                 "invoice_id": invoice_id,
                 "clinic_id": clinic_id,
+                "branch_id": branch_id,
                 "patient_id": claimed.get("patient_id"),
                 "patient_name": claimed.get("patient_name"),
                 "appointment_id": claimed.get("appointment_id"),
@@ -915,6 +1027,7 @@ async def confirm_dispensation(
             "gst_amount": round(gst_total, 2),
             "total": total,
             "invoice_id": invoice_id,
+            "branch_id": branch_id,
             "billing_mode": payload.billing,
             "dispensed_by": user.get("user_id"),
             "dispensed_by_name": user.get("name"),
@@ -990,6 +1103,187 @@ async def cancel_dispensation(dispensation_id: str, user: dict = Depends(require
     return d
 
 
+
+# ----------------------- OTC counter sale + branch transfer -----------------------
+
+@api_router.post("/pharmacy/otc-sales")
+async def create_otc_sale(payload: OtcSaleCreate, user: dict = Depends(require_pharmacy_access)):
+    """Quick counter sale without a prescription: search → bill → stock out.
+
+    Schedule H/H1/X (or rx_required) medicines are refused — those must go
+    through prescription dispensing. Stock leaves FEFO from one branch only,
+    atomically per batch, with full rollback if any line is short.
+    """
+    clinic_id = user["clinic_id"]
+    branch_id = await _resolve_branch(clinic_id, payload.branch_id)
+    if payload.idempotency_key:
+        prior = await db.pharmacy_otc_sales.find_one(
+            {"clinic_id": clinic_id, "idempotency_key": payload.idempotency_key}, {"_id": 0})
+        if prior:
+            return prior
+    # Merge duplicate lines (same medicine + unit) before allocating
+    merged: dict = {}
+    for i in payload.items:
+        merged[(i.medicine_id, i.quantity_unit)] = merged.get((i.medicine_id, i.quantity_unit), 0) + float(i.quantity)
+    if not merged:
+        raise HTTPException(status_code=400, detail="Nothing to sell")
+
+    sale_id = f"otc_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    all_allocations, items_out = [], []
+    total = gst_total = 0.0
+    try:
+        for (med_id, unit), qty_raw in merged.items():
+            med = await _medicine(clinic_id, med_id)
+            if med.get("rx_required") or str(med.get("schedule") or "").upper() in ("H", "H1", "X"):
+                raise HTTPException(status_code=400, detail=(
+                    f"{med['name']} is Schedule {med.get('schedule') or 'H'} / prescription-only — "
+                    "dispense it against a prescription, not as an OTC sale"))
+            qty = _to_pack_qty(med, qty_raw, unit)
+            allocations, allocated = await _allocate_fefo(clinic_id, med_id, qty, branch_id)
+            all_allocations.extend(allocations)
+            if allocated < qty - 0.0001:
+                raise HTTPException(status_code=409, detail=(
+                    f"Only {allocated:g} {med.get('unit') or 'units'} of {med['name']} in stock at this branch"))
+            amount = round(sum(a["qty"] * a["mrp"] for a in allocations), 2)
+            gst_pct = float(med.get("gst_pct") or 0)
+            gst_amount = round(amount - amount / (1 + gst_pct / 100), 2) if gst_pct else 0
+            total += amount
+            gst_total += gst_amount
+            items_out.append({
+                "medicine_id": med_id, "name": med["name"], "unit": med.get("unit", "unit"),
+                "loose_unit": med.get("loose_unit") or "", "pack_size": _pack_size(med),
+                "quantity": qty_raw, "quantity_unit": unit, "pack_quantity": qty,
+                "allocations": allocations, "amount": amount,
+                "gst_pct": gst_pct, "gst_amount": gst_amount,
+            })
+            for a in allocations:
+                await _ledger(user, medicine_id=med_id, batch_id=a["batch_id"], txn_type="otc_out",
+                              qty_delta=-a["qty"], ref_type="otc_sale", ref_id=sale_id,
+                              balance_after=a["balance_after"], branch_id=branch_id,
+                              meta={"batch_number": a["batch_number"],
+                                    "sold_quantity": qty_raw, "sold_unit": unit})
+    except HTTPException:
+        await _rollback(clinic_id, all_allocations)
+        raise
+    except Exception as e:
+        await _rollback(clinic_id, all_allocations)
+        raise HTTPException(status_code=500, detail=f"OTC sale failed: {e}")
+
+    total = round(total, 2)
+    invoice_doc = None
+    invoice_id = None
+    if payload.billing != "no_bill" and total > 0:
+        paid = round(min(float(payload.payment_amount or 0), total), 2)
+        invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
+        invoice_doc = {
+            "invoice_id": invoice_id, "clinic_id": clinic_id, "branch_id": branch_id,
+            "patient_id": payload.patient_id,
+            "patient_name": (payload.patient_name or "").strip() or "Walk-in",
+            "patient_phone": (payload.patient_phone or "").strip(),
+            "appointment_id": None, "visit_id": None, "source": "pharmacy_otc",
+            "otc_sale_id": sale_id,
+            "items": [{"description": (f"{i['name']} ({i['quantity']:g} "
+                                       f"{i['loose_unit'] if i['quantity_unit'] == 'loose' else i['unit']})"),
+                       "quantity": i["quantity"],
+                       "unit_price": round(i["amount"] / i["quantity"], 2)} for i in items_out],
+            "subtotal": total, "discount": None, "tax_pct": 0, "tax_amount": 0,
+            "amount": total, "total": total, "paid_amount": paid,
+            "balance_due": round(total - paid, 2),
+            "payments": ([{"amount": paid, "method": payload.payment_method or "cash",
+                           "received_at": now_iso, "received_by": user.get("user_id")}] if paid > 0 else []),
+            "status": "paid" if paid + 0.01 >= total else ("partial" if paid > 0 else "unpaid"),
+            "notes": "Pharmacy OTC counter sale",
+            "share_token": uuid.uuid4().hex,
+            "created_at": now_iso, "created_by": user.get("user_id"),
+        }
+        await db.invoices.insert_one(invoice_doc)
+        invoice_doc.pop("_id", None)
+
+    doc = {
+        "sale_id": sale_id, "clinic_id": clinic_id, "branch_id": branch_id,
+        "patient_id": payload.patient_id,
+        "patient_name": (payload.patient_name or "").strip() or "Walk-in",
+        "patient_phone": (payload.patient_phone or "").strip(),
+        "items": items_out, "total": total, "gst_amount": round(gst_total, 2),
+        "invoice_id": invoice_id, "billing_mode": payload.billing,
+        "payment_amount": float(payload.payment_amount or 0),
+        "payment_method": payload.payment_method or "cash",
+        "idempotency_key": payload.idempotency_key,
+        "notes": payload.notes or "",
+        "sold_by": user.get("user_id"), "sold_by_name": user.get("name"),
+        "created_at": now_iso,
+    }
+    await db.pharmacy_otc_sales.insert_one(doc)
+    doc.pop("_id", None)
+    await log_audit(user, "pharmacy.otc_sale", "otc_sale", sale_id, {
+        "branch_id": branch_id, "total": total, "invoice_id": invoice_id,
+        "items": [{"medicine_id": i["medicine_id"], "qty": i["quantity"], "unit": i["quantity_unit"]}
+                  for i in items_out]})
+    return {**doc, "invoice": invoice_doc}
+
+
+@api_router.get("/pharmacy/otc-sales")
+async def list_otc_sales(limit: int = Query(50, le=200), branch_id: Optional[str] = None,
+                         user: dict = Depends(require_pharmacy_access)):
+    items = await db.pharmacy_otc_sales.find(
+        _with_branch({"clinic_id": user["clinic_id"]},
+                     await _branch_fragment(user["clinic_id"], branch_id)), {"_id": 0}
+    ).sort("created_at", -1).to_list(limit)
+    return {"items": items, "count": len(items)}
+
+
+@api_router.post("/pharmacy/stock/transfer")
+async def transfer_stock(payload: StockTransfer, user: dict = Depends(require_pharmacy_access)):
+    """Move packs of one batch to another branch. Source deduction is a
+    conditional atomic update; destination tops up the same batch/expiry."""
+    clinic_id = user["clinic_id"]
+    to_branch = await _resolve_branch(clinic_id, payload.to_branch_id)
+    src = await db.medicine_batches.find_one(
+        {"batch_id": payload.batch_id, "clinic_id": clinic_id}, {"_id": 0})
+    if not src:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    from_branch = src.get("branch_id") or await _resolve_branch(clinic_id, None)
+    if from_branch == to_branch:
+        raise HTTPException(status_code=400, detail="Source and destination branch are the same")
+    qty = round(float(payload.quantity), 4)
+    updated_src = await db.medicine_batches.find_one_and_update(
+        {"batch_id": payload.batch_id, "clinic_id": clinic_id, "qty_available": {"$gte": qty}},
+        {"$inc": {"qty_available": -qty}, "$set": {"branch_id": from_branch}},
+        projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    if not updated_src:
+        raise HTTPException(status_code=409, detail="Not enough stock in this batch to transfer")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    dest = await db.medicine_batches.find_one(
+        {"clinic_id": clinic_id, "medicine_id": src["medicine_id"], "branch_id": to_branch,
+         "batch_number": src.get("batch_number"), "expiry_date": src.get("expiry_date")}, {"_id": 0})
+    if dest:
+        dest = await db.medicine_batches.find_one_and_update(
+            {"batch_id": dest["batch_id"], "clinic_id": clinic_id},
+            {"$inc": {"qty_available": qty, "qty_received": qty}, "$set": {"updated_at": now_iso}},
+            projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    else:
+        dest = {**src, "batch_id": f"bat_{uuid.uuid4().hex[:12]}", "branch_id": to_branch,
+                "qty_received": qty, "qty_available": qty, "received_at": now_iso,
+                "transferred_from_batch_id": payload.batch_id}
+        dest.pop("_id", None)
+        await db.medicine_batches.insert_one(dest)
+        dest.pop("_id", None)
+    transfer_id = f"trf_{uuid.uuid4().hex[:12]}"
+    await _ledger(user, medicine_id=src["medicine_id"], batch_id=payload.batch_id,
+                  txn_type="transfer_out", qty_delta=-qty, ref_type="transfer", ref_id=transfer_id,
+                  balance_after=float(updated_src["qty_available"]), branch_id=from_branch,
+                  meta={"to_branch_id": to_branch, "notes": payload.notes or ""})
+    await _ledger(user, medicine_id=src["medicine_id"], batch_id=dest["batch_id"],
+                  txn_type="transfer_in", qty_delta=qty, ref_type="transfer", ref_id=transfer_id,
+                  balance_after=float(dest["qty_available"]), branch_id=to_branch,
+                  meta={"from_branch_id": from_branch, "notes": payload.notes or ""})
+    await log_audit(user, "pharmacy.stock_transferred", "batch", payload.batch_id, {
+        "to_branch_id": to_branch, "quantity": qty, "transfer_id": transfer_id})
+    return {"transfer_id": transfer_id, "from_branch_id": from_branch, "to_branch_id": to_branch,
+            "quantity": qty, "source_batch": updated_src, "destination_batch": dest}
+
+
 # ----------------------- returns -----------------------
 
 @api_router.post("/pharmacy/returns")
@@ -1052,7 +1346,8 @@ async def create_return(payload: ReturnCreate, user: dict = Depends(require_phar
         })
         await _ledger(user, medicine_id=item.medicine_id, batch_id=item.batch_id, txn_type="return_in",
                       qty_delta=item.quantity, ref_type="return", ref_id=return_id,
-                      balance_after=float(updated["qty_available"]), meta={"reason": payload.reason})
+                      balance_after=float(updated["qty_available"]), branch_id=batch.get("branch_id"),
+                      meta={"reason": payload.reason})
 
     doc = {
         "return_id": return_id,
@@ -1086,7 +1381,8 @@ async def list_returns(limit: int = Query(50, le=200), user: dict = Depends(requ
 # ----------------------- alerts, ledger, reports -----------------------
 
 @api_router.get("/pharmacy/alerts")
-async def pharmacy_alerts(expiry_days: int = Query(90, le=365), user: dict = Depends(require_pharmacy_access)):
+async def pharmacy_alerts(expiry_days: int = Query(90, le=365), branch_id: Optional[str] = None,
+                          user: dict = Depends(require_pharmacy_access)):
     clinic_id = user["clinic_id"]
     today = _today()
     horizon = (datetime.now(timezone.utc) + timedelta(days=expiry_days)).strftime("%Y-%m-%d")
@@ -1094,7 +1390,7 @@ async def pharmacy_alerts(expiry_days: int = Query(90, le=365), user: dict = Dep
     meds = await db.clinic_medicines.find(
         {"clinic_id": clinic_id, "is_active": {"$ne": False}}, {"_id": 0}
     ).to_list(500)
-    stock = await _stock_map(clinic_id, [m["medicine_id"] for m in meds])
+    stock = await _stock_map(clinic_id, [m["medicine_id"] for m in meds], branch_id)
     low_stock = []
     for m in meds:
         s = stock.get(m["medicine_id"], {"stock": 0})
@@ -1105,13 +1401,14 @@ async def pharmacy_alerts(expiry_days: int = Query(90, le=365), user: dict = Dep
                 "out_of_stock": s["stock"] <= 0,
             })
 
+    bfrag = await _branch_fragment(clinic_id, branch_id)
     expiring = await db.medicine_batches.find(
-        {"clinic_id": clinic_id, "qty_available": {"$gt": 0},
-         "expiry_date": {"$gte": today, "$lte": horizon}},
+        _with_branch({"clinic_id": clinic_id, "qty_available": {"$gt": 0},
+                      "expiry_date": {"$gte": today, "$lte": horizon}}, bfrag),
         {"_id": 0},
     ).sort("expiry_date", 1).to_list(200)
     expired = await db.medicine_batches.find(
-        {"clinic_id": clinic_id, "qty_available": {"$gt": 0}, "expiry_date": {"$lt": today}},
+        _with_branch({"clinic_id": clinic_id, "qty_available": {"$gt": 0}, "expiry_date": {"$lt": today}}, bfrag),
         {"_id": 0},
     ).sort("expiry_date", 1).to_list(200)
 
@@ -1145,12 +1442,14 @@ async def inventory_transactions(
 
 
 @api_router.get("/pharmacy/reports/summary")
-async def pharmacy_summary(days: int = Query(30, le=365), user: dict = Depends(require_pharmacy_access)):
+async def pharmacy_summary(days: int = Query(30, le=365), branch_id: Optional[str] = None,
+                           user: dict = Depends(require_pharmacy_access)):
     clinic_id = user["clinic_id"]
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    bfrag = await _branch_fragment(clinic_id, branch_id)
 
     stock_value = await db.medicine_batches.aggregate([
-        {"$match": {"clinic_id": clinic_id, "qty_available": {"$gt": 0}}},
+        {"$match": _with_branch({"clinic_id": clinic_id, "qty_available": {"$gt": 0}}, bfrag)},
         {"$group": {
             "_id": None,
             "cost_value": {"$sum": {"$multiply": ["$qty_available", {"$ifNull": ["$cost_price", 0]}]}},
@@ -1162,15 +1461,16 @@ async def pharmacy_summary(days: int = Query(30, le=365), user: dict = Depends(r
     sv = stock_value[0] if stock_value else {"cost_value": 0, "retail_value": 0, "units": 0, "batches": 0}
 
     dispensed = await db.pharmacy_dispensations.aggregate([
-        {"$match": {"clinic_id": clinic_id, "dispensed_at": {"$gte": since},
-                    "status": {"$in": ["dispensed", "partially_dispensed"]}}},
+        {"$match": _with_branch({"clinic_id": clinic_id, "dispensed_at": {"$gte": since},
+                    "status": {"$in": ["dispensed", "partially_dispensed"]}}, bfrag)},
         {"$group": {"_id": None, "count": {"$sum": 1}, "revenue": {"$sum": "$total"},
                     "gst": {"$sum": "$gst_amount"}}},
     ]).to_list(1)
     dp = dispensed[0] if dispensed else {"count": 0, "revenue": 0, "gst": 0}
 
     top = await db.pharmacy_inventory_transactions.aggregate([
-        {"$match": {"clinic_id": clinic_id, "type": "dispense_out", "created_at": {"$gte": since}}},
+        {"$match": _with_branch({"clinic_id": clinic_id, "type": {"$in": ["dispense_out", "otc_out"]},
+                                 "created_at": {"$gte": since}}, bfrag)},
         {"$group": {"_id": "$medicine_id", "units": {"$sum": {"$abs": "$qty_delta"}}}},
         {"$sort": {"units": -1}},
         {"$limit": 10},
@@ -1189,7 +1489,7 @@ async def pharmacy_summary(days: int = Query(30, le=365), user: dict = Depends(r
     ]).to_list(1)
 
     expired_value = await db.medicine_batches.aggregate([
-        {"$match": {"clinic_id": clinic_id, "qty_available": {"$gt": 0}, "expiry_date": {"$lt": _today()}}},
+        {"$match": _with_branch({"clinic_id": clinic_id, "qty_available": {"$gt": 0}, "expiry_date": {"$lt": _today()}}, bfrag)},
         {"$group": {"_id": None, "value": {"$sum": {"$multiply": ["$qty_available", {"$ifNull": ["$cost_price", 0]}]}}}},
     ]).to_list(1)
 

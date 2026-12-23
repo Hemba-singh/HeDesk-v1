@@ -7,7 +7,7 @@ import { Loader2, TrendingUp, Boxes, Undo2, CalendarX, IndianRupee, AlertTriangl
 import { toast } from "sonner";
 
 /** Inventory analytics + alerts. */
-export default function ReportsTab({ refreshKey }) {
+export default function ReportsTab({ branchId, refreshKey }) {
   const [summary, setSummary] = useState(null);
   const [alerts, setAlerts] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -18,8 +18,8 @@ export default function ReportsTab({ refreshKey }) {
     setError(null);
     try {
       const [s, a] = await Promise.allSettled([
-        api.get("/pharmacy/reports/summary", { params: { days: 30 } }),
-        api.get("/pharmacy/alerts", { params: { expiry_days: 90 } }),
+        api.get("/pharmacy/reports/summary", { params: { days: 30, branch_id: branchId || undefined } }),
+        api.get("/pharmacy/alerts", { params: { expiry_days: 90, branch_id: branchId || undefined } }),
       ]);
       if (s.status === "fulfilled") {
         setSummary(s.value.data);
@@ -36,7 +36,7 @@ export default function ReportsTab({ refreshKey }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [branchId]);
 
   useEffect(() => { load(); }, [load, refreshKey]);
 

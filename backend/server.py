@@ -281,6 +281,12 @@ async def on_startup():
         await db.pharmacy_inventory_transactions.create_index([("clinic_id", 1), ("medicine_id", 1), ("created_at", -1)])
         await db.pharmacy_purchases.create_index([("clinic_id", 1), ("created_at", -1)])
         await db.pharmacy_suppliers.create_index([("clinic_id", 1), ("name", 1)])
+        await db.medicine_batches.create_index([("clinic_id", 1), ("branch_id", 1), ("medicine_id", 1), ("expiry_date", 1)])
+        await db.pharmacy_otc_sales.create_index("sale_id", unique=True)
+        await db.pharmacy_otc_sales.create_index([("clinic_id", 1), ("branch_id", 1), ("created_at", -1)])
+        await db.pharmacy_otc_sales.create_index(
+            [("clinic_id", 1), ("idempotency_key", 1)], unique=True,
+            partialFilterExpression={"idempotency_key": {"$type": "string"}})
         # Control panel (adm.hedesk.help)
         await db.admin_sessions.create_index("session_id", unique=True)
         await db.admin_sessions.create_index([("admin_id", 1), ("revoked", 1)])

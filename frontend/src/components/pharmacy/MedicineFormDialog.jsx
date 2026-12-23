@@ -18,6 +18,7 @@ const UNITS = ["strip", "tablet", "bottle", "vial", "tube", "sachet", "unit"];
 const blank = {
   name: "", generic_name: "", form: "tablet", strength: "", unit: "strip",
   manufacturer: "", hsn_code: "", gst_pct: "12", reorder_level: "10", default_mrp: "",
+  pack_size: "1", loose_unit: "tablet", schedule: "",
 };
 
 /** Add or edit a catalogue medicine. */
@@ -41,6 +42,9 @@ export default function MedicineFormDialog({ open, onOpenChange, medicine, onSav
       gst_pct: String(medicine.gst_pct ?? 12),
       reorder_level: String(medicine.reorder_level ?? 10),
       default_mrp: medicine.default_mrp != null ? String(medicine.default_mrp) : "",
+      pack_size: String(medicine.pack_size ?? 1),
+      loose_unit: medicine.loose_unit || "tablet",
+      schedule: medicine.schedule || "",
     } : blank);
   }, [open, medicine]);
 
@@ -56,6 +60,8 @@ export default function MedicineFormDialog({ open, onOpenChange, medicine, onSav
       gst_pct: Number(form.gst_pct || 0),
       reorder_level: Number(form.reorder_level || 0),
       default_mrp: form.default_mrp === "" ? null : Number(form.default_mrp),
+      pack_size: Math.max(Number(form.pack_size || 1), 1),
+      rx_required: ["H", "H1", "X"].includes(form.schedule),
     };
     try {
       const { data } = isEdit
@@ -137,6 +143,34 @@ export default function MedicineFormDialog({ open, onOpenChange, medicine, onSav
               <Input type="number" min="0" step="0.5" value={form.default_mrp}
                 onChange={(e) => set("default_mrp", e.target.value)} className="mt-1.5 h-10"
                 placeholder="used until a batch sets its own price" data-testid="medicine-mrp-input" />
+            </div>
+            <div>
+              <Label className="text-xs">Loose units per pack</Label>
+              <Input type="number" min="1" step="1" value={form.pack_size}
+                onChange={(e) => set("pack_size", e.target.value)} className="mt-1.5 h-10"
+                placeholder="e.g. 10 for a strip of 10" data-testid="medicine-pack-size-input" />
+            </div>
+            <div>
+              <Label className="text-xs">Loose unit</Label>
+              <Select value={form.loose_unit} onValueChange={(v) => set("loose_unit", v)}>
+                <SelectTrigger className="mt-1.5 h-10" data-testid="medicine-loose-unit-select"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {["tablet", "capsule", "ml", "sachet", "unit"].map((u) => (
+                    <SelectItem key={u} value={u} className="capitalize">{u}</SelectItem>))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div>
+              <Label className="text-xs">Schedule</Label>
+              <Select value={form.schedule || "none"} onValueChange={(v) => set("schedule", v === "none" ? "" : v)}>
+                <SelectTrigger className="mt-1.5 h-10" data-testid="medicine-schedule-select"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">None (OTC allowed)</SelectItem>
+                  <SelectItem value="H">Schedule H — prescription only</SelectItem>
+                  <SelectItem value="H1">Schedule H1 — prescription only</SelectItem>
+                  <SelectItem value="X">Schedule X — prescription only</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
             <div>
               <Label className="text-xs">HSN code</Label>

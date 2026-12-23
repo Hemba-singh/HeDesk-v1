@@ -12,7 +12,7 @@ import MedicineFormDialog from "./MedicineFormDialog";
 import ReceiveStockDialog from "./ReceiveStockDialog";
 
 /** Catalogue + live batch stock. */
-export default function InventoryTab({ refreshKey, onStockChanged }) {
+export default function InventoryTab({ branchId, refreshKey, onStockChanged }) {
   const [items, setItems] = useState([]);
   const [search, setSearch] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
@@ -27,7 +27,7 @@ export default function InventoryTab({ refreshKey, onStockChanged }) {
     setLoading(true);
     try {
       const { data } = await api.get("/pharmacy/medicines", {
-        params: { q: search || undefined, low_stock: lowOnly, limit: 200 },
+        params: { q: search || undefined, low_stock: lowOnly, limit: 200, branch_id: branchId || undefined },
       });
       setItems(data?.items || []);
     } catch (e) {
@@ -36,7 +36,7 @@ export default function InventoryTab({ refreshKey, onStockChanged }) {
     } finally {
       setLoading(false);
     }
-  }, [search, lowOnly]);
+  }, [search, lowOnly, branchId]);
 
   useEffect(() => {
     const t = setTimeout(load, search ? 250 : 0);
@@ -209,7 +209,7 @@ export default function InventoryTab({ refreshKey, onStockChanged }) {
         medicine={editing}
         onSaved={afterChange}
       />
-      <ReceiveStockDialog open={showReceive} onOpenChange={setShowReceive} onSaved={afterChange} />
+      <ReceiveStockDialog branchId={branchId} open={showReceive} onOpenChange={setShowReceive} onSaved={afterChange} />
     </div>
   );
 }

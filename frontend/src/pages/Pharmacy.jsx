@@ -2,11 +2,12 @@ import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { Badge } from "../components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/ui/tabs";
-import { Pill, PackageCheck, Boxes, Truck, BarChart3, AlertTriangle } from "lucide-react";
+import { Pill, PackageCheck, Boxes, Truck, BarChart3, AlertTriangle, ShoppingCart } from "lucide-react";
 import DispensingTab from "../components/pharmacy/DispensingTab";
 import InventoryTab from "../components/pharmacy/InventoryTab";
 import PurchasesTab from "../components/pharmacy/PurchasesTab";
 import ReportsTab from "../components/pharmacy/ReportsTab";
+import OtcSaleTab from "../components/pharmacy/OtcSaleTab";
 
 /**
  * Pharmacy & inventory.
@@ -17,10 +18,24 @@ export default function Pharmacy() {
   const [tab, setTab] = useState("dispensing");
   const [refreshKey, setRefreshKey] = useState(0);
   const [alertCount, setAlertCount] = useState(0);
+  const [branches, setBranches] = useState([]);
+  const [branchId, setBranchId] = useState("");
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const { data } = await api.get("/branches");
+        const items = (data.items || []).filter((b) => b.is_active !== false);
+        setBranches(items);
+        const def = items.find((b) => b.is_default) || items[0];
+        if (def) setBranchId(def.branch_id);
+      } catch (e) { setBranches([]); }
+    })();
+  }, []);
 
   const loadAlerts = useCallback(async () => {
     try {
-      const { data } = await api.get("/pharmacy/alerts", { params: { expiry_days: 90 } });
+      const { data } = await api.get("/pharmacy/alerts", { params: { expiry_days: 90, branch_id: branchId || undefined } });
       setAlertCount((data.counts?.low_stock || 0) + (data.counts?.expiring_soon || 0) + (data.counts?.expired || 0));
     } catch (e) {
       setAlertCount(0);
@@ -28,6 +43,7 @@ export default function Pharmacy() {
   }, []);
 
   useEffect(() => { loadAlerts(); }, [loadAlerts, refreshKey]);
+  useEffect(() => { loadAlerts(); }, [branchId]); // eslint-disable-line
 
   const bump = () => setRefreshKey((k) => k + 1);
 
@@ -45,6 +61,15 @@ export default function Pharmacy() {
             Dispense against prescriptions, track batches by expiry and keep stock accurate automatically.
           </p>
         </div>
+        {branches.length > 1 && (
+          <select value={branchId} onChange={(e) => setBranchId(e.target.value)}
+            className="h-10 px-3 rounded-lg border border-slate-200 bg-white text-sm"
+            data-testid="pharmacy-branch-select" aria-label="Branch">
+            {branches.map((b) => (
+              <option key={b.branch_id} value={b.branch_id}>{b.name}{b.is_default ? " (main)" : ""}</option>
+            ))}
+          </select>
+        )}
         {alertCount > 0 && (
           <button
             type="button"
@@ -63,6 +88,9 @@ export default function Pharmacy() {
           <TabsTrigger value="dispensing" data-testid="tab-dispensing">
             <PackageCheck className="w-4 h-4 mr-2" /> Dispensing
           </TabsTrigger>
+          <TabsTrigger value="otc" data-testid="tab-otc">
+            <ShoppingCart className="w-4 h-4 mr-2" /> Counter sale
+          </TabsTrigger>
           <TabsTrigger value="inventory" data-testid="tab-inventory">
             <Boxes className="w-4 h-4 mr-2" /> Inventory
           </TabsTrigger>
@@ -80,16 +108,19 @@ export default function Pharmacy() {
         </TabsList>
 
         <TabsContent value="dispensing">
-          <DispensingTab onStockChanged={bump} />
+          <DispensingTab branchId={branchId} onStockChanged={bump} />
+        </TabsContent>
+        <TabsContent value="otc">
+          <OtcSaleTab branchId={branchId} onStockChanged={bump} />
         </TabsContent>
         <TabsContent value="inventory">
-          <InventoryTab refreshKey={refreshKey} onStockChanged={bump} />
+          <InventoryTab branchId={branchId} refreshKey={refreshKey} onStockChanged={bump} />
         </TabsContent>
         <TabsContent value="purchases">
-          <PurchasesTab refreshKey={refreshKey} />
+          <PurchasesTab branchId={branchId} refreshKey={refreshKey} />
         </TabsContent>
         <TabsContent value="reports">
-          <ReportsTab refreshKey={refreshKey} />
+          <ReportsTab branchId={branchId} refreshKey={refreshKey} />
         </TabsContent>
       </Tabs>
     </div>

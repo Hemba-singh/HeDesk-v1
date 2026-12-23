@@ -18,7 +18,7 @@ const PAYMENT_BADGE = {
 };
 
 /** Reception worklist: prescriptions waiting to be handed over + today's dispensing history. */
-export default function DispensingTab({ onStockChanged }) {
+export default function DispensingTab({ branchId, onStockChanged }) {
   const [pending, setPending] = useState([]);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -29,7 +29,7 @@ export default function DispensingTab({ onStockChanged }) {
     setLoading(true);
     try {
       const [p, h] = await Promise.allSettled([
-        api.get("/pharmacy/prescriptions/pending", { params: { days: 3 } }),
+        api.get("/pharmacy/prescriptions/pending", { params: { days: 3, branch_id: branchId || undefined } }),
         api.get("/pharmacy/dispensations", { params: { limit: 20 } }),
       ]);
       if (p.status === "fulfilled") {
@@ -47,7 +47,7 @@ export default function DispensingTab({ onStockChanged }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [branchId]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -197,6 +197,7 @@ export default function DispensingTab({ onStockChanged }) {
         open={!!dispenseFor}
         onOpenChange={(v) => !v && setDispenseFor(null)}
         prescription={dispenseFor}
+        branchId={branchId}
         onDone={() => { setDispenseFor(null); load(); onStockChanged && onStockChanged(); }}
       />
       <ReturnDialog

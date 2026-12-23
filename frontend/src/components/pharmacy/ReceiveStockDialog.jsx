@@ -18,7 +18,7 @@ const blankLine = () => ({
 });
 
 /** Stock receiving — each line creates (or tops up) a batch with its own expiry and price. */
-export default function ReceiveStockDialog({ open, onOpenChange, onSaved }) {
+export default function ReceiveStockDialog({ branchId, open, onOpenChange, onSaved }) {
   const [supplierId, setSupplierId] = useState("");
   const [suppliers, setSuppliers] = useState([]);
   const [newSupplier, setNewSupplier] = useState("");
@@ -81,6 +81,7 @@ export default function ReceiveStockDialog({ open, onOpenChange, onSaved }) {
     setError("");
     try {
       const { data } = await api.post("/pharmacy/purchases", {
+        branch_id: branchId || null,
         supplier_id: supplierId || null,
         invoice_number: invoiceNumber,
         items,
