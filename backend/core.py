@@ -26,7 +26,7 @@ from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Respons
 from fastapi.responses import Response as FastResponse, StreamingResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-from pydantic import BaseModel, Field, EmailStr
+from pydantic import BaseModel, Field, EmailStr, field_validator
 
 from emergentintegrations.payments.stripe.checkout import (
     StripeCheckout,
@@ -665,6 +665,76 @@ class AttachmentRef(BaseModel):
     kind: Optional[str] = ""  # report / photo / scan / other
 
 
+
+# ----------------------- Aadhaar (patient ID) -----------------------
+# Stored as HMAC hash + last 4 only — never plaintext. aadhar_number in the
+# DB/API always holds the masked form "XXXX XXXX 1234" (legacy rows may still
+# hold plaintext; mask_patient_aadhaar hides it on every read path).
+_AADHAAR_KEY = hashlib.sha256(
+    ("hedesk-aadhaar-v1:" + (os.environ.get("AADHAAR_HASH_SECRET") or JWT_SECRET)).encode()
+).digest()
+
+def normalize_aadhaar(value):
+    """Return 12 digits, "" for empty, or None for a masked placeholder.
+    Raises ValueError for anything else (caller turns it into a 400/422)."""
+    if value is None:
+        return ""
+    text = str(value).strip()
+    if not text:
+        return ""
+    if "x" in text.lower():
+        return None  # masked value echoed back from an edit form = no change
+    digits = re.sub(r"[\s-]", "", text)
+    if not re.fullmatch(r"\d{12}", digits):
+        raise ValueError("Aadhaar must be 12 digits")
+    return digits
+
+def aadhaar_hash(digits: str) -> str:
+    return hmac.new(_AADHAAR_KEY, digits.encode(), hashlib.sha256).hexdigest()
+
+def masked_aadhaar(last4: str) -> str:
+    return f"XXXX XXXX {last4}" if last4 else ""
+
+def aadhaar_storage_fields(value) -> dict:
+    """DB fields for a submitted Aadhaar. {} = leave existing value alone
+    (masked placeholder); empty string clears it."""
+    digits = normalize_aadhaar(value)
+    if digits is None:
+        return {}
+    if not digits:
+        return {"aadhar_number": "", "aadhar_hash": "", "aadhar_last4": ""}
+    return {"aadhar_number": masked_aadhaar(digits[-4:]),
+            "aadhar_hash": aadhaar_hash(digits), "aadhar_last4": digits[-4:]}
+
+def mask_patient_aadhaar(doc):
+    """Strip hash + hide any legacy plaintext before a patient doc leaves
+    the API. Mutates and returns the dict (None-safe)."""
+    if not isinstance(doc, dict):
+        return doc
+    doc.pop("aadhar_hash", None)
+    last4 = str(doc.get("aadhar_last4") or "")
+    raw = str(doc.get("aadhar_number") or "")
+    if not last4:
+        digits = re.sub(r"\D", "", raw)
+        last4 = digits[-4:] if len(digits) >= 4 else ""
+    doc["aadhar_last4"] = last4
+    doc["aadhar_number"] = masked_aadhaar(last4)
+    return doc
+
+def aadhaar_search_clauses(q: str) -> list:
+    """Mongo $or clauses to find a patient by full Aadhaar (hashed, plus
+    legacy plaintext rows) or by its last 4 digits. Never logs the number."""
+    text = str(q or "").strip()
+    digits = re.sub(r"[\s-]", "", text)
+    if re.fullmatch(r"\d{12}", digits):
+        return [{"aadhar_hash": aadhaar_hash(digits)},
+                {"aadhar_number": digits},
+                {"aadhar_number": f"{digits[:4]} {digits[4:8]} {digits[8:]}"}]
+    if re.fullmatch(r"\d{4}", digits):
+        return [{"aadhar_last4": digits},
+                {"aadhar_number": {"$regex": digits + "$"}}]
+    return []
+
 class PatientCreate(BaseModel):
     name: str
     age: int
@@ -682,6 +752,12 @@ class PatientCreate(BaseModel):
     date_of_birth: Optional[str] = ""        # YYYY-MM-DD (age stays the display field)
     registration_type: Optional[Literal["walk_in", "appointment", "emergency"]] = "walk_in"
 
+    @field_validator("aadhar_number")
+    @classmethod
+    def _check_aadhaar(cls, v):
+        digits = normalize_aadhaar(v)  # raises ValueError -> 422
+        return v if digits is None else digits
+
 class PatientUpdate(BaseModel):
     name: Optional[str] = None
     age: Optional[int] = None
@@ -697,6 +773,14 @@ class PatientUpdate(BaseModel):
     allergies: Optional[str] = None
     problem_list: Optional[List[str]] = None
     date_of_birth: Optional[str] = None
+
+    @field_validator("aadhar_number")
+    @classmethod
+    def _check_aadhaar(cls, v):
+        if v is None:
+            return v
+        digits = normalize_aadhaar(v)
+        return v if digits is None else digits
 
 class VisitCreate(BaseModel):
     patient_id: str

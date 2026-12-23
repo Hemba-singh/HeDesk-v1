@@ -4,6 +4,7 @@ import { Input } from "./ui/input";
 import { Button } from "./ui/button";
 import { Loader2, Search, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
+import { aadhaarDigits, aadhaarError, formatAadhaarInput } from "../lib/aadhaar";
 
 // Patient picker that searches the server as you type, so it keeps
 // working past the first 200 patients (the old fixed <Select> did not).
@@ -145,6 +146,7 @@ export default function PatientTypeahead({
       phone: looksLikePhone ? q : "",
       age: "",
       gender: "other",
+      aadhar_number: "",
     });
     setCreateError("");
     setCreating(true);
@@ -156,6 +158,7 @@ export default function PatientTypeahead({
     if (!newPatient.name.trim()) { setCreateError("Enter the patient's name"); return; }
     if (newPatient.phone.replace(/\D/g, "").length < 10) { setCreateError("Enter a valid phone number"); return; }
     if (newPatient.age === "" || Number(newPatient.age) < 0) { setCreateError("Enter age"); return; }
+    if (aadhaarError(newPatient.aadhar_number)) { setCreateError(aadhaarError(newPatient.aadhar_number)); return; }
     setSaving(true);
     try {
       const { data } = await api.post("/patients", {
@@ -163,6 +166,7 @@ export default function PatientTypeahead({
         phone: newPatient.phone.trim(),
         age: parseInt(newPatient.age, 10),
         gender: newPatient.gender,
+        aadhar_number: aadhaarDigits(newPatient.aadhar_number),
       });
       const patient = normalizePatient(data?.patient || data);
       if (!patient?.patient_id) throw new Error("Patient created but no id returned");
@@ -265,6 +269,15 @@ export default function PatientTypeahead({
             <option value="male">Male</option>
             <option value="female">Female</option>
           </select>
+          <Input
+            value={newPatient.aadhar_number || ""}
+            onChange={(e) => setNewPatient({ ...newPatient, aadhar_number: formatAadhaarInput(e.target.value) })}
+            placeholder="Aadhaar (optional)"
+            inputMode="numeric"
+            autoComplete="off"
+            data-testid={`${testId}-new-aadhaar`}
+            className="h-10 bg-white col-span-2"
+          />
         </div>
         {createError && (
           <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2" data-testid={`${testId}-create-error`}>

@@ -338,6 +338,8 @@ async def on_startup():
             ("patients", [("clinic_id",1),("patient_id",1)], {}),
             ("patients", [("clinic_id",1),("uhid",1)], {"sparse":True}),
             ("patients", [("clinic_id",1),("abha_id",1)], {"sparse":True}),
+            ("patients", [("clinic_id",1),("aadhar_hash",1)], {"sparse":True}),
+            ("patients", [("clinic_id",1),("aadhar_last4",1)], {"sparse":True}),
             ("invoices", [("invoice_id",1)], {"unique":True,"sparse":True}),
             ("counters", [("clinic_id",1),("key",1)], {}),
         ]

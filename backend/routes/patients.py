@@ -46,6 +46,11 @@ async def create_patient(payload: PatientCreate, allow_duplicate: bool = False,
         if not existing and payload.abha_id:
             existing = await db.patients.find_one(
                 {"clinic_id": user["clinic_id"], "abha_id": payload.abha_id}, {"_id": 0})
+        if not existing and payload.aadhar_number:
+            _clauses = aadhaar_search_clauses(payload.aadhar_number)
+            if _clauses:
+                existing = await db.patients.find_one(
+                    {"clinic_id": user["clinic_id"], "$or": _clauses}, {"_id": 0})
         if existing:
             raise HTTPException(status_code=409, detail={
                 "message": "Patient already registered",
@@ -59,10 +64,12 @@ async def create_patient(payload: PatientCreate, allow_duplicate: bool = False,
         "uhid": await next_uhid(user["clinic_id"]),
         "clinic_id": user["clinic_id"],
         **payload.model_dump(),
+        **aadhaar_storage_fields(payload.aadhar_number),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.patients.insert_one(doc)
     doc.pop("_id", None)
+    mask_patient_aadhaar(doc)
     await log_audit(user, "patient.register", "patient", patient_id, {"uhid": doc["uhid"]})
     return doc
 
@@ -81,7 +88,7 @@ async def list_patients(
             {"phone": {"$regex": re.escape(q), "$options": "i"}},
             {"uhid": {"$regex": re.escape(q), "$options": "i"}},
             {"abha_id": {"$regex": re.escape(q), "$options": "i"}},
-        ]
+        ] + aadhaar_search_clauses(q)
     total = await db.patients.count_documents(query)
     patients = await (
         db.patients.find(query, {"_id": 0})
@@ -90,6 +97,8 @@ async def list_patients(
         .limit(limit)
         .to_list(limit)
     )
+    for _p in patients:
+        mask_patient_aadhaar(_p)
     return {"items": patients, "total": total, "skip": skip, "limit": limit}
 
 @api_router.get("/patients/{patient_id}")
@@ -101,7 +110,7 @@ async def get_patient(patient_id: str, user: dict = Depends(get_current_user)):
     prescriptions = await db.prescriptions.find(
         {"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0}
     ).sort("created_at", -1).to_list(200)
-    return {"patient": p, "visits": visits, "prescriptions": prescriptions}
+    return {"patient": mask_patient_aadhaar(p), "visits": visits, "prescriptions": prescriptions}
 
 @api_router.put("/patients/{patient_id}")
 async def update_patient(patient_id: str, payload: PatientUpdate,
@@ -109,6 +118,9 @@ async def update_patient(patient_id: str, payload: PatientUpdate,
                              "admin", "doctor", "receptionist", "nurse", "super_admin",
                              detail="Your role cannot edit patient records"))):
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if "aadhar_number" in updates:
+        _fields = aadhaar_storage_fields(updates.pop("aadhar_number"))
+        updates.update(_fields)  # {} for masked placeholder -> unchanged
     res = await db.patients.update_one(
         {"patient_id": patient_id, "clinic_id": user["clinic_id"]},
         {"$set": updates}
@@ -117,7 +129,7 @@ async def update_patient(patient_id: str, payload: PatientUpdate,
         raise HTTPException(status_code=404, detail="Patient not found")
     await log_audit(user, "patient.update", "patient", patient_id, {"fields": sorted(updates.keys())})
     p = await db.patients.find_one({"patient_id": patient_id, "clinic_id": user["clinic_id"]}, {"_id": 0})
-    return p
+    return mask_patient_aadhaar(p)
 
 @api_router.delete("/patients/{patient_id}")
 async def delete_patient(patient_id: str, user: dict = Depends(get_current_user)):
@@ -218,6 +230,16 @@ def _parse_csv_rows(raw: bytes) -> List[dict]:
         rows.append(row)
     return rows
 
+def _csv_aadhaar(row: dict, out: dict):
+    raw = (row.get("aadhar_number") or "").strip()
+    if not raw:
+        return None
+    try:
+        return normalize_aadhaar(raw) or None
+    except ValueError:
+        out["warnings"].append("Invalid Aadhaar (ignored, must be 12 digits)")
+        return None
+
 def _validate_patient_row(row: dict, idx: int) -> dict:
     out = {"index": idx, "errors": [], "warnings": []}
     name = (row.get("name") or "").strip()
@@ -251,7 +273,7 @@ def _validate_patient_row(row: dict, idx: int) -> dict:
         "gender": gender,
         "address": (row.get("address") or "")[:200],
         "blood_group": (row.get("blood_group") or "")[:5],
-        "aadhar_number": "".join(ch for ch in (row.get("aadhar_number") or "") if ch.isdigit())[:12] or None,
+        "aadhar_number": _csv_aadhaar(row, out),
     })
     return out
 
@@ -266,6 +288,9 @@ async def preview_patient_import(file: UploadFile = File(...), user: dict = Depe
     if len(rows) > 5000:
         raise HTTPException(status_code=413, detail="Too many rows (max 5000). Split your file.")
     parsed = [_validate_patient_row(r, i) for i, r in enumerate(rows)]
+    for _row in parsed:  # preview response shows masked Aadhaar only
+        if _row.get("aadhar_number"):
+            _row["aadhar_number"] = masked_aadhaar(_row["aadhar_number"][-4:])
     # Duplicate check by phone (last-10-digits) within clinic
     phones10 = [p["phone_digits10"] for p in parsed if p.get("phone_digits10")]
     existing = await db.patients.find(
@@ -334,7 +359,7 @@ async def commit_patient_import(
             "gender": p["gender"],
             "address": p["address"],
             "blood_group": p["blood_group"],
-            "aadhar_number": p["aadhar_number"],
+            **aadhaar_storage_fields(p["aadhar_number"] or ""),
             "source": "csv_import",
             "created_at": now_iso,
         })

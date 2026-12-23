@@ -1035,7 +1035,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
   const [mode, setMode] = useState("new"); // new | existing
   const [form, set, setForm] = useFormState({
     patient_id: "", name: "", age: "", gender: "", phone: "", dob: "", blood_group: "",
-    address: "", city: "", abha_id: "", attendant_name: "", attendant_phone: "",
+    address: "", city: "", abha_id: "", aadhar_number: "", attendant_name: "", attendant_phone: "",
     emergency_contact: "", referral_type: "self", referral_name: "",
     registration_type: "walk_in", department: "", doctor_name: "",
     issue_token: true, notify_whatsapp: true,
@@ -1055,6 +1055,10 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
   }, [tokenStatus]);
 
   const register = async () => {
+    const _aad = String(form.aadhar_number || "").replace(/\D/g, "");
+    if (mode === "new" && _aad && _aad.length !== 12) {
+      toast.error("Aadhaar must be 12 digits"); return;
+    }
     const body = {
       registration_type: form.registration_type, department: opt(form.department),
       doctor_name: opt(form.doctor_name), issue_token: !!form.issue_token,
@@ -1068,6 +1072,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
             name: form.name.trim(), phone: opt(form.phone), age: num(form.age),
             gender: opt(form.gender), dob: opt(form.dob), blood_group: opt(form.blood_group),
             address: opt(form.address), city: opt(form.city), abha_id: opt(form.abha_id),
+            aadhar_number: opt(String(form.aadhar_number || "").replace(/\D/g, "")),
           }),
     };
     const data2 = await post("/hospital/registrations", body,
@@ -1081,7 +1086,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
           doctor_name: data2.token?.doctor_name || form.doctor_name,
         });
       }
-      setForm((f) => ({ ...f, patient_id: "", name: "", phone: "", abha_id: "" }));
+      setForm((f) => ({ ...f, patient_id: "", name: "", phone: "", abha_id: "", aadhar_number: "" }));
     }
   };
   const openEmr = async (patient_id) => {
@@ -1147,7 +1152,10 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
                 options={["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]} />
               <F label="Address" value={form.address} onChange={set("address")} />
               <F label="City" value={form.city} onChange={set("city")} />
-              <F label="ABHA ID" value={form.abha_id} onChange={set("abha_id")} className="col-span-2" />
+              <F label="ABHA ID" value={form.abha_id} onChange={set("abha_id")} />
+              <F label="Aadhaar number (optional)" value={form.aadhar_number}
+                onChange={(v) => set("aadhar_number")(String(v).replace(/\D/g, "").slice(0, 12).replace(/(\d{4})(?=\d)/g, "$1 "))}
+                placeholder="1234 5678 9012" />
               </>)}
             <F label="Attendant name" value={form.attendant_name} onChange={set("attendant_name")} />
             <F label="Attendant phone" value={form.attendant_phone} onChange={set("attendant_phone")} />
@@ -1274,6 +1282,7 @@ function FrontOfficeTab({ go, onPatient, onDone }) {
                 <span className="text-slate-500 font-normal">
                   {emr.patient.uhid ? ` · UHID ${emr.patient.uhid}` : ""}
                   {emr.patient.abha_id ? ` · ABHA ${emr.patient.abha_id}` : ""}
+                  {emr.patient.aadhar_number ? ` · Aadhaar ${emr.patient.aadhar_number}` : ""}
                   {emr.patient.phone ? ` · ${emr.patient.phone}` : ""}
                 </span>
               </div>

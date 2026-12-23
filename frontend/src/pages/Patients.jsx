@@ -34,6 +34,7 @@ import QuickBillDialog from "../components/QuickBillDialog";
 import FollowUpDialog from "../components/FollowUpDialog";
 import PatientTypeahead, { searchPatients } from "../components/PatientTypeahead";
 import { getSelectedBranchId } from "../components/BranchSwitcher";
+import { aadhaarDigits, aadhaarError, formatAadhaarInput, maskedAadhaar } from "../lib/aadhaar";
 
 const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-", "Unknown"];
 
@@ -502,7 +503,7 @@ export function PatientDialog({ open, onOpenChange, onSaved, onSavedWithAction, 
           phone: initial.phone || "+91 ",
           address: initial.address || "",
           blood_group: initial.blood_group || "",
-          aadhar_number: initial.aadhar_number || "",
+          aadhar_number: "", // masked on file; blank = keep existing
         });
       } else {
         setForm({ name: "", age: "", gender: "male", phone: "+91 ", address: "", blood_group: "", aadhar_number: "" });
@@ -514,11 +515,14 @@ export function PatientDialog({ open, onOpenChange, onSaved, onSavedWithAction, 
 
   const savePatient = async () => {
     // Returns the saved patient (created or updated) or throws.
-    const aad = (form.aadhar_number || "").replace(/\s/g, "");
-    if (aad && !/^\d{12}$/.test(aad)) {
-      throw new Error("Aadhar must be 12 digits.");
+    if (aadhaarError(form.aadhar_number)) {
+      throw new Error(aadhaarError(form.aadhar_number));
     }
-    const payload = { ...form, aadhar_number: aad, age: parseInt(form.age) };
+    const payload = { ...form, age: parseInt(form.age) };
+    const aad = aadhaarDigits(form.aadhar_number);
+    if (aad) payload.aadhar_number = aad;
+    else if (isEdit) delete payload.aadhar_number; // blank on edit = keep
+    else payload.aadhar_number = "";
     if (isEdit) {
       const { data } = await api.put(`/patients/${initial.patient_id}`, payload);
       return data;
@@ -615,16 +619,18 @@ export function PatientDialog({ open, onOpenChange, onSaved, onSavedWithAction, 
             <Input value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} placeholder="Locality, City" data-testid="patient-address-input" className="mt-1.5" />
           </div>
           <div>
-            <Label>Aadhar number</Label>
+            <Label>Aadhaar number <span className="font-normal text-slate-400">(optional)</span></Label>
             <Input
               value={form.aadhar_number}
-              onChange={(e) => setForm({ ...form, aadhar_number: e.target.value.replace(/[^\d\s]/g, "").slice(0, 14) })}
-              placeholder="1234 5678 9012"
+              onChange={(e) => setForm({ ...form, aadhar_number: formatAadhaarInput(e.target.value) })}
+              placeholder={isEdit && maskedAadhaar(initial) ? `${maskedAadhaar(initial)} — leave blank to keep` : "1234 5678 9012"}
+              inputMode="numeric"
+              autoComplete="off"
               maxLength={14}
               data-testid="patient-aadhar-input"
               className="mt-1.5"
             />
-            <p className="text-xs text-slate-400 mt-1">12-digit Aadhar number. Stored encrypted-in-transit.</p>
+            <p className="text-xs text-slate-400 mt-1">Stored securely and shown masked (XXXX XXXX 1234) only.</p>
           </div>
           {error && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>

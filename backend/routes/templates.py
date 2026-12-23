@@ -569,7 +569,8 @@ def _patient_ctx(patient: dict) -> Dict[str, Any]:
         "phone": patient.get("phone", ""),
         "email": patient.get("email", ""),
         "address": patient.get("address", ""),
-        "aadhar_number": patient.get("aadhar_number", ""),
+        # Documents only ever print the masked Aadhaar.
+        "aadhar_number": mask_patient_aadhaar(dict(patient)).get("aadhar_number", ""),
         "id": patient.get("patient_id", ""),
         "patient_id": patient.get("patient_id", ""),
     }

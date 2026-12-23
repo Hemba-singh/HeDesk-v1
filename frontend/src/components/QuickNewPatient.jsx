@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, Loader2, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatApiErrorDetail } from "../lib/api";
+import { aadhaarDigits, aadhaarError, formatAadhaarInput, maskedAadhaar } from "../lib/aadhaar";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
@@ -19,7 +20,7 @@ const itemsOf = (data) =>
   Array.isArray(data) ? data : data?.items || data?.patients || data?.results || [];
 
 export default function QuickNewPatient({ open, mode = "clinic", onClose, onSaved, onNext, actions = [] }) {
-  const [form, setForm] = useState({ name: "", phone: "", age: "", gender: "", issue_token: true });
+  const [form, setForm] = useState({ name: "", phone: "", age: "", gender: "", aadhar_number: "", issue_token: true });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [dup, setDup] = useState(null); // existing patient with same phone
@@ -28,7 +29,7 @@ export default function QuickNewPatient({ open, mode = "clinic", onClose, onSave
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
   const reset = () => {
-    setForm({ name: "", phone: "", age: "", gender: "", issue_token: true });
+    setForm({ name: "", phone: "", age: "", gender: "", aadhar_number: "", issue_token: true });
     setError(""); setDup(null); setResult(null); setSaving(false);
   };
   const close = () => { reset(); onClose && onClose(); };
@@ -73,6 +74,7 @@ export default function QuickNewPatient({ open, mode = "clinic", onClose, onSave
     if (!existing && mode === "clinic" && (!form.age || !form.gender || digits(form.phone).length < 10)) {
       setError("Clinic patient needs phone, age and sex"); return;
     }
+    if (!existing && aadhaarError(form.aadhar_number)) { setError(aadhaarError(form.aadhar_number)); return; }
     setSaving(true);
     try {
       if (mode === "hospital") {
@@ -82,6 +84,7 @@ export default function QuickNewPatient({ open, mode = "clinic", onClose, onSave
               name: form.name.trim(), phone: form.phone.trim() || undefined,
               age: form.age === "" ? undefined : Number(form.age),
               gender: form.gender || undefined,
+              aadhar_number: aadhaarDigits(form.aadhar_number) || undefined,
               issue_token: !!form.issue_token, registration_type: "walk_in",
             };
         const { data } = await api.post("/hospital/registrations", body);
@@ -94,6 +97,7 @@ export default function QuickNewPatient({ open, mode = "clinic", onClose, onSave
         const { data } = await api.post("/patients", {
           name: form.name.trim(), phone: form.phone.trim(),
           age: Number(form.age), gender: form.gender,
+          aadhar_number: aadhaarDigits(form.aadhar_number),
         });
         toast.success("Patient added");
         finish({ patient: data, token: null, duplicate_reused: false, is_new_patient: true });
@@ -164,6 +168,13 @@ export default function QuickNewPatient({ open, mode = "clinic", onClose, onSave
               </div>
             </div>
 
+            <label className="block">
+              <span className="board-label mb-1.5 block">Aadhaar number <span className="font-normal text-slate-400">(optional)</span></span>
+              <Input value={form.aadhar_number} inputMode="numeric" autoComplete="off"
+                onChange={(e) => setForm((f) => ({ ...f, aadhar_number: formatAadhaarInput(e.target.value) }))}
+                placeholder="1234 5678 9012" data-testid="quick-patient-aadhaar" />
+              <span className="mt-1 block text-xs text-slate-400">Stored securely, shown masked (XXXX XXXX 1234).</span>
+            </label>
             {dup && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3"
                 data-testid="quick-patient-duplicate">
@@ -215,6 +226,7 @@ export default function QuickNewPatient({ open, mode = "clinic", onClose, onSave
                     {result.token.department ? ` · ${result.token.department}` : ""}</span>
                 )}
                 {patient?.phone && <span>{patient.phone}</span>}
+                {maskedAadhaar(patient) && <span>Aadhaar {maskedAadhaar(patient)}</span>}
               </div>
             </div>
             <div>

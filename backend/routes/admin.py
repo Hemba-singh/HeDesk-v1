@@ -163,7 +163,7 @@ async def dashboard_summary(user: dict = Depends(get_current_user)):
         "today_appointments": today_appts,
         "today_appointments_count": len(today_appts),
         "total_patients": total_patients,
-        "recent_patients": recent_patients,
+        "recent_patients": [mask_patient_aadhaar(_p) for _p in recent_patients],
         "upcoming_appointments": upcoming,
         "revenue_total": rev_result[0]["total"] if rev_result else 0,
         "onboarding": {

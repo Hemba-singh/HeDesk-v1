@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, formatApiErrorDetail, formatINR, API } from "../lib/api";
+import { maskedAadhaar } from "../lib/aadhaar";
 import { useAuth } from "../contexts/AuthContext";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Button } from "../components/ui/button";
@@ -256,6 +257,11 @@ export default function PatientDetail() {
                 <div className="flex items-center gap-1.5"><Phone className="w-4 h-4 text-slate-400" /> {patient.phone}</div>
                 {patient.blood_group && (
                   <div className="flex items-center gap-1.5"><Droplet className="w-4 h-4 text-red-400" /> {patient.blood_group}</div>
+                )}
+                {maskedAadhaar(patient) && (
+                  <div className="flex items-center gap-1.5" data-testid="patient-aadhaar-masked">
+                    Aadhaar {maskedAadhaar(patient)}
+                  </div>
                 )}
                 {patient.address && (
                   <div className="flex items-center gap-1.5"><MapPin className="w-4 h-4 text-slate-400" /> {patient.address}</div>

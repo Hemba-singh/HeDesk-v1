@@ -983,6 +983,7 @@ async def patient_typeahead(q: Optional[str] = None,
         digits = re.sub(r"\D+", "", term)
         if len(digits) >= 3:
             clauses.append({"phone": {"$regex": re.escape(digits)}})
+        clauses += aadhaar_search_clauses(term)
         query["$or"] = clauses
     projection = {"_id": 0, "patient_id": 1, "name": 1, "phone": 1, "age": 1,
                   "gender": 1, "uhid": 1, "allergies": 1, "problem_list": 1,
@@ -1234,7 +1235,7 @@ async def doctor_context(patient_id: str, user: dict = Depends(get_current_user)
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
     # Never leak identity documents into the consult screen payload.
-    for field in ("aadhar_number",):
+    for field in ("aadhar_number", "aadhar_last4", "aadhar_hash"):
         patient.pop(field, None)
 
     last_visit = await db.visits.find_one(

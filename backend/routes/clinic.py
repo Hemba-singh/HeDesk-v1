@@ -545,7 +545,7 @@ async def global_search(
     proj_inv = {"_id": 0, "invoice_id": 1, "patient_name": 1, "amount": 1, "status": 1, "created_at": 1}
     proj_tx = {"_id": 0, "payment_session_id": 1, "amount": 1, "status": 1, "created_at": 1, "plan_id": 1}
 
-    patients = await db.patients.find({**clinic, "$or": [{"name": rx}, {"phone": rx}, {"aadhar_number": rx}]}, proj_patient).limit(limit).to_list(limit)
+    patients = await db.patients.find({**clinic, "$or": [{"name": rx}, {"phone": rx}] + aadhaar_search_clauses(q)}, proj_patient).limit(limit).to_list(limit)
     doctors = await db.users.find({**clinic, "role": {"$in": ["admin", "doctor"]}, "$or": [{"name": rx}, {"email": rx}]}, proj_user).limit(limit).to_list(limit)
     staff = await db.users.find({**clinic, "role": "receptionist", "$or": [{"name": rx}, {"email": rx}]}, proj_user).limit(limit).to_list(limit)
     appointments = await db.appointments.find({**clinic, "$or": [{"patient_name": rx}, {"doctor_name": rx}, {"reason": rx}]}, proj_appt).limit(limit).to_list(limit)

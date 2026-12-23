@@ -12,7 +12,7 @@ PACS/analyzer integration, blood bank, diet/kitchen, HRMS/payroll, NABH.
 """
 from core import *
 from fastapi import HTTPException, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Literal
 from datetime import datetime, timezone, timedelta
 import uuid, re, secrets
@@ -979,7 +979,8 @@ async def hospital_setup_defaults(user:dict=Depends(require_module("settings")))
 class RegistrationIn(BaseModel):
     patient_id:Optional[str]=None
     name:Optional[str]=None; age:Optional[int]=None; gender:Optional[str]="other"; phone:Optional[str]=""
-    abha_id:Optional[str]=""; attendant_name:Optional[str]=""; attendant_phone:Optional[str]=""
+    abha_id:Optional[str]=""; aadhar_number:Optional[str]=""
+    attendant_name:Optional[str]=""; attendant_phone:Optional[str]=""
     emergency_contact:Optional[str]=""; allergies:Optional[str]=""
     dob:Optional[str]=None; blood_group:Optional[str]=None
     address:Optional[str]=None; city:Optional[str]=None
@@ -987,6 +988,11 @@ class RegistrationIn(BaseModel):
     referral_name:Optional[str]=None; issue_token:bool=True
     registration_type:Literal["walk_in","appointment","emergency"]="walk_in"
     department:Optional[str]=""; doctor_name:Optional[str]=""; notify_whatsapp:bool=False
+    @field_validator("aadhar_number")
+    @classmethod
+    def _check_aadhaar(cls, v):
+        digits=normalize_aadhaar(v)
+        return v if digits is None else digits
 
 @api_router.post("/hospital/registrations")
 async def register_patient(body:RegistrationIn, user:dict=Depends(require_module("front_office"))):
@@ -1005,6 +1011,7 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
         for key in ("attendant_name","attendant_phone","emergency_contact","allergies","abha_id",
                     "name","phone","dob","blood_group","address","city","referral_type","referral_name"):
             if getattr(body,key): updates[key]=getattr(body,key)
+        if body.aadhar_number: updates.update(aadhaar_storage_fields(body.aadhar_number))
         if body.age is not None: updates["age"]=body.age
         if updates:
             await db.patients.update_one({"patient_id":patient["patient_id"],"clinic_id":cid},{"$set":updates})
@@ -1017,7 +1024,12 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
         if reg_settings.get("require_abha") and not body.abha_id:
             raise HTTPException(400,"ABHA ID is required (Hospital Settings > Registration)")
         existing=None
-        if body.abha_id:
+        if body.aadhar_number:
+            _clauses=aadhaar_search_clauses(body.aadhar_number)
+            if _clauses:
+                existing=await db.patients.find_one(
+                    {"clinic_id":cid,"$or":_clauses},{"_id":0})
+        if not existing and body.abha_id:
             existing=await db.patients.find_one(
                 {"clinic_id":cid,"abha_id":body.abha_id},{"_id":0})
         if not existing and body.phone:
@@ -1032,6 +1044,7 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
             for key in ("attendant_name","attendant_phone","emergency_contact","allergies","abha_id",
                         "dob","blood_group","address","city","referral_type","referral_name"):
                 if getattr(body,key): updates[key]=getattr(body,key)
+            if body.aadhar_number: updates.update(aadhaar_storage_fields(body.aadhar_number))
             if body.age is not None: updates["age"]=body.age
             if updates:
                 await db.patients.update_one({"patient_id":patient["patient_id"],"clinic_id":cid},
@@ -1045,7 +1058,8 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
                      "allergies":body.allergies,"registration_type":body.registration_type,
                      "dob":body.dob,"blood_group":body.blood_group,"address":body.address,
                      "city":body.city,"referral_type":body.referral_type or "self",
-                     "referral_name":body.referral_name,"created_at":_now()}
+                     "referral_name":body.referral_name,"created_at":_now(),
+                     **aadhaar_storage_fields(body.aadhar_number or "")}
             is_new_patient=True
             await db.patients.insert_one(dict(patient))
             await log_audit(user,"patient.register","patient",patient["patient_id"],{"uhid":patient["uhid"],"via":"hospital_front_office"})
@@ -1064,7 +1078,7 @@ async def register_patient(body:RegistrationIn, user:dict=Depends(require_module
             _tpl=(await _hospital_settings(cid))["whatsapp"]["templates"]["token"] \
                 .replace("{token}",str(seq)).replace("{department}",dept)
             await _whatsapp_notify(user,patient,"token",_tpl,token["token_id"])
-    return {"patient":patient,"token":token,"is_new_patient":is_new_patient,"duplicate_reused":duplicate_reused}
+    return {"patient":mask_patient_aadhaar(dict(patient)),"token":token,"is_new_patient":is_new_patient,"duplicate_reused":duplicate_reused}
 
 @api_router.get("/hospital/tokens")
 async def list_tokens(status:Optional[str]=Query(None), user:dict=Depends(require_module_read("front_office"))):
@@ -1114,7 +1128,7 @@ async def patient_emr(patient_id:str, user:dict=Depends(require_module_read("opd
         {"clinic_id":cid,"admission_id":{"$in":adm_ids}},{"_id":0}).sort("created_at",-1).to_list(200) if adm_ids else []
     prescriptions=await rows("prescriptions"); invoices=await rows("invoices")
     for row in prescriptions+invoices: row.pop("share_token",None)
-    return {"patient":patient,"visits":await rows("visits"),"prescriptions":prescriptions,
+    return {"patient":mask_patient_aadhaar(dict(patient)),"visits":await rows("visits"),"prescriptions":prescriptions,
             "admissions":admissions,"lab_orders":await rows("hospital_lab_orders"),
             "radiology_orders":await rows("hospital_radiology_orders"),
             "vitals":await rows("hospital_vitals"),"consultations":await rows("hospital_consultations"),
@@ -2282,14 +2296,19 @@ async def journey_search(q: str = Query("", min_length=1),
     rx = {"$regex": term, "$options": "i"}
     items = await db.patients.find(
         {"clinic_id": user["clinic_id"], "deleted_at": {"$exists": False},
-         "$or": [{"uhid": rx}, {"name": rx}, {"phone": rx}, {"abha_id": rx}]},
+         "$or": [{"uhid": rx}, {"name": rx}, {"phone": rx}, {"abha_id": rx}]
+                + aadhaar_search_clauses(q)},
         {"_id": 0, "patient_id": 1, "uhid": 1, "name": 1, "age": 1, "gender": 1,
-         "phone": 1, "abha_id": 1, "allergies": 1, "created_at": 1},
+         "phone": 1, "abha_id": 1, "allergies": 1, "created_at": 1,
+         "aadhar_number": 1, "aadhar_last4": 1},
     ).sort("created_at", -1).to_list(20)
     readable = await _readable_modules(user)
+    for item in items:
+        mask_patient_aadhaar(item)
     if not ({"opd", "front_office"} & readable):
         for item in items:
             item.pop("allergies", None); item.pop("abha_id", None)
+            item.pop("aadhar_number", None); item.pop("aadhar_last4", None)
     return {"items": items}
 
 @api_router.get("/hospital/patients/{patient_id}/journey")
@@ -2301,7 +2320,7 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
     readable = await _readable_modules(user)
     can_clinical = bool({"opd", "nursing"} & readable)
     if not ({"opd", "front_office"} & readable):
-        for key in ("allergies", "abha_id", "aadhar_number", "address", "email"):
+        for key in ("allergies", "abha_id", "aadhar_number", "aadhar_last4", "address", "email"):
             patient.pop(key, None)
 
     async def rows(coll, query=None, sort="created_at", limit=200):
@@ -2514,7 +2533,7 @@ async def patient_journey(patient_id: str, user: dict = Depends(require_hospital
         "balance_due": round(sum(max(0, b.get("balance") or 0) for b in bills), 2)
                        if can_bill else None,
     }
-    return {"patient": patient, "status": status, "can_see_billing": can_bill,
+    return {"patient": mask_patient_aadhaar(dict(patient)), "status": status, "can_see_billing": can_bill,
             "open_items": open_items, "bills": bills,
             "standalone_bills": standalone_bills, "invoices": invoices,
             "timeline": timeline[:200],
