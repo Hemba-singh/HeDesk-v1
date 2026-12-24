@@ -10,7 +10,7 @@ import {
   ClipboardList, Droplets, FlaskConical, HeartPulse, IndianRupee, LayoutDashboard,
   Loader2, MessageCircle, Pill, Receipt, RefreshCw, Scan, Scissors, ScrollText,
   Search, Settings as SettingsIcon, ShieldCheck, Siren, Stethoscope, Syringe, UserPlus, Users,
-  Clock3, Home, Wallet, Waypoints, ArrowRight, X,
+  Clock3, Home, Wallet, ChevronDown, Waypoints, ArrowRight, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import QuickNewPatient from "../../components/QuickNewPatient";
@@ -134,17 +134,26 @@ function Check({ label, checked, onChange }) {
     </label>
   );
 }
-function Panel({ title: t, icon: Icon, children, action, testid, className = "" }) {
+function Panel({ title: t, icon: Icon, children, action, testid, className = "", collapsible = false, defaultOpen = false }) {
+  const [open, setOpen] = useState(!collapsible || defaultOpen);
+  const toggle = () => { if (collapsible) setOpen((o) => !o); };
   return (
     <Card className={`hospital-panel ${className}`} data-testid={testid}>
-      <CardHeader className="flex flex-row items-center justify-between gap-3 border-b border-slate-100 bg-white px-5 pb-3.5 pt-4">
+      <CardHeader
+        className={`flex flex-row items-center justify-between gap-3 border-b border-slate-100 bg-white px-5 pb-3.5 pt-4 ${collapsible ? "cursor-pointer select-none" : ""}`}
+        {...(collapsible ? { onClick: toggle, role: "button", tabIndex: 0, "aria-expanded": open,
+          onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } } } : {})}
+      >
         <CardTitle className="flex min-w-0 items-center gap-2.5 text-[15px]">
           {Icon && <span className="hospital-icon-chip"><Icon className="h-4 w-4" /></span>}
           <span className="truncate">{t}</span>
         </CardTitle>
-        {action && <div className="shrink-0">{action}</div>}
+        <div className="flex shrink-0 items-center gap-2">
+          {action && <div onClick={(e) => e.stopPropagation()}>{action}</div>}
+          {collapsible && <ChevronDown className={`h-5 w-5 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`} />}
+        </div>
       </CardHeader>
-      <CardContent className="space-y-3 px-5 pb-5 pt-4">{children}</CardContent>
+      {open && <CardContent className="space-y-3 px-5 pb-5 pt-4">{children}</CardContent>}
     </Card>
   );
 }
@@ -3870,7 +3879,7 @@ function LetterheadPanel() {
     }
   };
   return (
-    <Panel title="Letterhead — prescription & invoice print" icon={Receipt} testid="hospital-letterhead-panel">
+    <Panel title="Letterhead — prescription & invoice print" icon={Receipt} testid="hospital-letterhead-panel" collapsible>
       <p className="text-xs text-slate-500">
         Upload your hospital letterhead as a 1-page PDF or full-page PNG/JPG.
         Prescription and invoice content prints on top of it, inside the margins.
@@ -3972,7 +3981,7 @@ function SettingsTab() {
 
   return (
     <div className="space-y-4" data-testid="hospital-settings-tab">
-      <Panel title={`Hospital setup · ${setup.done}/${setup.total} done`} icon={SettingsIcon}
+      <Panel title={`Hospital setup · ${setup.done}/${setup.total} done`} icon={SettingsIcon} collapsible defaultOpen
         action={<Button size="sm" variant="outline" onClick={async () => {
           await post("/hospital/settings/setup-defaults", {},
             "Standard departments, lab tests and radiology services added", reload);
@@ -3993,7 +4002,7 @@ function SettingsTab() {
       </Panel>
 
       <div className="grid items-start gap-5 lg:grid-cols-2">
-        <Panel title="Hospital profile" icon={Building2}>
+        <Panel title="Hospital profile" icon={Building2} collapsible>
           <div className="grid sm:grid-cols-2 gap-2">
             {[["name", "Hospital name"], ["legal_name", "Legal name"], ["phone", "Phone"],
               ["emergency_phone", "Emergency phone"], ["email", "Email"], ["website", "Website"],
@@ -4009,7 +4018,7 @@ function SettingsTab() {
           <Button size="sm" onClick={() => save("profile")}>Save profile</Button>
         </Panel>
 
-        <Panel title="Registration & UHID" icon={UserPlus}>
+        <Panel title="Registration & UHID" icon={UserPlus} collapsible>
           <div className="grid sm:grid-cols-2 gap-2">
             <F label="UHID prefix (e.g. UHID, CITYH)" value={sec("registration").uhid_prefix}
               onChange={setSec("registration", "uhid_prefix")} />
@@ -4031,7 +4040,7 @@ function SettingsTab() {
           <Button size="sm" onClick={() => save("registration")}>Save registration</Button>
         </Panel>
 
-        <Panel title="Timings" icon={Clock3}>
+        <Panel title="Timings" icon={Clock3} collapsible>
           <div className="grid sm:grid-cols-2 gap-2">
             <F label="OPD days (comma separated)"
               value={(sec("timings").opd_days || []).join(", ")}
@@ -4048,7 +4057,7 @@ function SettingsTab() {
           <Button size="sm" onClick={() => save("timings")}>Save timings</Button>
         </Panel>
 
-        <Panel title="Billing, tax & invoice" icon={Receipt}>
+        <Panel title="Billing, tax & invoice" icon={Receipt} collapsible>
           <div className="grid sm:grid-cols-2 gap-2">
             <F label="GSTIN" value={sec("tax").gstin} onChange={setSec("tax", "gstin")} />
             <F label="PAN" value={sec("tax").pan} onChange={setSec("tax", "pan")} />
@@ -4077,7 +4086,7 @@ function SettingsTab() {
 
         <LetterheadPanel />
 
-        <Panel title="WhatsApp messages" icon={MessageCircle}>
+        <Panel title="WhatsApp messages" icon={MessageCircle} collapsible>
           <Check label="WhatsApp notifications enabled" checked={sec("whatsapp").enabled}
             onChange={setSec("whatsapp", "enabled")} />
           <Check label="Patient opt-in required" checked={sec("whatsapp").opt_in_required}
@@ -4095,7 +4104,7 @@ function SettingsTab() {
           <Button size="sm" onClick={() => save("whatsapp")}>Save WhatsApp</Button>
         </Panel>
 
-        <Panel title="Pharmacy settings" icon={Pill}>
+        <Panel title="Pharmacy settings" icon={Pill} collapsible>
           <p className="text-sm text-slate-600">
             {data.counts.medicines || 0} medicines in catalog. Stock, batches, suppliers and
             dispensing are managed in the Pharmacy module.
@@ -4115,7 +4124,7 @@ function SettingsTab() {
         </Panel>
       </div>
 
-      <Panel title="Roles & module access" icon={ShieldCheck}>
+      <Panel title="Roles & module access" icon={ShieldCheck} collapsible>
         <p className="text-xs text-slate-500">
           Tick which roles can write in each module. Admin always keeps access.
           Team members and their roles are managed in Team.

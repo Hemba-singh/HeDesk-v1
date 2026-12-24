@@ -6,7 +6,7 @@ import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
 import { Textarea } from "../components/ui/textarea";
 import { Badge } from "../components/ui/badge";
-import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink, Smartphone, Stethoscope } from "lucide-react";
+import { Loader2, Upload, Save, Building2, Crown, Palette, FileText, DoorOpen, DoorClosed, Sun, Siren, Globe, Copy, ExternalLink, Smartphone, Stethoscope, ChevronDown } from "lucide-react";
 import { Link } from "react-router-dom";
 import MicrositeEditor from "../components/MicrositeEditor";
 import { useAuth } from "../contexts/AuthContext";
@@ -48,6 +48,20 @@ export default function Settings() {
   const { user } = useAuth();
   const org = user?.account_type === "hospital" ? "Hospital" : "Clinic";
   const orgLower = org.toLowerCase();
+  // Settings sections collapse/expand; clinic/hospital setup (profile) first + open, rest closed.
+  const [openSections, setOpenSections] = useState({ profile: true });
+  const toggleSection = (key) => setOpenSections((o) => ({ ...o, [key]: !o[key] }));
+  const sectionHeader = (key) => ({
+    onClick: () => toggleSection(key),
+    role: "button", tabIndex: 0, "aria-expanded": !!openSections[key],
+    onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSection(key); } },
+    className: "cursor-pointer select-none",
+    "data-testid": `settings-section-${key}`,
+  });
+  const chevron = (key) => (
+    <ChevronDown className={`w-5 h-5 ml-auto shrink-0 text-slate-400 transition-transform ${openSections[key] ? "rotate-180" : ""}`} />
+  );
+  const sectionBody = (key, cls = "") => `${cls} ${openSections[key] ? "" : "hidden"}`.trim();
   const [form, setForm] = useState({
     name: "",
     address: "",
@@ -162,6 +176,7 @@ export default function Settings() {
   const handleSave = async (e) => {
     e.preventDefault();
     if (!loaded) return;
+    if (!form.name?.trim()) { setOpenSections((o) => ({ ...o, profile: true })); setError(`${org} name is required.`); return; }
     setSaving(true);
     setError("");
     try {
@@ -440,7 +455,7 @@ export default function Settings() {
 
   if (loadError || !loaded) {
     return (
-      <div className="p-6 lg:p-10 max-w-4xl mx-auto fade-in" data-testid="settings-page">
+      <div className="p-6 lg:p-10 max-w-4xl mx-auto fade-in flex flex-col" data-testid="settings-page">
         <div className="p-6 rounded-lg bg-red-50 border border-red-200 text-center" data-testid="settings-load-error">
           <p className="text-red-700 text-sm mb-4">{loadError || "Failed to load settings. Please retry."}</p>
           <Button onClick={load} className="bg-blue-600 hover:bg-blue-700" data-testid="settings-retry-btn">
@@ -460,8 +475,8 @@ export default function Settings() {
   };
 
   return (
-    <div className="p-6 lg:p-10 max-w-4xl mx-auto fade-in" data-testid="settings-page">
-      <div className="mb-8">
+    <div className="p-6 lg:p-10 max-w-4xl mx-auto fade-in flex flex-col" data-testid="settings-page">
+      <div className="mb-8 order-1">
         <div className="text-xs uppercase tracking-[0.2em] font-semibold text-blue-600 mb-2">
           Settings
         </div>
@@ -472,7 +487,7 @@ export default function Settings() {
       </div>
 
       {/* Plan banner */}
-      <Card className="border-slate-200 mb-6" data-testid="settings-plan-card">
+      <Card className="border-slate-200 mb-6 order-2" data-testid="settings-plan-card">
         <CardContent className="p-5 flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
@@ -496,16 +511,16 @@ export default function Settings() {
       </Card>
 
       {/* Public Microsite URL card */}
-      <Card className="border-slate-200 mb-6" data-testid="microsite-card">
-        <CardHeader>
+      <Card className="border-slate-200 mb-6 order-11" data-testid="microsite-card">
+        <CardHeader {...sectionHeader("microsite")}>
           <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
             <Globe className="w-5 h-5 text-slate-500" /> Public microsite
-          </CardTitle>
+          {chevron("microsite")} </CardTitle>
           <p className="text-xs text-slate-500 mt-1">
             Your patients can find you, learn about your {orgLower}, and book appointments — all from a custom URL you own. Lowercase letters, numbers, and hyphens only.
           </p>
         </CardHeader>
-        <CardContent className="space-y-5">
+        <CardContent className={sectionBody("microsite", "space-y-5")}>
           <div>
             <Label>Microsite identifier (slug)</Label>
             <div className="mt-1.5 flex items-center gap-2 flex-wrap">
@@ -578,13 +593,13 @@ export default function Settings() {
       </Card>
 
       {/* Clinic status card (separate from main form — has own save) */}
-      <Card className="border-slate-200 mb-6" data-testid="status-card">
-        <CardHeader>
+      <Card className="border-slate-200 mb-6 order-4" data-testid="status-card">
+        <CardHeader {...sectionHeader("status")}>
           <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
             <DoorOpen className="w-5 h-5 text-slate-500" /> {org} status
-          </CardTitle>
+          {chevron("status")} </CardTitle>
         </CardHeader>
-        <CardContent className="space-y-5">
+        <CardContent className={sectionBody("status", "space-y-5")}>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             {STATUS_OPTIONS.map((opt) => {
               const active = statusForm.status === opt.key;
@@ -646,18 +661,18 @@ export default function Settings() {
         </CardContent>
       </Card>
 
-      <form onSubmit={handleSave}>
-        <Card className="border-slate-200 mb-6">
-          <CardHeader>
+      <form onSubmit={handleSave} className="contents">
+        <Card className="border-slate-200 mb-6 order-3" data-testid="profile-card">
+          <CardHeader {...sectionHeader("profile")}>
             <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
-              <Building2 className="w-5 h-5 text-slate-500" /> {org} profile
-            </CardTitle>
+              <Building2 className="w-5 h-5 text-slate-500" /> {org} setup
+            {chevron("profile")} </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className={sectionBody("profile", "space-y-4")}>
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="sm:col-span-2">
                 <Label>{org} name</Label>
-                <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required data-testid="settings-name-input" className="mt-1.5 h-11" />
+                <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} data-testid="settings-name-input" className="mt-1.5 h-11" />
               </div>
               <div className="sm:col-span-2">
                 <Label>Address</Label>
@@ -684,16 +699,16 @@ export default function Settings() {
         </Card>
 
         {/* Doctor card — printed on prescriptions */}
-        <Card className="border-slate-200 mb-6" data-testid="doctor-card">
-          <CardHeader>
+        <Card className="border-slate-200 mb-6 order-5" data-testid="doctor-card">
+          <CardHeader {...sectionHeader("doctor")}>
             <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
               <Stethoscope className="w-5 h-5 text-slate-500" /> Doctor
-            </CardTitle>
+            {chevron("doctor")} </CardTitle>
             <p className="text-xs text-slate-500 mt-1">
               Registration number, specialty and signature shown on prescriptions.
             </p>
           </CardHeader>
-          <CardContent>
+          <CardContent className={sectionBody("doctor", "")}>
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
                 <Label>Registration number</Label>
@@ -735,16 +750,16 @@ export default function Settings() {
         </Card>
 
         {/* UPI payments card */}
-        <Card className="border-slate-200 mb-6" data-testid="upi-card">
-          <CardHeader>
+        <Card className="border-slate-200 mb-6 order-6" data-testid="upi-card">
+          <CardHeader {...sectionHeader("upi")}>
             <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
               <Smartphone className="w-5 h-5 text-violet-500" /> UPI payments
-            </CardTitle>
+            {chevron("upi")} </CardTitle>
             <p className="text-xs text-slate-500 mt-1">
               Add your {orgLower}&apos;s UPI ID to show a scannable QR at the billing desk. Patients pay directly from any UPI app (GPay/PhonePe/Paytm) into your bank — no platform fees.
             </p>
           </CardHeader>
-          <CardContent>
+          <CardContent className={sectionBody("upi", "")}>
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
                 <Label>UPI ID (VPA)</Label>
@@ -784,11 +799,11 @@ export default function Settings() {
           </CardContent>
         </Card>
 
-        <Card className="border-slate-200 mb-6">
-          <CardHeader>
-            <CardTitle className="text-lg" style={{ fontFamily: "Manrope" }}>Logo</CardTitle>
+        <Card className="border-slate-200 mb-6 order-7" data-testid="logo-card">
+          <CardHeader {...sectionHeader("logo")}>
+            <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>Logo{chevron("logo")} </CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className={sectionBody("logo", "")}>
             <div className="flex items-center gap-6 flex-wrap">
               <div className="w-24 h-24 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden">
                 {logoFileId ? (
@@ -813,13 +828,13 @@ export default function Settings() {
           </CardContent>
         </Card>
 
-        <Card className="border-slate-200 mb-6" data-testid="letterhead-card">
-          <CardHeader>
+        <Card className="border-slate-200 mb-6 order-8" data-testid="letterhead-card">
+          <CardHeader {...sectionHeader("letterhead")}>
             <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
               <FileText className="w-5 h-5 text-slate-500" /> Letterhead — invoice, bill &amp; prescription <span className="text-[10px] font-normal text-slate-400" data-testid="letterhead-ui-version">v2026-12-21.4</span>
-            </CardTitle>
+            {chevron("letterhead")} </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-5">
+          <CardContent className={sectionBody("letterhead", "space-y-5")}>
             <p className="text-sm text-slate-500">
               Upload your own letterhead sheet, header/footer and signature. Only your uploaded
               letterhead is used on invoice/bill and prescription PDFs and printouts. If you
@@ -1164,13 +1179,13 @@ export default function Settings() {
           </CardContent>
         </Card>
 
-        <Card className="border-slate-200 mb-6" data-testid="branding-card">
-          <CardHeader>
+        <Card className="border-slate-200 mb-6 order-9" data-testid="branding-card">
+          <CardHeader {...sectionHeader("branding")}>
             <CardTitle className="text-lg flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
               <Palette className="w-5 h-5 text-slate-500" /> Branding
-            </CardTitle>
+            {chevron("branding")} </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-5">
+          <CardContent className={sectionBody("branding", "space-y-5")}>
             {/* Banner */}
             <div>
               <Label>Banner image (for microsite hero)</Label>
@@ -1231,12 +1246,12 @@ export default function Settings() {
         </Card>
 
         {error && (
-          <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
+          <div className="mb-4 p-3 rounded-lg bg-red-50 order-10 border border-red-200 text-red-700 text-sm">
             {error}
           </div>
         )}
 
-        <div className="flex justify-end">
+        <div className="flex justify-end order-10 mb-6">
           <Button type="submit" disabled={saving || !loaded} className="bg-blue-600 hover:bg-blue-700" data-testid="settings-save-btn">
             {saving ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Save className="w-4 h-4 mr-2" />}
             Save changes
