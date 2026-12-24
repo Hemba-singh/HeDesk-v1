@@ -143,7 +143,7 @@ async def public_clinic_doctors(slug: str, request: Request):
     docs = await db.users.find(
         {"clinic_id": clinic["clinic_id"], "role": {"$in": ["admin", "doctor"]}},
         {"_id": 0, "user_id": 1, "name": 1, "role": 1, "specialty": 1,
-         "qualifications": 1, "reg_no": 1},
+         "qualifications": 1, "reg_no": 1, "consultation_fee": 1, "timings": 1},
     ).sort("name", 1).to_list(100)
     for doc in docs:
         for field in ("specialty", "qualifications", "reg_no"):

@@ -34,6 +34,7 @@ export default function MicrositeDoctors() {
                 <div className="font-semibold text-slate-900 text-lg" style={{ fontFamily: "Manrope" }}>{d.name}</div>
                 {(d.specialty || d.qualifications) && <div className="text-sm text-slate-500 mt-1">{[d.specialty, d.qualifications].filter(Boolean).join(" · ")}</div>}
                 {d.reg_no && <div className="text-xs text-slate-400 mt-1">Reg. {d.reg_no}</div>}
+                {(d.timings || d.consultation_fee != null) && <div className="text-sm text-slate-600 mt-2">{[d.timings, d.consultation_fee != null ? `Fee ₹${d.consultation_fee}` : ""].filter(Boolean).join(" · ")}</div>}
                 <div className="mb-4" />
                 <Link
                   to={`${basePath}/book?doctor=${d.user_id}`}

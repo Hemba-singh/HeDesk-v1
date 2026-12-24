@@ -706,6 +706,7 @@ export default function Settings() {
             {chevron("doctor")} </CardTitle>
             <p className="text-xs text-slate-500 mt-1">
               Registration number, specialty and signature shown on prescriptions.
+              Add more doctors in <a href="/team" className="font-semibold text-blue-600 hover:underline">Team → Add doctor</a>.
             </p>
           </CardHeader>
           <CardContent className={sectionBody("doctor", "")}>

@@ -996,6 +996,13 @@ class TeamMemberCreate(BaseModel):
     reg_no: Optional[str] = None          # medical council registration no.
     qualifications: Optional[str] = None
     signature: Optional[str] = None
+    # Doctor profile (role=doctor): shown in appointments/queue/prescription/microsite
+    phone: Optional[str] = None
+    consultation_fee: Optional[float] = Field(None, ge=0, le=100000)
+    consultation_days: Optional[List[str]] = None   # mon..sun
+    consultation_start: Optional[str] = None        # HH:MM
+    consultation_end: Optional[str] = None          # HH:MM
+    slot_duration_minutes: Optional[int] = None
 
 class MicrositeService(BaseModel):
     title: str = ""
@@ -1606,6 +1613,12 @@ class TeamMemberUpdate(BaseModel):
     reg_no: Optional[str] = None
     qualifications: Optional[str] = None
     signature: Optional[str] = None
+    phone: Optional[str] = None
+    consultation_fee: Optional[float] = Field(None, ge=0, le=100000)
+    consultation_days: Optional[List[str]] = None
+    consultation_start: Optional[str] = None
+    consultation_end: Optional[str] = None
+    slot_duration_minutes: Optional[int] = None
 
 
 # ----------------------- Shared schedule helpers -----------------------

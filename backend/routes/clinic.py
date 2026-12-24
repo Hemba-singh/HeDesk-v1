@@ -36,6 +36,47 @@ async def _assert_doctor_seat_available(clinic_id: str, ent: dict):
                        "Upgrade to Pro for unlimited doctors.",
             )
 
+def _doctor_profile_fields(payload) -> dict:
+    """Validate/normalise doctor profile + timings; returns user fields."""
+    days = [d for d in (getattr(payload, "consultation_days", None) or []) if d in WEEKDAY_KEYS]
+    start = (getattr(payload, "consultation_start", None) or "").strip()
+    end = (getattr(payload, "consultation_end", None) or "").strip()
+    for label, val in (("start", start), ("end", end)):
+        if val:
+            try:
+                h, m = val.split(":"); assert 0 <= int(h) <= 23 and 0 <= int(m) <= 59
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"Consultation {label} time must be HH:MM")
+    if start and end and end <= start:
+        raise HTTPException(status_code=400, detail="Consultation end time must be after start time")
+    slot = getattr(payload, "slot_duration_minutes", None)
+    if slot is not None and slot not in (5, 10, 15, 20, 30, 45, 60):
+        raise HTTPException(status_code=400, detail="Slot duration must be 5/10/15/20/30/45/60 minutes")
+    phone = re.sub(r"[^0-9+]", "", getattr(payload, "phone", None) or "")
+    if phone and not (10 <= len(re.sub(r"\D", "", phone)) <= 13):
+        raise HTTPException(status_code=400, detail="Enter a valid phone number")
+    day_labels = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri", "sat": "Sat", "sun": "Sun"}
+    timings = ""
+    if days and start and end:
+        timings = f"{', '.join(day_labels[d] for d in days)} {start}-{end}"
+    return {"phone": phone, "consultation_fee": getattr(payload, "consultation_fee", None),
+            "consultation_days": days, "consultation_start": start, "consultation_end": end,
+            "slot_duration_minutes": slot, "timings": timings}
+
+async def _sync_doctor_schedule(clinic_id: str, doctor_id: str, profile: dict):
+    """Timings entered in Add doctor drive appointment/microsite slots."""
+    if not (profile.get("consultation_days") and profile.get("consultation_start") and profile.get("consultation_end")):
+        return
+    weekly = {d: ([{"start": profile["consultation_start"], "end": profile["consultation_end"]}]
+                   if d in profile["consultation_days"] else []) for d in WEEKDAY_KEYS}
+    await db.doctor_schedules.update_one(
+        {"clinic_id": clinic_id, "doctor_id": doctor_id},
+        {"$set": {"weekly_hours": weekly,
+                  "slot_duration_minutes": profile.get("slot_duration_minutes") or 30,
+                  "updated_at": datetime.now(timezone.utc).isoformat()},
+         "$setOnInsert": {"clinic_id": clinic_id, "doctor_id": doctor_id, "leaves": []}},
+        upsert=True)
+
 @api_router.get("/team/members")
 async def list_team_members(user: dict = Depends(require_team_admin)):
     members = await db.users.find(
@@ -58,6 +99,7 @@ async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(requir
         raise HTTPException(status_code=400, detail=role_error)
     if payload.role == "doctor":
         await _assert_doctor_seat_available(user["clinic_id"], ent)
+    profile = _doctor_profile_fields(payload) if payload.role == "doctor" else {}
     new_user_id = f"user_{uuid.uuid4().hex[:12]}"
     await db.users.insert_one({
         "user_id": new_user_id,
@@ -69,12 +111,15 @@ async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(requir
         "reg_no": payload.reg_no or "",
         "qualifications": payload.qualifications or "",
         "signature": payload.signature or "",
+        **profile,
         "account_type": ent.get("account_type") or "clinic",
         "clinic_id": user["clinic_id"],
         "provider": "email",
         "tour_seen": False,
         "created_at": datetime.now(timezone.utc).isoformat(),
     })
+    if payload.role == "doctor":
+        await _sync_doctor_schedule(user["clinic_id"], new_user_id, profile)
     member = await db.users.find_one({"user_id": new_user_id}, {"_id": 0, "password_hash": 0})
     await log_audit(user, "team.member_created", "user", new_user_id, {"role": payload.role})
     return member
@@ -90,6 +135,7 @@ async def update_team_member(member_user_id: str, payload: TeamMemberUpdate, use
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
+    new_role = updates.get("role")
     if new_role is not None and new_role != target.get("role"):
         ent = await get_clinic_entitlements(user["clinic_id"])
         role_error = validate_team_role(ent.get("account_type") or user.get("account_type") or "clinic", new_role)
@@ -97,7 +143,6 @@ async def update_team_member(member_user_id: str, payload: TeamMemberUpdate, use
             raise HTTPException(status_code=400, detail=role_error)
     owner_id = await _clinic_owner_id(user["clinic_id"])
     actor_is_owner = owner_id is not None and user.get("user_id") == owner_id
-    new_role = updates.get("role")
     if member_user_id == owner_id:
         # The owner can only be modified by themselves, and can never be
         # demoted out of admin/doctor (that would lock them out of their
@@ -124,8 +169,17 @@ async def update_team_member(member_user_id: str, payload: TeamMemberUpdate, use
             # Seat limit applies on role change too, not just on create.
             ent = await get_clinic_entitlements(user["clinic_id"])
             await _assert_doctor_seat_available(user["clinic_id"], ent)
+    profile = {}
+    if (new_role or target.get("role")) == "doctor" and any(
+            k in updates for k in ("phone", "consultation_fee", "consultation_days",
+                                   "consultation_start", "consultation_end", "slot_duration_minutes")):
+        merged = {**target, **updates}
+        profile = _doctor_profile_fields(type("P", (), merged)())
+        updates.update(profile)
     await db.users.update_one(
         {"user_id": member_user_id, "clinic_id": user["clinic_id"]}, {"$set": updates})
+    if profile:
+        await _sync_doctor_schedule(user["clinic_id"], member_user_id, profile)
     member = await db.users.find_one({"user_id": member_user_id}, {"_id": 0, "password_hash": 0})
     await log_audit(user, "team.member_updated", "user", member_user_id,
                     {"role_from": target.get("role"), "role_to": new_role or target.get("role")})

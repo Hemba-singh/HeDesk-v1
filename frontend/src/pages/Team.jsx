@@ -30,7 +30,7 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table";
-import { Plus, Loader2, Trash2, Pencil, UsersRound, ShieldCheck } from "lucide-react";
+import { Plus, Loader2, Trash2, Pencil, UsersRound, ShieldCheck, Stethoscope, Lock } from "lucide-react";
 import { toast } from "sonner";
 
 const ROLE_LABELS = {
@@ -80,6 +80,7 @@ export default function Team() {
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
+  const [presetRole, setPresetRole] = useState(null);
 
   const seatLimit = entitlements?.features?.doctor_accounts ?? null;
   const doctorCount = members.filter((m) => m.role === "doctor").length;
@@ -135,9 +136,20 @@ export default function Team() {
               </span>
             </div>
           )}
-          <Button onClick={() => { setEditTarget(null); setDialogOpen(true); }} className="bg-blue-600 hover:bg-blue-700" data-testid="add-team-member-btn">
-            <Plus className="w-4 h-4 mr-2" /> Add team member
-          </Button>
+          <div className="flex gap-2 flex-wrap">
+            {seatBlocked ? (
+              <Button asChild variant="outline" data-testid="add-doctor-locked-btn">
+                <a href="/billing/upgrade"><Lock className="w-4 h-4 mr-2" /> Add doctor · Pro</a>
+              </Button>
+            ) : (
+              <Button onClick={() => { setEditTarget(null); setPresetRole("doctor"); setDialogOpen(true); }} className="bg-blue-600 hover:bg-blue-700" data-testid="add-doctor-btn">
+                <Stethoscope className="w-4 h-4 mr-2" /> Add doctor
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => { setEditTarget(null); setPresetRole(null); setDialogOpen(true); }} data-testid="add-team-member-btn">
+              <Plus className="w-4 h-4 mr-2" /> Add team member
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -174,6 +186,9 @@ export default function Team() {
                           <div>
                             <div className="font-semibold text-slate-900">{m.name}</div>
                             {isSelf && <div className="text-xs text-blue-600 mt-0.5">You</div>}
+                            {m.role === "doctor" && (m.specialty || m.phone || m.consultation_fee != null) && (
+                              <div className="text-xs text-slate-500 mt-0.5">{[m.specialty, m.phone, m.consultation_fee != null ? `₹${m.consultation_fee}` : "", m.timings].filter(Boolean).join(" · ")}</div>
+                            )}
                           </div>
                         </div>
                       </TableCell>
@@ -210,6 +225,7 @@ export default function Team() {
         initial={editTarget}
         onSaved={load}
         seatBlocked={seatBlocked}
+        presetRole={presetRole}
       />
     </div>
   );
@@ -235,17 +251,24 @@ function EmptyState({ onAction }) {
   );
 }
 
-function TeamMemberDialog({ open, onOpenChange, initial, onSaved, seatBlocked }) {
+function TeamMemberDialog({ open, onOpenChange, initial, onSaved, seatBlocked, presetRole }) {
   const { user } = useAuth();
   const isEdit = !!initial;
-  const [form, setForm] = useState({ name: "", email: "", password: "", role: "doctor" });
+  const blank = { name: "", email: "", password: "", role: "doctor", phone: "", specialty: "", qualifications: "", reg_no: "", consultation_fee: "", consultation_days: ["mon","tue","wed","thu","fri","sat"], consultation_start: "10:00", consultation_end: "14:00", slot_duration_minutes: 30 };
+  const [form, setForm] = useState(blank);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (open) {
-      if (initial) setForm({ name: initial.name || "", email: initial.email || "", password: "", role: initial.role || "doctor" });
-      else setForm({ name: "", email: "", password: "", role: seatBlocked ? "receptionist" : "doctor" });
+      if (initial) setForm({ ...blank, name: initial.name || "", email: initial.email || "", role: initial.role || "doctor",
+        phone: initial.phone || "", specialty: initial.specialty || "", qualifications: initial.qualifications || "",
+        reg_no: initial.reg_no || "", consultation_fee: initial.consultation_fee ?? "",
+        consultation_days: initial.consultation_days?.length ? initial.consultation_days : blank.consultation_days,
+        consultation_start: initial.consultation_start || blank.consultation_start,
+        consultation_end: initial.consultation_end || blank.consultation_end,
+        slot_duration_minutes: initial.slot_duration_minutes || 30 });
+      else setForm({ ...blank, role: presetRole || (seatBlocked ? "receptionist" : "doctor") });
       setError("");
     }
   }, [open, initial]);
@@ -260,12 +283,19 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved, seatBlocked })
       return;
     }
     try {
+      const payload = { name: form.name, role: form.role };
+      if (form.role === "doctor") Object.assign(payload, {
+        phone: form.phone, specialty: form.specialty, qualifications: form.qualifications, reg_no: form.reg_no,
+        consultation_fee: form.consultation_fee === "" ? null : Number(form.consultation_fee),
+        consultation_days: form.consultation_days, consultation_start: form.consultation_start,
+        consultation_end: form.consultation_end, slot_duration_minutes: Number(form.slot_duration_minutes),
+      });
       if (isEdit) {
-        await api.put(`/team/members/${initial.user_id}`, { name: form.name, role: form.role });
-        toast.success("Member updated");
+        await api.put(`/team/members/${initial.user_id}`, payload);
+        toast.success(form.role === "doctor" ? "Doctor updated" : "Member updated");
       } else {
-        await api.post("/team/members", form);
-        toast.success("Member added");
+        await api.post("/team/members", { ...payload, email: form.email, password: form.password });
+        toast.success(form.role === "doctor" ? "Doctor added — now in appointments, queue & microsite" : "Member added");
       }
       onOpenChange(false);
       onSaved && onSaved();
@@ -282,7 +312,7 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved, seatBlocked })
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2" style={{ fontFamily: "Manrope" }}>
             <ShieldCheck className="w-5 h-5 text-blue-600" />
-            {isEdit ? "Edit team member" : "Add team member"}
+            {isEdit ? (form.role === "doctor" ? "Edit doctor" : "Edit team member") : (form.role === "doctor" ? "Add doctor" : "Add team member")}
           </DialogTitle>
           <DialogDescription>
             {isEdit ? "Update name or role. Email cannot be changed." : `Invite a new admin, doctor, or receptionist to your ${user?.account_type === "hospital" ? "hospital" : "clinic"}.`}
@@ -319,11 +349,43 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved, seatBlocked })
               </SelectContent>
             </Select>
           </div>
+          {form.role === "doctor" && (
+            <div className="space-y-3 rounded-xl border border-blue-100 bg-blue-50/50 p-3" data-testid="doctor-fields">
+              <div className="grid grid-cols-2 gap-3">
+                <div><Label>Phone</Label><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="98765 43210" data-testid="doctor-phone-input" className="mt-1.5 h-10" /></div>
+                <div><Label>Consultation fee ₹</Label><Input type="number" min="0" step="50" value={form.consultation_fee} onChange={(e) => setForm({ ...form, consultation_fee: e.target.value })} placeholder="500" data-testid="doctor-fee-input" className="mt-1.5 h-10" /></div>
+                <div><Label>Specialty</Label><Input value={form.specialty} onChange={(e) => setForm({ ...form, specialty: e.target.value })} placeholder="Dental surgeon" data-testid="doctor-specialty-input" className="mt-1.5 h-10" /></div>
+                <div><Label>Qualifications</Label><Input value={form.qualifications} onChange={(e) => setForm({ ...form, qualifications: e.target.value })} placeholder="BDS, MDS" className="mt-1.5 h-10" /></div>
+                <div className="col-span-2"><Label>Registration no.</Label><Input value={form.reg_no} onChange={(e) => setForm({ ...form, reg_no: e.target.value })} placeholder="Medical council reg. no." data-testid="doctor-reg-input" className="mt-1.5 h-10" /></div>
+              </div>
+              <div>
+                <Label>Consultation days</Label>
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {[["mon","Mon"],["tue","Tue"],["wed","Wed"],["thu","Thu"],["fri","Fri"],["sat","Sat"],["sun","Sun"]].map(([d, label]) => {
+                    const on = form.consultation_days.includes(d);
+                    return <button type="button" key={d} onClick={() => setForm({ ...form, consultation_days: on ? form.consultation_days.filter((x) => x !== d) : [...form.consultation_days, d] })}
+                      className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${on ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-300"}`}>{label}</button>;
+                  })}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div><Label>From</Label><Input type="time" value={form.consultation_start} onChange={(e) => setForm({ ...form, consultation_start: e.target.value })} className="mt-1.5 h-10" /></div>
+                <div><Label>To</Label><Input type="time" value={form.consultation_end} onChange={(e) => setForm({ ...form, consultation_end: e.target.value })} className="mt-1.5 h-10" /></div>
+                <div><Label>Slot</Label>
+                  <Select value={String(form.slot_duration_minutes)} onValueChange={(v) => setForm({ ...form, slot_duration_minutes: Number(v) })}>
+                    <SelectTrigger className="mt-1.5 h-10"><SelectValue /></SelectTrigger>
+                    <SelectContent>{[5,10,15,20,30,45,60].map((m) => <SelectItem key={m} value={String(m)}>{m} min</SelectItem>)}</SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <p className="text-xs text-slate-500">Timings set appointment & microsite booking slots. Doctor appears in appointments, queue, prescriptions and microsite.</p>
+            </div>
+          )}
           {error && <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">{error}</div>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
             <Button type="submit" disabled={submitting} className="bg-blue-600 hover:bg-blue-700" data-testid="team-submit-btn">
-              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : (isEdit ? "Save" : "Add member")}
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : (isEdit ? "Save" : (form.role === "doctor" ? "Add doctor" : "Add member"))}
             </Button>
           </DialogFooter>
         </form>
