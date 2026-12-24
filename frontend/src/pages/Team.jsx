@@ -44,6 +44,24 @@ const ROLE_LABELS = {
   super_admin: "Super Admin",
 };
 
+// Clinic and hospital roles are separate: nurse/lab_tech are hospital-only.
+const CLINIC_ROLE_OPTIONS = [
+  ["admin", "Admin · Full access"],
+  ["doctor", "Doctor · Clinical + billing"],
+  ["receptionist", "Receptionist · Patients & appointments"],
+  ["pharmacist", "Pharmacist · Pharmacy & inventory"],
+  ["accountant", "Accountant · Billing & reports"],
+];
+const HOSPITAL_ROLE_OPTIONS = [
+  ["admin", "Admin · Full access"],
+  ["doctor", "Doctor · Clinical + billing"],
+  ["receptionist", "Receptionist · Patients & appointments"],
+  ["nurse", "Nurse · IPD, nursing, emergency"],
+  ["pharmacist", "Pharmacist · Pharmacy & inventory"],
+  ["lab_tech", "Lab Technician · Lab & radiology"],
+  ["accountant", "Accountant · Billing, insurance, MIS"],
+];
+
 const ROLE_COLORS = {
   admin: "bg-violet-50 text-violet-700 border-violet-200",
   doctor: "bg-blue-50 text-blue-700 border-blue-200",
@@ -291,13 +309,13 @@ function TeamMemberDialog({ open, onOpenChange, initial, onSaved, seatBlocked })
             <Select value={form.role} onValueChange={(v) => setForm({ ...form, role: v })}>
               <SelectTrigger className="mt-1.5" data-testid="team-role-select"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="admin">Admin · Full access</SelectItem>
-                <SelectItem value="doctor">Doctor · Clinical + billing</SelectItem>
-                <SelectItem value="receptionist">Receptionist · Patients & appointments</SelectItem>
-                <SelectItem value="nurse">Nurse · IPD, nursing, emergency (Hospital)</SelectItem>
-                <SelectItem value="pharmacist">Pharmacist · Pharmacy & inventory (Hospital)</SelectItem>
-                <SelectItem value="lab_tech">Lab Technician · Lab & radiology (Hospital)</SelectItem>
-                <SelectItem value="accountant">Accountant · Billing, insurance, MIS (Hospital)</SelectItem>
+                {(user?.account_type === "hospital" ? HOSPITAL_ROLE_OPTIONS : CLINIC_ROLE_OPTIONS).map(([value, label]) => (
+                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                ))}
+                {/* Legacy member whose role is not offered here: keep it visible/unchanged on edit */}
+                {isEdit && !(user?.account_type === "hospital" ? HOSPITAL_ROLE_OPTIONS : CLINIC_ROLE_OPTIONS).some(([v]) => v === form.role) && (
+                  <SelectItem value={form.role}>{ROLE_LABELS[form.role] || form.role} · current role</SelectItem>
+                )}
               </SelectContent>
             </Select>
           </div>

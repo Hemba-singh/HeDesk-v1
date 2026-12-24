@@ -1366,6 +1366,14 @@ _ENT_TTL = 45.0
 _paid_no_expiry_warned = set()
 def invalidate_entitlements(clinic_id):
     _ent_cache.pop(clinic_id, None)
+CLINIC_ROLES=("admin","doctor","receptionist","pharmacist","accountant")
+HOSPITAL_ROLES=("admin","doctor","receptionist","nurse","pharmacist","lab_tech","accountant")
+def allowed_team_roles(account_type):
+    return HOSPITAL_ROLES if account_type=="hospital" else CLINIC_ROLES
+def validate_team_role(account_type, role):
+    """Return error detail or None. Nurse/lab_tech are hospital-only."""
+    if role in allowed_team_roles(account_type): return None
+    return "That role is available in the hospital system only." if account_type!="hospital" else "That role is not available for hospital accounts."
 def allowed_plan_ids(account_type):
     return [k for k,v in PLANS.items() if (v["tier"]=="hospital") == (account_type=="hospital")]
 def validate_plan_purchase(account_type, current_plan, plan_id, plan_expires_at=None):

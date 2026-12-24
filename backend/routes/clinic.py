@@ -53,6 +53,9 @@ async def add_team_member(payload: TeamMemberCreate, user: dict = Depends(requir
     if len(payload.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
     ent = await get_clinic_entitlements(user["clinic_id"])
+    role_error = validate_team_role(ent.get("account_type") or user.get("account_type") or "clinic", payload.role)
+    if role_error:
+        raise HTTPException(status_code=400, detail=role_error)
     if payload.role == "doctor":
         await _assert_doctor_seat_available(user["clinic_id"], ent)
     new_user_id = f"user_{uuid.uuid4().hex[:12]}"
@@ -87,6 +90,11 @@ async def update_team_member(member_user_id: str, payload: TeamMemberUpdate, use
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update")
+    if new_role is not None and new_role != target.get("role"):
+        ent = await get_clinic_entitlements(user["clinic_id"])
+        role_error = validate_team_role(ent.get("account_type") or user.get("account_type") or "clinic", new_role)
+        if role_error:
+            raise HTTPException(status_code=400, detail=role_error)
     owner_id = await _clinic_owner_id(user["clinic_id"])
     actor_is_owner = owner_id is not None and user.get("user_id") == owner_id
     new_role = updates.get("role")
