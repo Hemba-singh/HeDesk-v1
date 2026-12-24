@@ -562,6 +562,7 @@ async def doctor_reports(
     """Per-doctor counts: total, completed, cancelled, no_show, walk_ins."""
     if user["clinic_id"] == "super":
         raise HTTPException(status_code=400, detail="Super admin has no clinic")
+    await require_plan_feature(user["clinic_id"], "revenue_analytics")
     match = {"clinic_id": user["clinic_id"]}
     if start and end:
         match["date_time"] = {"$gte": start, "$lte": end}

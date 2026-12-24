@@ -216,6 +216,8 @@ async def update_clinic_settings(payload: ClinicSettingsUpdate, user: dict = Dep
             updates[mfield] = val
     if updates.get("microsite") is not None:
         updates["microsite"] = sanitize_microsite(updates["microsite"])
+        if updates["microsite"].get("content_mode") == "custom":
+            await require_plan_feature(user["clinic_id"], "custom_microsite")
         # Gallery pointers may only reference this clinic's own gallery
         # uploads, otherwise another clinic's image becomes public here.
         for fid in updates["microsite"]["gallery_file_ids"]:

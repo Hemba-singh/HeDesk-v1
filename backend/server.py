@@ -14,7 +14,7 @@ All API routes, models, helpers, and document generators live in:
 Refactor history: server.py was 3360 lines pre-refactor. See `server_old.py`
 (retained as rollback reference) and PRD.md for the migration log.
 """
-from core import app, api_router, db, client, logger, datetime, timezone, timedelta, _ensure_clinic_slug, get_clinic_plan, get_current_user, get_clinic_entitlements, TRIAL_READ_ONLY_DETAIL, TRIAL_DAYS, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY, WASENDER_API_KEY, client_ip, APP_ENV, IS_PRODUCTION, TRUST_PROXY
+from core import app, api_router, PLAN_UPGRADE_DETAIL, db, client, logger, datetime, timezone, timedelta, _ensure_clinic_slug, get_clinic_plan, get_current_user, get_clinic_entitlements, TRIAL_READ_ONLY_DETAIL, TRIAL_DAYS, MSG91_AUTH_KEY, MSG91_TEMPLATE_ID, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, STRIPE_API_KEY, RESEND_API_KEY, EMERGENT_LLM_KEY, PATIENT_APP_API_KEY, WASENDER_API_KEY, client_ip, APP_ENV, IS_PRODUCTION, TRUST_PROXY
 from fastapi import HTTPException, Depends
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
@@ -154,8 +154,21 @@ async def staff_rate_limit_middleware(request, call_next):
         if len(_rl_hits) > 5000: _rl_hits.clear()
     return await call_next(request)
 
+_FEATURE_PATHS = (("/api/pharmacy", "pharmacy"), ("/api/treatment-plans", "packages"),
+                  ("/api/followups", "recall"), ("/api/reports/", "revenue_analytics"))
 @app.middleware("http")
 async def read_only_grace_middleware(request, call_next):
+    if request.url.path.startswith("/api/") and not request.url.path.startswith(_WRITE_EXEMPT_PREFIXES):
+        feat = next((f for pre,f in _FEATURE_PATHS if request.url.path.startswith(pre)), None)
+        if feat:
+            try: user = await get_current_user(request)
+            except HTTPException: user = None
+            if user and user.get("clinic_id") not in (None, "super"):
+                ent = await get_clinic_entitlements(user["clinic_id"])
+                if ent["read_only"]:
+                    return JSONResponse(status_code=402, content={"detail": TRIAL_READ_ONLY_DETAIL})
+                if not ent["features"].get(feat):
+                    return JSONResponse(status_code=402, content={"detail": PLAN_UPGRADE_DETAIL[feat]})
     if request.method in _MUTATING and request.url.path.startswith("/api/"):
         path = request.url.path
         if path not in _WRITE_EXEMPT_PATHS and not path.startswith(_WRITE_EXEMPT_PREFIXES):

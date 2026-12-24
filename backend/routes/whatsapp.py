@@ -151,7 +151,7 @@ async def _assert_send_allowed(clinic_id: str, patient_id: Optional[str], phone:
     # Daily quota: rolling-24h DB count of this clinic's successful sends
     # (platform trial reminders excluded). Count-then-send is not atomic, so
     # a simultaneous burst can overshoot slightly; it still bounds volume.
-    quota = WHATSAPP_DAILY_QUOTA_BY_PLAN.get(ent.get("plan"), 100)
+    quota = ent.get("features",{}).get("whatsapp_daily_quota") or WHATSAPP_DAILY_QUOTA_BY_PLAN.get(ent.get("plan"), 100)
     override = os.environ.get("WHATSAPP_DAILY_QUOTA", "").strip()
     if override.isdigit() and int(override) > 0:
         quota = int(override)

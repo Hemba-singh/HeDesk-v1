@@ -7,6 +7,7 @@ import { EntitlementsProvider } from "./contexts/EntitlementsContext";
 import { setPaymentRequiredHandler } from "./lib/api";
 import ProtectedRoute from "./components/ProtectedRoute";
 import AppLayout from "./components/AppLayout";
+import LockedFeature from "./components/LockedFeature";
 import ErrorBoundary from "./components/ErrorBoundary";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
@@ -276,7 +277,7 @@ function AppRouter() {
         element={
           <ProtectedRoute>
             <RoleGuard allow={["admin", "doctor", "accountant"]}>
-              <AppLayout><Reports /></AppLayout>
+              <AppLayout><LockedFeature feature="revenue_analytics"><Reports /></LockedFeature></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
         }
@@ -296,7 +297,7 @@ function AppRouter() {
         element={
           <ProtectedRoute>
             <RoleGuard allow={["admin", "doctor", "receptionist", "pharmacist", "nurse"]}>
-              <AppLayout><Pharmacy /></AppLayout>
+              <AppLayout><LockedFeature feature="pharmacy"><Pharmacy /></LockedFeature></AppLayout>
             </RoleGuard>
           </ProtectedRoute>
         }
@@ -323,8 +324,8 @@ function AppRouter() {
       />
       {/* Document-template upload removed: letterhead only (Settings). Old links land there. */}
       <Route path="/settings/templates" element={<Navigate to="/settings" replace />} />
-            <Route path="/follow-ups" element={<ProtectedRoute><RoleGuard allow={["admin","doctor","receptionist","nurse"]}><AppLayout><FollowUps /></AppLayout></RoleGuard></ProtectedRoute>} />
-      <Route path="/packages" element={<ProtectedRoute><RoleGuard allow={["admin","doctor","receptionist","accountant"]}><AppLayout><Packages /></AppLayout></RoleGuard></ProtectedRoute>} />
+            <Route path="/follow-ups" element={<ProtectedRoute><RoleGuard allow={["admin","doctor","receptionist","nurse"]}><AppLayout><LockedFeature feature="recall"><FollowUps /></LockedFeature></AppLayout></RoleGuard></ProtectedRoute>} />
+      <Route path="/packages" element={<ProtectedRoute><RoleGuard allow={["admin","doctor","receptionist","accountant"]}><AppLayout><LockedFeature feature="packages"><Packages /></LockedFeature></AppLayout></RoleGuard></ProtectedRoute>} />
 <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

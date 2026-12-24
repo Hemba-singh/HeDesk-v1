@@ -10,7 +10,7 @@ const DEFAULT_ENTITLEMENTS = {
     sms_reminders: true,
     revenue_analytics: true,
     prescription_uploads: true,
-    doctor_accounts: null,
+    doctor_accounts: null, pharmacy:true, packages:true, recall:true, custom_microsite:true, patient_app:true, whatsapp_daily_quota:500,
   },
   read_only: false,
   trial_expires_at: null,

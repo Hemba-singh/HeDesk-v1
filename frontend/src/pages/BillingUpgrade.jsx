@@ -17,13 +17,7 @@ import {
 import { toast } from "sonner";
 
 const PLAN_FEATURES = {
-  basic: [
-    "Unlimited patients",
-    "Appointment booking",
-    "Basic billing & invoices",
-    "1 doctor account",
-    "Email support",
-  ],
+  basic: ["1 branch, 1 doctor","Appointments, queue & patients","Billing, UPI invoice & letterhead prescription","Microsite builder + web booking","WhatsApp 200/day"],
   hospital: [
     "Everything in Pro",
     "IPD beds & ward board",
@@ -31,14 +25,7 @@ const PLAN_FEATURES = {
     "IPD billing & deposits",
     "Nursing, OT, lab & insurance",
   ],
-  pro: [
-    "Everything in Basic",
-    "Unlimited doctor accounts",
-    "SMS appointment reminders",
-    "Prescription image uploads",
-    "Monthly revenue analytics",
-    "Priority support",
-  ],
+  pro: ["Everything in Basic — all branches","Multiple doctors","Pharmacy, packages & recall","Custom HTML/CSS/JS microsite","Revenue analytics & Rx uploads","WhatsApp 500/day","Patient booking app (coming soon)"],
 };
 
 export default function BillingUpgrade() {
@@ -305,7 +292,7 @@ export default function BillingUpgrade() {
                 <div className="grid md:grid-cols-2 gap-6">
                   {groupPlans.map((plan) => {
                     const isPro = user?.account_type === "hospital" ? plan.tier === "hospital" : (plan.tier === "pro" || plan.plan_id.startsWith("pro"));
-                    const isCurrent = status?.plan === plan.plan_id && status?.active;
+                    const isCurrent = status?.plan === (plan.tier || plan.plan_id.replace("_annual","")) && status?.active;
                     return (
                       <Card
                         key={plan.plan_id}
@@ -388,7 +375,7 @@ export default function BillingUpgrade() {
       )}
 
       <p className="text-xs text-slate-400 text-center mt-8">
-        Razorpay supports UPI, cards, netbanking, wallets. Stripe handles international cards. Cancel anytime.
+        Razorpay supports UPI, cards, netbanking, wallets. Stripe handles international cards. One-time payment, no auto-renew.
       </p>
     </div>
   );

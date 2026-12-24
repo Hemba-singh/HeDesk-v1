@@ -532,7 +532,7 @@ async def activate_paid_plan(clinic_id: str, plan_id: str, amount=None, payment_
     now = datetime.now(timezone.utc)
     # NOTE: "plan" must be projected too, otherwise the renewal-stacking
     # check below always sees plan=None and remaining days are lost.
-    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"plan": 1, "plan_expires_at": 1})
+    clinic = await db.clinics.find_one({"clinic_id": clinic_id}, {"plan": 1, "plan_expires_at": 1, "account_type": 1})
     base = now
     if clinic and clinic.get("plan_expires_at"):
         dt = clinic["plan_expires_at"]
@@ -540,13 +540,14 @@ async def activate_paid_plan(clinic_id: str, plan_id: str, amount=None, payment_
             dt = datetime.fromisoformat(dt)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        if dt > now and clinic.get("plan") == plan["tier"]:
+        if dt > now and PLAN_RANK.get(plan["tier"],0) >= PLAN_RANK.get(clinic.get("plan"),0):
             base = dt
     new_expiry = _add_calendar_months(base, plan["months"])
     await db.clinics.update_one(
         {"clinic_id": clinic_id},
         {"$set": {"plan": plan["tier"], "plan_expires_at": new_expiry.isoformat()}},
     )
+    invalidate_entitlements(clinic_id)
     logger.info(f"Clinic {clinic_id} activated {plan_id} (tier={plan['tier']}, expires {new_expiry.isoformat()})")
     from routes.notifications import send_payment_success_email
     await send_payment_success_email(
@@ -597,16 +598,22 @@ async def subscription_entitlements(user: dict = Depends(get_current_user)):
         "days_left": max(0, (datetime.fromisoformat(ent["trial_expires_at"]) - datetime.now(timezone.utc)).days)
         if ent.get("trial_expires_at") else None,
         "plans": [
-            {"plan_id": k, "name": v["name"], "amount": v["amount"], "currency": v["currency"], "months": v["months"]}
-            for k, v in PLANS.items()
+            {"plan_id": k, "name": v["name"], "amount": v["amount"], "currency": v["currency"], "months": v["months"], "tier": v["tier"]}
+            for k, v in PLANS.items() if k in allowed_plan_ids(ent.get("account_type"))
         ],
     }
+
+async def _guard_plan_purchase(user, plan_id):
+    clinic = await db.clinics.find_one({"clinic_id": user["clinic_id"]}, {"plan":1,"plan_expires_at":1,"account_type":1}) or {}
+    err = validate_plan_purchase(clinic.get("account_type") or user.get("account_type") or "clinic", clinic.get("plan"), plan_id, clinic.get("plan_expires_at"))
+    if err: raise HTTPException(status_code=400, detail=err)
 
 @api_router.post("/payments/checkout")
 async def create_checkout(payload: CheckoutRequest, http_request: Request, user: dict = Depends(require_admin_or_doctor)):
     plan = PLANS.get(payload.plan_id)
     if not plan:
         raise HTTPException(status_code=400, detail="Invalid plan")
+    await _guard_plan_purchase(user, payload.plan_id)
     stripe_checkout = _make_stripe(http_request)
     origin = payload.origin_url.rstrip("/")
     success_url = f"{origin}/billing/upgrade?session_id={{CHECKOUT_SESSION_ID}}"
@@ -1643,6 +1650,7 @@ async def razorpay_create_order(payload: RazorpayOrderRequest, user: dict = Depe
     plan = PLANS.get(payload.plan_id)
     if not plan:
         raise HTTPException(status_code=400, detail="Invalid plan")
+    await _guard_plan_purchase(user, payload.plan_id)
     amount_paise = int(plan["amount"] * 100)
     receipt = f"hd_{user['clinic_id'][:14]}_{uuid.uuid4().hex[:6]}"[:40]
     try:

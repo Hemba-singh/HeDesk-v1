@@ -5,6 +5,7 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Textarea } from "./ui/textarea";
 import { Loader2, Save, Upload, Trash2, Eye, Code2, LayoutTemplate } from "lucide-react";
+import LockedFeature from "./LockedFeature";
 import CustomMicrositeFrame, { CUSTOM_LIMITS } from "./CustomMicrositeFrame";
 import { toast } from "sonner";
 
@@ -154,7 +155,7 @@ export default function MicrositeEditor({ initial, slug, bannerFileId, onBanner,
         </p>
       </div>
 
-      {m.content_mode === "custom" ? (
+      {m.content_mode === "custom" ? (<LockedFeature feature="custom_microsite">
         <div className="space-y-4" data-testid="microsite-custom-editor">
           {!(m.custom_html || m.custom_css || m.custom_js) && (
             <Button type="button" variant="outline" onClick={() => setM((prev) => ({
@@ -194,7 +195,7 @@ export default function MicrositeEditor({ initial, slug, bannerFileId, onBanner,
             </div>
           </div>
         </div>
-      ) : (<>
+      </LockedFeature>) : (<>
       <div className="grid sm:grid-cols-2 gap-4">
         {field("Hero headline", "hero_title", { placeholder: "Gentle dental care in Imphal" })}
         {field("Contact email", "email", { placeholder: "care@yourclinic.in" })}

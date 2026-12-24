@@ -302,7 +302,7 @@ function DashboardCard() {
         <div style={{ width:10,height:10,borderRadius:"50%",background:"#f59e0b",opacity:0.7 }}/>
         <div style={{ width:10,height:10,borderRadius:"50%",background:"#10b981",opacity:0.7 }}/>
         <div style={{ marginLeft:8,padding:"3px 10px",borderRadius:5,background:"rgba(255,255,255,0.05)",fontFamily:"'Inter',monospace",fontSize:11,color:T.muted }}>
-          app.hedesk.help/dashboard
+          hedesk.help/dashboard
         </div>
       </div>
 

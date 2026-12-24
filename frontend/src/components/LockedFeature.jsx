@@ -17,6 +17,11 @@ const FEATURE_COPY = {
     title: "Prescription uploads are a Pro feature",
     body: "Attach scanned prescriptions and images to patient records. Available on the Pro plan (₹899/mo).",
   },
+  pharmacy: {title:"Pharmacy is a Pro feature",body:"Stock, OTC sale, loose quantity and bulk import. Available on Pro (₹899/mo)."},
+  packages: {title:"Packages are a Pro feature",body:"Treatment plans, sessions and instalments. Available on Pro (₹899/mo)."},
+  recall: {title:"Follow-up recall is a Pro feature",body:"Due follow-ups and patient recall. Available on Pro (₹899/mo)."},
+  custom_microsite: {title:"Custom microsite code is a Pro feature",body:"Your own HTML/CSS/JS clinic page. Builder stays on Basic. Pro ₹899/mo."},
+  patient_app: {title:"Patient booking app — coming on Pro",body:"Patients book from an app on the Pro plan."},
   doctor_accounts: {
     title: "More doctor accounts are a Pro feature",
     body: "Basic includes 1 doctor account. Upgrade to Pro for unlimited doctors.",

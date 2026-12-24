@@ -165,7 +165,7 @@ async def dashboard_summary(user: dict = Depends(get_current_user)):
         "total_patients": total_patients,
         "recent_patients": [mask_patient_aadhaar(_p) for _p in recent_patients],
         "upcoming_appointments": upcoming,
-        "revenue_total": rev_result[0]["total"] if rev_result else 0,
+        "revenue_total": (rev_result[0]["total"] if rev_result else 0) if (await get_clinic_entitlements(user["clinic_id"]))["features"].get("revenue_analytics") else None,
         "onboarding": {
             "patient": total_patients > 0,
             "appointment": appt_count > 0,

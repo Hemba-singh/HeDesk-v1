@@ -190,6 +190,9 @@ PLAN_FEATURES = {
         "doctor_accounts": 1,
         "hospital": False,
         "branches": False,  # single branch on Basic
+        "pharmacy": False, "packages": False, "recall": False,
+        "custom_microsite": False, "microsite_builder": True,
+        "patient_app": False, "whatsapp_daily_quota": 200,
     },
     "pro": {
         "sms_reminders": True,
@@ -198,6 +201,10 @@ PLAN_FEATURES = {
         "doctor_accounts": None,  # unlimited
         "hospital": False,
         "branches": True,  # Pro = all branches, one price
+        "pharmacy": True, "packages": True, "recall": True,
+        "custom_microsite": True, "microsite_builder": True,
+        "patient_app": True,  # flag only; patient app launches later on Pro
+        "whatsapp_daily_quota": 500,
     },
     "hospital": {
         "sms_reminders": True,
@@ -206,6 +213,9 @@ PLAN_FEATURES = {
         "doctor_accounts": None,
         "hospital": True,
         "branches": True,
+        "pharmacy": True, "packages": True, "recall": True,
+        "custom_microsite": True, "microsite_builder": True,
+        "patient_app": True, "whatsapp_daily_quota": 1000,
     },
 }
 
@@ -1343,12 +1353,36 @@ PLAN_UPGRADE_DETAIL = {
     "doctor_accounts": "Additional doctor accounts require the Pro plan (₹899/mo).",
     "hospital": "Hospital management requires the Hospital plan (₹1,399/mo or ₹13,990/yr).",
     "branches": "Multiple branches require the Pro plan (₹899/mo, all branches included).",
+    "pharmacy": "Pharmacy requires the Pro plan (₹899/mo).",
+    "packages": "Treatment packages require the Pro plan (₹899/mo).",
+    "recall": "Follow-up recall requires the Pro plan (₹899/mo).",
+    "custom_microsite": "Custom HTML/CSS/JS microsite requires the Pro plan (₹899/mo).",
+    "patient_app": "Patient booking app is a Pro feature (coming soon).",
 }
 
 
 _ent_cache = {}
 _ENT_TTL = 45.0
 _paid_no_expiry_warned = set()
+def invalidate_entitlements(clinic_id):
+    _ent_cache.pop(clinic_id, None)
+def allowed_plan_ids(account_type):
+    return [k for k,v in PLANS.items() if (v["tier"]=="hospital") == (account_type=="hospital")]
+def validate_plan_purchase(account_type, current_plan, plan_id, plan_expires_at=None):
+    """Return error detail or None: account-type filter + no downgrade while paid time remains."""
+    plan=PLANS.get(plan_id)
+    if not plan: return "Invalid plan"
+    if plan_id not in allowed_plan_ids(account_type):
+        return "Hospital accounts use the Hospital plan." if account_type=="hospital" else "Clinic accounts use Basic or Pro."
+    if current_plan in PLAN_RANK and PLAN_RANK[plan["tier"]] < PLAN_RANK[current_plan]:
+        exp=plan_expires_at
+        if isinstance(exp,str):
+            try: exp=datetime.fromisoformat(exp)
+            except ValueError: exp=None
+        if exp and exp.tzinfo is None: exp=exp.replace(tzinfo=timezone.utc)
+        if exp and exp>datetime.now(timezone.utc):
+            return "Downgrade blocked while your current plan is active — it would lose paid time. Renew the same plan or contact support."
+    return None
 async def get_clinic_entitlements(clinic_id: str) -> dict:
     import time as _time
     hit = _ent_cache.get(clinic_id)

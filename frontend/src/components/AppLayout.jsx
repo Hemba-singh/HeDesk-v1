@@ -34,12 +34,14 @@ import {
   PlayCircle,
   Mail,
   Home,
+  Lock,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import SearchPalette from "./SearchPalette";
 import FloatingActionButton from "./FloatingActionButton";
 import ProductTour from "./ProductTour";
 import BranchSwitcher from "./BranchSwitcher";
+import { useEntitlements } from "../contexts/EntitlementsContext";
 
 // Patient entry is the first priority work, so Patients sits directly
 // under Dashboard in clinic nav (hospital nav already does this).
@@ -48,12 +50,12 @@ const ALL_NAV = [
   { to: "/patients", label: "Patients", icon: Users, testid: "nav-patients", roles: ["admin", "doctor", "receptionist", "nurse", "lab_tech", "pharmacist"] },
   { to: "/appointments", label: "Appointments", icon: Calendar, testid: "nav-appointments", roles: ["admin", "doctor", "receptionist"] },
   { to: "/queue", label: "Queue", icon: ListOrdered, testid: "nav-queue", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/follow-ups", label: "Follow-ups", icon: Calendar, testid: "nav-follow-ups", roles: ["admin", "doctor", "receptionist", "nurse"] },
-  { to: "/packages", label: "Packages", icon: Receipt, testid: "nav-packages", roles: ["admin", "doctor", "receptionist", "accountant"] },
+  { to: "/follow-ups", feature: "recall", label: "Follow-ups", icon: Calendar, testid: "nav-follow-ups", roles: ["admin", "doctor", "receptionist", "nurse"] },
+  { to: "/packages", feature: "packages", label: "Packages", icon: Receipt, testid: "nav-packages", roles: ["admin", "doctor", "receptionist", "accountant"] },
   { to: "/schedules", label: "Schedules", icon: Clock, testid: "nav-schedules", roles: ["admin", "doctor"] },
-  { to: "/reports", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor", "accountant"] },
+  { to: "/reports", feature: "revenue_analytics", label: "Reports", icon: BarChart3, testid: "nav-reports", roles: ["admin", "doctor", "accountant"] },
   { to: "/billing", label: "Billing", icon: Receipt, testid: "nav-billing", roles: ["admin", "doctor", "receptionist", "accountant"] },
-  { to: "/pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
+  { to: "/pharmacy", feature: "pharmacy", label: "Pharmacy", icon: Pill, testid: "nav-pharmacy", roles: ["admin", "doctor", "receptionist", "pharmacist", "nurse"] },
 ];
 
 // Account-level links, shown inside the expandable profile menu at the bottom of the sidebar
@@ -89,6 +91,7 @@ const HOSPITAL_NAV = [
 ];
 
 export default function AppLayout({ children }) {
+  const { hasFeature } = useEntitlements() || {};
   const { user, logout, setUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -254,7 +257,7 @@ export default function AppLayout({ children }) {
             className={navClass(item)}
           >
             <item.icon className={`w-[18px] h-[18px] shrink-0 ${isNavActive(item) ? "text-blue-600" : "text-slate-400"}`} strokeWidth={1.75} />
-            <span className="truncate">{item.label}</span>
+            <span className="truncate">{item.label}</span>{item.feature && hasFeature && !hasFeature(item.feature) && <Lock className="w-3.5 h-3.5 ml-auto shrink-0 opacity-70" aria-label="Pro feature" />}
           </NavLink>
           </React.Fragment>
         ))}
