@@ -33,7 +33,7 @@ def test_one_nav_order_sidebar_equals_tabs():
 
 
 def test_tabbar_mobile_only_sidebar_desktop():
-    assert 'className="hospital-tabbar mb-5 md:hidden"' in UI
+    assert 'className="hospital-tabbar mb-4 md:hidden"' in UI
     assert 'className="hidden md:block">{Sidebar}' in NAV
 
 

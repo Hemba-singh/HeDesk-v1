@@ -3318,24 +3318,34 @@ function SharesBilling({ refreshKey }) {
   );
 }
 
-const BILLING_SECTIONS = [
+// Front desk daily work first; occasional/admin sections under
+// "More billing" so the daily menu stays short.
+const BILLING_DAILY_SECTIONS = [
   ["opd", "OPD Ticket & Services", Stethoscope],
   ["lab_radio", "Lab & Radio", FlaskConical],
   ["dues", "Bill Due Collection", Wallet],
-  ["discount", "Discount Requests", IndianRupee],
   ["advance", "Advance Deposit", Wallet],
   ["emergency", "EMG Final Billing", Siren],
   ["ip", "IP Final Billing", BedDouble],
+];
+const BILLING_MORE_SECTIONS = [
+  ["discount", "Discount Requests", IndianRupee],
   ["shares", "Referral & Runner Share", Users],
   ["masters", "Tariffs & Packages", ClipboardList],
 ];
+const BILLING_SECTIONS = [...BILLING_DAILY_SECTIONS, ...BILLING_MORE_SECTIONS];
 
 function BillingTab({ go, patientContext, onPatient, initialSection = "opd" }) {
   const [section, setSection] = useState(
     BILLING_SECTIONS.some(([id]) => id === initialSection) ? initialSection : "opd");
   useEffect(() => {
-    if (BILLING_SECTIONS.some(([id]) => id === initialSection)) setSection(initialSection);
+    if (BILLING_SECTIONS.some(([id]) => id === initialSection)) {
+      setSection(initialSection);
+      if (BILLING_MORE_SECTIONS.some(([id]) => id === initialSection)) setShowMoreBilling(true);
+    }
   }, [initialSection]);
+  const [showMoreBilling, setShowMoreBilling] = useState(
+    BILLING_MORE_SECTIONS.some(([id]) => id === initialSection));
   const [admissionId, setAdmissionId] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [tariff, setTariff] = useFormState({ name: "", category: "", price: "", gst_pct: "", department: "" });
@@ -3370,19 +3380,37 @@ function BillingTab({ go, patientContext, onPatient, initialSection = "opd" }) {
       <div className="grid lg:grid-cols-[240px_1fr] gap-4 items-start">
         <nav className="flex lg:flex-col flex-wrap gap-1.5" data-testid="billing-menu"
           aria-label="Billing sections">
-          {BILLING_SECTIONS.map(([id, label, Icon]) => (
+          {BILLING_DAILY_SECTIONS.map(([id, label, Icon]) => (
             <button key={id} type="button" data-testid={`billing-section-${id}`}
-              onClick={() => setSection(id)}
+              onClick={() => setSection(id)} aria-current={section === id || undefined}
               className={`flex items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm font-medium text-left transition-colors ${
                 section === id ? "bg-blue-600 text-white"
                   : "bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"}`}>
               <Icon className="w-4 h-4 shrink-0" /> {label}
             </button>
           ))}
-          <button type="button" onClick={() => go("insurance")}
-            className="flex items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm font-medium bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700">
-            <ShieldCheck className="w-4 h-4 shrink-0" /> Insurance claims
+          <button type="button" data-testid="billing-more-toggle"
+            aria-expanded={showMoreBilling}
+            onClick={() => setShowMoreBilling((v) => !v)}
+            className="flex items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm font-medium text-left bg-slate-50 border border-dashed border-slate-300 text-slate-500 hover:bg-blue-50 hover:text-blue-700">
+            <ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${showMoreBilling ? "rotate-180" : ""}`} />
+            {showMoreBilling ? "Less billing" : "More billing"}
           </button>
+          {showMoreBilling && BILLING_MORE_SECTIONS.map(([id, label, Icon]) => (
+            <button key={id} type="button" data-testid={`billing-section-${id}`}
+              onClick={() => setSection(id)} aria-current={section === id || undefined}
+              className={`flex items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm font-medium text-left transition-colors ${
+                section === id ? "bg-blue-600 text-white"
+                  : "bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"}`}>
+              <Icon className="w-4 h-4 shrink-0" /> {label}
+            </button>
+          ))}
+          {showMoreBilling && (
+            <button type="button" onClick={() => go("insurance")} data-testid="billing-section-insurance"
+              className="flex items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm font-medium bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700">
+              <ShieldCheck className="w-4 h-4 shrink-0" /> Insurance claims
+            </button>
+          )}
         </nav>
 
         <div className="min-w-0">
@@ -3711,7 +3739,7 @@ function MasterManager({ title: t, icon, endpoint, idKey, fields, items, reload,
     ])));
   };
   return (
-    <Panel title={t} icon={icon}>
+    <Panel title={t} icon={icon} collapsible>
       <div className="grid sm:grid-cols-2 gap-2">
         {fields.map((f) => f.options ? (
           <Sel key={f.k} label={f.label} value={form[f.k]} onChange={set(f.k)}
@@ -3874,7 +3902,15 @@ function LetterheadPanel() {
   );
 }
 
+const SETTINGS_SECTIONS = [
+  ["setup", "Setup & profile", Building2],
+  ["billing", "Billing & letterhead", Receipt],
+  ["roles", "Roles & access", ShieldCheck],
+  ["masters", "Masters", ClipboardList],
+];
+
 function SettingsTab() {
+  const [settingsSection, setSettingsSection] = useState("setup");
   const { data, loading, reload } = useLoad(async () => {
     const [settings, departments, doctors, board, tariffs, packages, labTests, radServices] =
       await settled([
@@ -3925,7 +3961,22 @@ function SettingsTab() {
     .filter((d) => d.is_active !== false).map((d) => d.name);
 
   return (
-    <div className="space-y-4" data-testid="hospital-settings-tab">
+    <div className="grid lg:grid-cols-[220px_1fr] gap-4 items-start" data-testid="hospital-settings-tab">
+      <nav className="flex lg:flex-col flex-wrap gap-1.5 lg:sticky lg:top-4" data-testid="settings-menu"
+        aria-label="Settings sections">
+        {SETTINGS_SECTIONS.map(([id, label, Icon]) => (
+          <button key={id} type="button" data-testid={`settings-section-${id}`}
+            onClick={() => setSettingsSection(id)}
+            aria-current={settingsSection === id || undefined}
+            className={`flex items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm font-medium text-left transition-colors ${
+              settingsSection === id ? "bg-blue-600 text-white"
+                : "bg-white border border-slate-200 text-slate-600 hover:bg-blue-50 hover:text-blue-700"}`}>
+            <Icon className="w-4 h-4 shrink-0" /> {label}
+          </button>
+        ))}
+      </nav>
+      <div className="min-w-0 space-y-4">
+      {settingsSection === "setup" && (<>
       <Panel title={`Hospital setup · ${setup.done}/${setup.total} done`} icon={SettingsIcon} collapsible defaultOpen
         action={<Button size="sm" variant="outline" onClick={async () => {
           await post("/hospital/settings/setup-defaults", {},
@@ -3947,7 +3998,7 @@ function SettingsTab() {
       </Panel>
 
       <div className="grid items-start gap-5 lg:grid-cols-2">
-        <Panel title="Hospital profile" icon={Building2} collapsible>
+        <Panel title="Hospital profile" icon={Building2} collapsible defaultOpen>
           <div className="grid sm:grid-cols-2 gap-2">
             {[["name", "Hospital name"], ["legal_name", "Legal name"], ["phone", "Phone"],
               ["emergency_phone", "Emergency phone"], ["email", "Email"], ["website", "Website"],
@@ -4001,8 +4052,11 @@ function SettingsTab() {
             onChange={setSec("timings", "emergency_24x7")} />
           <Button size="sm" onClick={() => save("timings")}>Save timings</Button>
         </Panel>
-
-        <Panel title="Billing, tax & invoice" icon={Receipt} collapsible>
+      </div>
+      </>)}
+      {settingsSection === "billing" && (
+      <div className="grid items-start gap-5 lg:grid-cols-2">
+        <Panel title="Billing, tax & invoice" icon={Receipt} collapsible defaultOpen>
           <div className="grid sm:grid-cols-2 gap-2">
             <F label="GSTIN" value={sec("tax").gstin} onChange={setSec("tax", "gstin")} />
             <F label="PAN" value={sec("tax").pan} onChange={setSec("tax", "pan")} />
@@ -4068,8 +4122,9 @@ function SettingsTab() {
           </div>
         </Panel>
       </div>
-
-      <Panel title="Roles & module access" icon={ShieldCheck} collapsible>
+      )}
+      {settingsSection === "roles" && (
+      <Panel title="Roles & module access" icon={ShieldCheck} collapsible defaultOpen>
         <p className="text-xs text-slate-500">
           Tick which roles can write in each module. Admin always keeps access.
           Team members and their roles are managed in Team.
@@ -4113,7 +4168,8 @@ function SettingsTab() {
         </div>
         <Button size="sm" onClick={() => save("roles")}>Save roles</Button>
       </Panel>
-
+      )}
+      {settingsSection === "masters" && (
       <div className="grid items-start gap-5 lg:grid-cols-2">
         <MasterManager title="Departments" icon={Building2} endpoint="/hospital/departments"
           idKey="department_id" items={data.departments} reload={reload}
@@ -4173,6 +4229,8 @@ function SettingsTab() {
                    { k: "price", label: "Price ₹", type: "number" },
                    { k: "gst_pct", label: "GST %", type: "number" }]} />
       </div>
+      )}
+      </div>
     </div>
   );
 }
@@ -4214,6 +4272,17 @@ const ROLE_FAST_TABS = {
   accountant: ["home", "patient", "billing", "insurance", "mis"],
 };
 const DEFAULT_FAST_TABS = ROLE_FAST_TABS.admin;
+
+// Patient flow stepper: current step is derived from the open tab, earlier
+// steps show as done, and each step navigates (Done clears the patient).
+const FLOW_STEPS = [
+  { label: "Patient", tab: "patient", tabs: ["home", "patient"] },
+  { label: "OPD / Emergency", tab: "opd", tabs: ["opd", "emergency"] },
+  { label: "Lab · Pharmacy", tab: "lab", tabs: ["lab", "radiology", "pharmacy", "nursing", "ot", "inventory"] },
+  { label: "Admit / Billing", tab: "billing", tabs: ["ipd", "billing", "insurance"] },
+  { label: "Done", tab: null, tabs: [] },
+];
+const flowStepForTab = (id) => FLOW_STEPS.findIndex((st) => st.tabs.includes(id));
 
 // Tab -> RBAC module (backend /hospital/permissions read_modules).
 // Dashboard + Patient are for every hospital role; money/clinical tabs hide
@@ -4385,32 +4454,32 @@ export default function Hospital() {
   const moreTabs = visibleTabs.filter((t) => !FAST.includes(t.id));
   return (
     <div className="hospital-page mx-auto max-w-[1440px] p-4 fade-in sm:p-6 lg:p-8" data-testid="hospital-page">
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0">
-          <div className="hospital-eyebrow mb-2.5">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3" data-testid="hospital-header">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <span className="hospital-eyebrow shrink-0">
             <Building2 className="h-3.5 w-3.5" /> Hospital
-          </div>
-          <h1 className="text-[28px] font-bold leading-tight tracking-tight text-slate-900 lg:text-[32px]">
+          </span>
+          <h1 className="truncate text-xl font-bold leading-tight tracking-tight text-slate-900">
             {active?.label || "Hospital"}
           </h1>
-          {active?.desc && <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-500">{active.desc}</p>}
+          {active?.desc && <p className="hidden max-w-md truncate text-[13px] text-slate-500 xl:block" title={active.desc}>{active.desc}</p>}
         </div>
-        <div className="flex w-full flex-wrap items-center gap-2.5 sm:w-auto">
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
         {canRegister && (
-          <Button className="h-11 px-5 text-base shadow-md" data-testid="hospital-new-patient"
+          <Button className="h-9 px-4 shadow-sm" data-testid="hospital-new-patient"
             onClick={() => setQuickNewOpen(true)}>
-            <UserPlus className="mr-2 h-5 w-5" /> New patient
+            <UserPlus className="mr-1.5 h-4 w-4" /> New patient
           </Button>
         )}
         <button type="button" onClick={() => setPaletteOpen(true)} data-testid="hospital-search-patient"
-          className="flex w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 shadow-card transition-colors hover:border-blue-200 hover:bg-blue-50/50 sm:w-[340px]">
+          className="flex w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-500 shadow-card transition-colors hover:border-blue-200 hover:bg-blue-50/50 sm:w-[300px]">
           <Search className="h-4 w-4 shrink-0 text-slate-400" />
           <span className="flex-1 truncate text-left">Search patient — name, phone, UHID</span>
           <kbd className="shrink-0 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">Ctrl K</kbd>
         </button>
         </div>
       </div>
-      <div className="hospital-tabbar mb-5 md:hidden" data-testid="hospital-tabs" role="tablist" aria-label="Hospital sections">
+      <div className="hospital-tabbar mb-4 md:hidden" data-testid="hospital-tabs" role="tablist" aria-label="Hospital sections">
         {fastTabs.map((t) => (
           <button key={t.id} type="button" onClick={() => go(t.id)} data-testid={`hospital-tab-${t.id}`}
             role="tab" aria-selected={tab === t.id}
@@ -4443,16 +4512,34 @@ export default function Hospital() {
           ))}
         </div>
       )}
-      {patientContext && (
-        <div className="mb-4 flex flex-wrap items-center gap-1 text-xs font-medium text-slate-500" data-testid="patient-flow-stepper">
-          {["Patient", "OPD / Emergency", "Lab · Pharmacy", "Admit / Billing", "Done"].map((step, i) => (
-            <span key={step} className="flex items-center gap-1">
-              <span className={`rounded-full px-2.5 py-1 ${i === 0 ? "bg-blue-600 text-white" : "bg-slate-100"}`}>{step}</span>
-              {i < 4 && <ArrowRight className="w-3 h-3 text-slate-300" />}
+      {patientContext && (() => {
+        const currentStep = flowStepForTab(tab);
+        return (
+        <div className="mb-3 flex flex-wrap items-center gap-1 text-xs font-medium text-slate-500" data-testid="patient-flow-stepper">
+          {FLOW_STEPS.map((step, i) => {
+            const isCurrent = i === currentStep;
+            const isDone = currentStep > i;
+            const denied = step.tab ? !canTab(step.tab) : false;
+            return (
+            <span key={step.label} className="flex items-center gap-1">
+              <button type="button" disabled={denied} data-testid={`flow-step-${i}`}
+                aria-current={isCurrent ? "step" : undefined}
+                onClick={() => (step.tab
+                  ? go(step.tab, step.tab === "billing" ? { bill: "opd" } : step.tab === "patient" ? { view: "history" } : {})
+                  : clearPatient())}
+                className={`flex items-center gap-1 rounded-full px-2.5 py-1 transition-colors disabled:opacity-40 ${
+                  isCurrent ? "bg-blue-600 text-white"
+                    : isDone ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                    : "bg-slate-100 hover:bg-blue-50 hover:text-blue-700"}`}>
+                {isDone && <CheckCircle2 className="w-3.5 h-3.5" />}{step.label}
+              </button>
+              {i < FLOW_STEPS.length - 1 && <ArrowRight className="w-3 h-3 text-slate-300" />}
             </span>
-          ))}
+            );
+          })}
         </div>
-      )}
+        );
+      })()}
       <PatientContextBar patient={patientContext} go={go} onClear={clearPatient} canTab={canTab} />
       {paletteOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 p-4 backdrop-blur-[2px]" onClick={() => setPaletteOpen(false)} data-testid="patient-palette">

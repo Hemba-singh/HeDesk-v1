@@ -40,7 +40,7 @@ def test_settings_wired_into_flows():
 
 def test_frontend_settings_tab():
     assert "function SettingsTab" in FE and "function MasterManager" in FE
-    assert 'id: "settings", label: "Hospital Settings"' in FE
+    assert 'id: "settings", label: "Settings"' in FE
     assert "/hospital?tab=settings" in LAYOUT
     for label in ["Hospital profile","Registration & UHID","Timings",
                   "Billing, tax & invoice","WhatsApp messages",
