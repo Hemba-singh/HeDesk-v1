@@ -652,7 +652,7 @@ const HOME_META = {
   lab: { title: "Dashboard", sub: "Pending laboratory and radiology worklists." },
 };
 
-function RoleHomeTab({ go }) {
+function RoleHomeTab({ go, onQuickNew, canTab }) {
   const { data, loading, error, reload } = useLoad(() => getData("/hospital/home"));
   if (loading && !data) return <Spinner />;
   if (!data) return (
@@ -966,73 +966,18 @@ function RoleHomeTab({ go }) {
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-/* ---------------------------------------------------------------- dashboard */
-
-function DashboardTab({ go, onQuickNew }) {
-  const { data, loading, reload } = useLoad(async () => {
-    const [status, mis, board, tokens, emergency, alerts] = await settled([
-      getData("/hospital/status"),
-      getData("/hospital/mis", { days: 30 }),
-      getData("/hospital/bed-board"),
-      getItems("/hospital/tokens", { status: "waiting" }),
-      getItems("/hospital/emergency"),
-      getData("/hospital/inventory/alerts"),
-    ]);
-    return { status, mis, board, tokens: tokens || [], emergency: emergency || [], alerts };
-  });
-  if (loading && !data) return <Spinner />;
-  const mis = data?.mis || {};
-  const board = data?.board || { beds: [], summary: {} };
-  const occ = mis.bed_occupancy || {};
-  const occupied = occ.occupied ?? board.summary?.occupied ?? 0;
-  const totalBeds = occ.total ?? board.beds?.length ?? 0;
-  const emergencies = (data?.emergency || []).filter((e) => !["discharged", "referred", "deceased"].includes(e.status));
-  const lowStock = data?.alerts?.low_stock?.length || 0;
-  return (
-    <div className="space-y-4" data-testid="hospital-dashboard-tab">
-      <div className="flex items-center justify-between">
-        <div className="text-base font-semibold text-slate-900">Today</div>
-        <Button variant="outline" size="sm" onClick={reload}><RefreshCw className="w-4 h-4 mr-1" /> Refresh</Button>
-      </div>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
-        <Kpi label="Beds occupied" icon={BedDouble} value={`${occupied} / ${totalBeds}`}
-          sub={occ.rate_pct != null ? `${occ.rate_pct}% occupancy` : `${board.summary?.available || 0} available`} />
-        <Kpi label="Collections (30d)" icon={IndianRupee} value={formatINR(mis.collections?.total || 0)}
-          sub={`Dues ${formatINR(mis.dues_total || 0)}`} />
-        <Kpi label="OPD visits (30d)" icon={Stethoscope} value={mis.opd_visits ?? 0}
-          sub={`${mis.tokens_today ?? data?.tokens?.length ?? 0} tokens today · ${data?.tokens?.length || 0} waiting`} />
-        <Kpi label="Admissions / discharges" icon={Users}
-          value={`${mis.admissions ?? 0} / ${mis.discharges ?? 0}`}
-          sub={`Avg stay ${mis.alos_days ?? "—"} days · Lab TAT ${mis.lab_tat_hours ?? "—"} hrs`} />
-        <Kpi label="Emergency waiting" icon={Siren} value={mis.emergency_waiting ?? emergencies.length}
-          sub={`${emergencies.filter((e) => e.triage === "red").length} red triage`} />
-        <Kpi label="Low-stock items" icon={Boxes} value={lowStock}
-          sub={`${data?.alerts?.expiring?.length || 0} expiring soon`} />
-      </div>
-      <div className="grid items-start gap-5 lg:grid-cols-2">
-        <Panel title="Collections by mode (30 days)" icon={Receipt}>
-          <AmountList value={mis.collections?.by_mode} empty="No collections recorded yet." />
-        </Panel>
-        <Panel title="Department revenue (30 days)" icon={BarChart3}>
-          <AmountList value={mis.department_revenue} empty="No department revenue yet." />
-        </Panel>
-      </div>
       <Panel title="Start here" icon={LayoutDashboard}>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-          {[["patient-new", "New patient"], ["patient-find", "Find patient"], ["opd", "OPD"],
-            ["billing", "Billing"], ["emergency", "Emergency"], ["ipd", "Admit"],
-            ["lab", "Lab"], ["pharmacy", "Pharmacy"]].map(([tab, label]) => (
-            <Button key={tab} variant={tab === "patient-new" ? "default" : "outline"}
-              className="h-12 text-base" data-testid={tab === "patient-new" ? "dashboard-new-patient" : undefined}
-              onClick={() => tab === "patient-new" && onQuickNew ? onQuickNew()
-                : tab.startsWith("patient-")
-                ? go("patient", { view: "find" })
-                : go(tab)}>{label}</Button>
-          ))}
+          {onQuickNew && (
+            <Button className="h-12 text-base" data-testid="dashboard-new-patient" onClick={onQuickNew}>New patient</Button>
+          )}
+          <Button variant="outline" className="h-12 text-base" onClick={() => go("patient", { view: "find" })}>Find patient</Button>
+          {[["opd", "OPD"], ["emergency", "Emergency"], ["ipd", "Admit"],
+            ["billing", "Billing"], ["lab", "Lab"], ["pharmacy", "Pharmacy"]]
+            .filter(([id]) => !canTab || canTab(id))
+            .map(([id, label]) => (
+              <Button key={id} variant="outline" className="h-12 text-base" onClick={() => go(id)}>{label}</Button>
+            ))}
         </div>
       </Panel>
     </div>
@@ -4234,24 +4179,41 @@ function SettingsTab() {
 
 /* --------------------------------------------------------------------- main */
 
+// Canonical hospital nav order — identical to the grouped sidebar in
+// AppLayout.jsx (HOSPITAL_NAV, minus Team which is its own route).
+// Desktop uses the sidebar only; the in-page tab bar is mobile-only and
+// renders fast/more tabs in this same order, so muscle memory transfers.
 const TABS = [
   { id: "home", label: "Dashboard", icon: Home, desc: "Live queues, beds, emergency and today’s work — by role." },
   { id: "patient", label: "Patient", icon: Users, desc: "Register, find and open the full patient record." },
   { id: "opd", label: "OPD", icon: Stethoscope, desc: "Tokens, vitals, consultation and prescription." },
-  { id: "ipd", label: "IPD", icon: BedDouble, desc: "Admissions, bed board, transfer and discharge." },
-  { id: "nursing", label: "Nursing", icon: HeartPulse, desc: "Vitals, medicines due, rounds and handovers." },
   { id: "emergency", label: "Emergency", icon: Siren, desc: "Fast triage, stabilise, admit or refer." },
-  { id: "ot", label: "OT", icon: Scissors, desc: "Operation list, team, status and notes." },
+  { id: "ipd", label: "IPD", icon: BedDouble, desc: "Admissions, bed board, transfer and discharge." },
+  { id: "billing", label: "Billing", icon: Receipt, desc: "OPD, lab, IPD final, dues and deposits." },
   { id: "lab", label: "Lab", icon: FlaskConical, desc: "Orders, sample status and reports." },
   { id: "radiology", label: "Radiology", icon: Scan, desc: "Imaging orders and reports." },
   { id: "pharmacy", label: "Pharmacy", icon: Pill, desc: "Prescriptions waiting and dispensing." },
+  { id: "nursing", label: "Nursing", icon: HeartPulse, desc: "Vitals, medicines due, rounds and handovers." },
+  { id: "ot", label: "OT", icon: Scissors, desc: "Operation list, team, status and notes." },
   { id: "inventory", label: "Inventory", icon: Boxes, desc: "Stock, indents, purchase and issue." },
-  { id: "billing", label: "Billing", icon: Receipt, desc: "OPD, lab, IPD final, dues and deposits." },
   { id: "insurance", label: "Insurance", icon: ShieldCheck, desc: "Pre-auth, claims, queries and settlement." },
   { id: "mis", label: "Reports", icon: BarChart3, desc: "Collections, occupancy and hospital reports." },
   { id: "audit", label: "Audit", icon: ScrollText, desc: "Who changed what, and when." },
   { id: "settings", label: "Settings", icon: SettingsIcon, desc: "Hospital profile, masters, roles and letterhead." },
 ];
+
+// Mobile fast tabs by role: each role's daily modules first, the rest
+// under More. Selection only — rendering always follows TABS order above.
+const ROLE_FAST_TABS = {
+  admin: ["home", "patient", "opd", "emergency", "billing"],
+  doctor: ["home", "patient", "opd", "emergency", "ipd"],
+  receptionist: ["home", "patient", "opd", "emergency", "billing"],
+  nurse: ["home", "patient", "emergency", "ipd", "nursing"],
+  pharmacist: ["home", "patient", "pharmacy", "inventory"],
+  lab_tech: ["home", "patient", "lab", "radiology"],
+  accountant: ["home", "patient", "billing", "insurance", "mis"],
+};
+const DEFAULT_FAST_TABS = ROLE_FAST_TABS.admin;
 
 // Tab -> RBAC module (backend /hospital/permissions read_modules).
 // Dashboard + Patient are for every hospital role; money/clinical tabs hide
@@ -4366,7 +4328,7 @@ export default function Hospital() {
       if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
       if (e.altKey && ["1", "2", "3", "4", "5"].includes(e.key)) {
         e.preventDefault();
-        go(["home", "patient", "opd", "billing", "emergency"][Number(e.key) - 1]);
+        go(["home", "patient", "opd", "emergency", "ipd"][Number(e.key) - 1]);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -4418,7 +4380,7 @@ export default function Hospital() {
   const visibleTabs = TABS.filter((t) => canTab(t.id));
   const tabDenied = !canTab(tab);
   const active = TABS.find((t) => t.id === tab);
-  const FAST = ["home", "patient", "opd", "billing", "emergency"];
+  const FAST = ROLE_FAST_TABS[perms?.role] || DEFAULT_FAST_TABS;
   const fastTabs = visibleTabs.filter((t) => FAST.includes(t.id));
   const moreTabs = visibleTabs.filter((t) => !FAST.includes(t.id));
   return (
@@ -4448,7 +4410,7 @@ export default function Hospital() {
         </button>
         </div>
       </div>
-      <div className="hospital-tabbar mb-5" data-testid="hospital-tabs" role="tablist" aria-label="Hospital sections">
+      <div className="hospital-tabbar mb-5 md:hidden" data-testid="hospital-tabs" role="tablist" aria-label="Hospital sections">
         {fastTabs.map((t) => (
           <button key={t.id} type="button" onClick={() => go(t.id)} data-testid={`hospital-tab-${t.id}`}
             role="tab" aria-selected={tab === t.id}
@@ -4530,7 +4492,7 @@ export default function Hospital() {
           <Button className="mt-4" onClick={() => go("home")}>Go to Dashboard</Button>
         </CardContent></Card>
       )}
-      {!tabDenied && tab === "home" && (<div className="space-y-6"><RoleHomeTab go={go} /><DashboardTab go={go} onQuickNew={canRegister ? () => setQuickNewOpen(true) : null} /></div>)}
+      {!tabDenied && tab === "home" && <RoleHomeTab go={go} canTab={canTab} onQuickNew={canRegister ? () => setQuickNewOpen(true) : null} />}
       {!tabDenied && tab === "patient" && (
         <div className="space-y-4" data-testid="hospital-patient-tab">
           <div className="flex w-fit max-w-full flex-wrap gap-1 rounded-2xl border border-slate-200/80 bg-white p-1.5 shadow-card" data-testid="patient-views">

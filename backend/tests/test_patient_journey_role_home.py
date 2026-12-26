@@ -44,7 +44,7 @@ def test_frontend_journey_and_home_tabs():
     assert 'id: "home", label: "My Home"' in FE
     assert 'id: "journey", label: "Patient Journey"' in FE
     assert "function JourneyTab({ go, initialPatientId, onPatient })" in FE
-    assert "function RoleHomeTab({ go })" in FE
+    assert "function RoleHomeTab({ go, onQuickNew, canTab })" in FE
     assert 'data-testid="hospital-journey-tab"' in FE
     assert 'data-testid="hospital-role-home"' in FE
     assert "/hospital/journey/search" in FE
