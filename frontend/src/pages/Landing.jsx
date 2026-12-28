@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   Calendar, Users, Receipt, FileText, MessageCircle, Globe,
-  BarChart3, ShieldCheck, Check, ChevronRight, Menu, X, Pill, BedDouble,
+  BarChart3, ShieldCheck, Check, ChevronRight, ChevronDown, Menu, X, Pill, BedDouble, TrendingDown, TrendingUp,
 } from "lucide-react";
 import PageMeta from "../components/PageMeta";
 
@@ -43,13 +43,13 @@ const CSS = `
          -webkit-font-smoothing:antialiased; padding:12px; }
   @media(min-width:640px){ .cvx{ padding:16px; } }
   .cvx em { font-family:"Instrument Serif",Georgia,serif; font-style:italic; font-weight:400; }
-  .cvx-hero { position:relative; overflow:hidden; border-radius:24px; background:#E8E4DE; }
+  .cvx-hero { position:relative; overflow:hidden; background:#D9D9D9; }
   .cvx-blob { position:absolute; border-radius:50%; filter:blur(70px); opacity:.75; pointer-events:none; }
   @keyframes cvxdrift { 0%{transform:translate(0,0) scale(1)} 50%{transform:translate(60px,-40px) scale(1.15)} 100%{transform:translate(0,0) scale(1)} }
   .cvx-blob{ animation:cvxdrift 18s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce){ .cvx-blob{ animation:none; } }
   .cvx-pillnav { background:#fff; border:1px solid #E5E5E5; border-radius:999px; box-shadow:0 1px 2px rgba(0,0,0,.05);
-                 padding:8px; width:100%; max-width:820px; margin:0 auto; display:flex; align-items:center; position:relative; z-index:30; }
+                 padding:8px; width:100%; max-width:760px; margin:0 auto; display:flex; align-items:center; position:relative; z-index:30; }
   .cvx-link { color:#171717; text-decoration:none; font-size:14px; font-weight:500; display:inline-flex; align-items:center; gap:6px; }
   .cvx-link:hover{ color:#EF4D23; }
   .cvx-dot { width:5px;height:5px;border-radius:50%;background:#EF4D23; display:inline-block; }
@@ -64,12 +64,12 @@ const CSS = `
   .cvx-circ { width:26px;height:26px;border-radius:50%;background:rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center;flex-shrink:0; }
   .cvx-badge { display:inline-flex;align-items:center;gap:8px;background:#fff;border-radius:999px;padding:7px 16px;
                box-shadow:0 1px 2px rgba(0,0,0,.06);font-size:13px;font-weight:500; }
-  .cvx-h1 { margin:24px auto 0; max-width:56rem; font-size:clamp(40px,8vw,76px); line-height:1.04; font-weight:500; letter-spacing:-.025em; }
+  .cvx-h1 { margin:20px auto 0; max-width:56rem; font-size:clamp(36px,8vw,72px); line-height:1.05; font-weight:500; letter-spacing:-.02em; } @media(min-width:640px){.cvx-h1{margin-top:24px}}
   .cvx-h2 { font-size:clamp(32px,5vw,54px); line-height:1.08; font-weight:500; letter-spacing:-.025em; margin:18px 0 0; }
   .cvx-sub { color:#404040; font-size:clamp(15px,2.4vw,18px); line-height:1.6; }
-  .cvx-tray { background:#F5F2EE; border-radius:24px; padding:16px; width:100%; max-width:980px; margin:0 auto; }
+  .cvx-tray { background:#F5F2EE; border-radius:24px; padding:16px; width:100%; max-width:880px; margin:0 auto; }
   @media(min-width:640px){ .cvx-tray{ padding:24px; } }
-  .cvx-card { background:#fff; border-radius:16px; padding:22px; text-align:left; }
+  .cvx-card { background:#fff; border-radius:16px; padding:20px; text-align:left; }
   .cvx-panel { background:#F5F2EE; border-radius:24px; padding:clamp(28px,5vw,64px); margin-top:16px; }
   .cvx-panel-white { background:#fff; border-radius:24px; padding:clamp(28px,5vw,64px); margin-top:16px; }
   .cvx-feat { background:#fff; border-radius:16px; padding:26px; }
@@ -110,130 +110,161 @@ const PLANS = [
     points: ["OPD, IPD & emergency", "Lab, radiology & pharmacy", "Nursing, OT & inventory", "Insurance & audit", "Role-based access"] },
 ];
 
+
+function Gauge({ value, color = "#ef4d23", showLabels, min, max }) {
+  const active = Math.round((value / 100) * 40);
+  const ticks = Array.from({ length: 40 }, (_, i) => {
+    const a = Math.PI + (i / 39) * Math.PI;
+    const r1 = 70, r2 = 80;
+    return <line key={i} x1={100 + r1 * Math.cos(a)} y1={100 + r1 * Math.sin(a)}
+      x2={100 + r2 * Math.cos(a)} y2={100 + r2 * Math.sin(a)}
+      stroke={i < active ? color : "#d4d4d8"} strokeWidth="2.5" strokeLinecap="round" />;
+  });
+  return (
+    <div>
+      <svg viewBox="0 0 200 120" style={{ width: "100%", maxWidth: 260, display: "block", margin: "0 auto" }}>
+        {ticks}
+        <text x="100" y="105" textAnchor="middle" fontSize="22" fontWeight="600" fill="#171717">{value}%</text>
+      </svg>
+      {showLabels && (
+        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#737373", maxWidth: 260, margin: "0 auto" }}>
+          <span>{min}</span><span>{max}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const Toggle = ({ a, b }) => (
+  <div style={{ display: "flex", background: "#F5F5F5", borderRadius: 999, padding: 4, marginTop: 14 }}>
+    <span style={{ flex: 1, textAlign: "center", background: "#fff", borderRadius: 999, padding: "6px 8px", fontSize: 12, fontWeight: 600, boxShadow: "0 1px 2px rgba(0,0,0,.08)" }}>{a}</span>
+    <span style={{ flex: 1, textAlign: "center", padding: "6px 8px", fontSize: 12, color: "#737373" }}>{b}</span>
+  </div>
+);
+
 export default function Landing() {
   const [open, setOpen] = useState(false);
-  const links = [["Features", "#features"], ["How it works", "#how"], ["Pricing", "#pricing"]];
+  const links = [["Features", "#features"], ["Pricing", "#pricing"], ["About", "#how"]];
 
   return (
-    <div className="cvx">
+    <div className="cvx min-h-screen w-full">
       <PageMeta title="HeDesk — Clinic Management Software for Indian Doctors"
         description="Appointments, patients, billing, prescriptions and WhatsApp sharing for clinics and hospitals. Plans from ₹699/month, 14-day free trial, no card required."
         jsonLd={LANDING_JSON_LD} />
       <style>{CSS}</style>
 
-      {/* HERO PANEL */}
-      <section className="cvx-hero">
-        <div className="cvx-blob" style={{ width: 560, height: 560, background: "#F6C9B4", top: -220, left: -120 }} />
-        <div className="cvx-blob" style={{ width: 520, height: 520, background: "#C7D8EA", top: -160, right: -100, animationDelay: "-6s" }} />
-        <div className="cvx-blob" style={{ width: 420, height: 420, background: "#F3E3C2", bottom: -220, left: "38%", animationDelay: "-12s" }} />
-        <div style={{ position: "relative", zIndex: 10, padding: "18px 14px 0" }}>
-          <div className="cvx-pillnav">
-            <Link to="/" style={{ textDecoration: "none", color: "#171717", fontWeight: 700, fontSize: 19, letterSpacing: "-.03em", paddingLeft: 14 }}>
-              HeDesk<span style={{ color: "#EF4D23" }}>.</span>
-            </Link>
-            <nav className="hidden md:flex" style={{ gap: 26, marginLeft: 34, alignItems: "center" }}>
-              <a href="#top" className="cvx-link"><span className="cvx-dot" />Home</a>
-              {links.map(([l, h]) => <a key={h} href={h} className="cvx-link">{l}</a>)}
-            </nav>
-            <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 14 }}>
-              <Link to="/login" className="cvx-link hidden sm:inline-flex">Sign in</Link>
-              <Link to="/signup" className="cvx-btn-orange">
-                <span className="hidden sm:inline">Start free trial</span><span className="sm:hidden">Start free</span>
-                <span className="cvx-circ" style={{ width: 22, height: 22 }}><ChevronRight size={14} /></span>
+      {/* HERO — exact Convix specs, HeDesk content */}
+      <section className="cvx-hero relative w-full h-[calc(100vh-24px)] sm:h-[calc(100vh-32px)] overflow-hidden bg-[#d9d9d9] rounded-2xl sm:rounded-3xl">
+        <video className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260424_064411_9e9d7f84-9277-41f4-ab10-59172d89e6be.mp4"
+          poster="https://images.unsplash.com/photo-1557683316-973673baf926?w=1600&q=60"
+          autoPlay loop muted playsInline preload="auto" disableRemotePlayback
+          {...{ "webkit-playsinline": "true", "x5-playsinline": "true" }} />
+        <div className="absolute inset-0 bg-white/10" />
+        <div className="relative z-10">
+          <div className="flex justify-center pt-4 sm:pt-6 px-3 sm:px-4">
+            <div className="cvx-pillnav">
+              <Link to="/" style={{ textDecoration: "none", color: "#171717", fontWeight: 700, fontSize: 19, letterSpacing: "-.03em", paddingLeft: 10, flexShrink: 0 }}>
+                HeDesk<span style={{ color: "#EF4D23" }}>.</span>
               </Link>
-              <button className="md:hidden" aria-label="Menu" onClick={() => setOpen(!open)}
-                style={{ background: "none", border: 0, cursor: "pointer", padding: 6, color: "#171717" }}>
-                {open ? <X size={22} /> : <Menu size={22} />}
-              </button>
+              <nav className="hidden md:flex" style={{ gap: 24, marginLeft: 30, alignItems: "center" }}>
+                <a href="#top" className="cvx-link"><span style={{ width: 6, height: 6, borderRadius: "50%", background: "#171717", display: "inline-block" }} />Home</a>
+                {links.map(([l, h]) => <a key={h} href={h} className="cvx-link">{l}</a>)}
+              </nav>
+              <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
+                <Link to="/login" className="cvx-link hidden sm:inline-flex">Sign in</Link>
+                <Link to="/signup" className="cvx-btn-orange">
+                  <span className="hidden sm:inline">Start free trial</span><span className="sm:hidden">Free trial</span>
+                  <span className="cvx-circ" style={{ width: 22, height: 22, background: "rgba(255,255,255,.2)" }}><ChevronRight size={14} /></span>
+                </Link>
+                <button className="md:hidden" aria-label="Menu" onClick={() => setOpen(!open)}
+                  style={{ background: "none", border: 0, cursor: "pointer", padding: 6, color: "#171717" }}>
+                  {open ? <X size={22} /> : <Menu size={22} />}
+                </button>
+              </div>
+              {open && (
+                <div className="md:hidden" style={{ position: "absolute", top: "100%", left: 8, right: 8, marginTop: 8, background: "#fff",
+                  borderRadius: 16, boxShadow: "0 12px 32px rgba(0,0,0,.12)", border: "1px solid #E5E5E5", padding: 12, zIndex: 20, display: "flex", flexDirection: "column" }}>
+                  <a href="#top" onClick={() => setOpen(false)} className="cvx-link" style={{ padding: "11px 12px", fontSize: 15 }}>Home</a>
+                  {links.map(([l, h]) => (
+                    <a key={h} href={h} onClick={() => setOpen(false)} className="cvx-link" style={{ padding: "11px 12px", fontSize: 15 }}>{l}</a>
+                  ))}
+                  <Link to="/login" onClick={() => setOpen(false)} className="cvx-link" style={{ padding: "11px 12px", fontSize: 15 }}>Sign in</Link>
+                </div>
+              )}
             </div>
-            {open && (
-              <div className="md:hidden" style={{ position: "absolute", top: "100%", left: 8, right: 8, marginTop: 8, background: "#fff",
-                borderRadius: 16, boxShadow: "0 12px 32px rgba(0,0,0,.12)", border: "1px solid #E5E5E5", padding: 12, display: "flex", flexDirection: "column" }}>
-                {links.map(([l, h]) => (
-                  <a key={h} href={h} onClick={() => setOpen(false)} className="cvx-link" style={{ padding: "11px 12px", fontSize: 15 }}>{l}</a>
-                ))}
-                <Link to="/login" onClick={() => setOpen(false)} className="cvx-link" style={{ padding: "11px 12px", fontSize: 15 }}>Sign in</Link>
-              </div>
-            )}
           </div>
 
-          <div id="top" style={{ textAlign: "center", padding: "clamp(44px,7vw,84px) 16px 40px" }}>
-            <motion.div {...fade}>
-              <span className="cvx-badge"><span className="cvx-dot" />Clinic &amp; hospital software</span>
-              <h1 className="cvx-h1">Run your clinic.<br /><em>Stop managing</em> the paperwork.</h1>
-              <p className="cvx-sub" style={{ maxWidth: 640, margin: "22px auto 0" }}>
-                Appointments, patients, billing and prescriptions in one simple system —
-                built for Indian clinics, priced honestly from ₹699/month.
-              </p>
-              <div style={{ marginTop: 32, display: "flex", gap: 12, justifyContent: "center", flexWrap: "wrap" }}>
-                <Link to="/signup" className="cvx-btn-dark">Get started free
-                  <span className="cvx-circ"><ChevronRight size={16} /></span></Link>
-                <a href="#pricing" className="cvx-btn-white">See pricing</a>
-              </div>
-              <p style={{ marginTop: 18, fontSize: 13.5, color: "#525252", display: "flex", gap: 18, justifyContent: "center", flexWrap: "wrap" }}>
-                <span>14-day free trial</span><span>No card required</span><span>Cancel any time</span>
-              </p>
-            </motion.div>
+          <div id="top" className="flex flex-col items-center px-4 pt-10 sm:pt-16 pb-8 sm:pb-12 text-center">
+            <span className="cvx-badge"><span className="cvx-dot" />HeDesk — Clinic &amp; Hospital Software</span>
+            <h1 className="cvx-h1">Run your clinic.<br /><em>Stop the paperwork.</em></h1>
+            <p className="px-2" style={{ marginTop: 16, color: "#404040", fontSize: "clamp(13px,3.5vw,16px)", maxWidth: 640, lineHeight: 1.6 }}>
+              Appointments, patients, billing and prescriptions in one simple system — from ₹699/month.
+            </p>
+            <Link to="/signup" className="cvx-btn-dark" style={{ marginTop: 28, fontSize: 14, padding: "8px 8px 8px 26px", gap: 12 }}>
+              Start free trial
+              <span className="cvx-circ" style={{ width: 26, height: 26, background: "rgba(255,255,255,.15)" }}><ChevronRight size={16} /></span>
+            </Link>
+            <p style={{ marginTop: 14, fontSize: 13, color: "#404040" }}>14-day free trial · No card required</p>
           </div>
 
-          {/* DASHBOARD TRAY */}
-          <motion.div {...fade} style={{ padding: "0 12px clamp(28px,5vw,56px)" }}>
+          {/* DASHBOARD PREVIEW — bleeds off hero bottom */}
+          <div className="px-3 sm:px-4">
             <div className="cvx-tray">
-              <div className="grid md:grid-cols-3" style={{ gap: 14 }}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3" style={{ gap: 14 }}>
                 <div className="cvx-card">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                    <span style={{ fontSize: 13 }}><b style={{ color: "#EF4D23", fontWeight: 600 }}>Today's queue</b> <span style={{ color: "#525252" }}>Preview</span></span>
-                    <span className="cvx-tag" style={{ background: "#FFF1EC", color: "#EF4D23" }}>Live</span>
+                  <div style={{ fontSize: 13 }}><b style={{ color: "#EF4D23", fontWeight: 600 }}>Today's Queue</b> <span style={{ color: "#525252" }}>Preview</span></div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10 }}>
+                    <span style={{ fontSize: 28, fontWeight: 600 }}>24</span>
+                    <span className="cvx-tag" style={{ background: "#FEF2F2", color: "#DC2626" }}><TrendingDown size={12} /> waiting</span>
                   </div>
-                  <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 10 }}>
-                    {QUEUE.map(([t, n, s, c, bg]) => (
-                      <div key={t} style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                        <span style={{ fontSize: 12.5, fontWeight: 600, color: "#737373", width: 52 }}>{t}</span>
-                        <span style={{ flex: 1, fontSize: 14, fontWeight: 500 }}>{n}</span>
-                        <span className="cvx-tag" style={{ background: bg, color: c }}>{s}</span>
+                  <div style={{ fontSize: 12, color: "#737373", marginTop: 2 }}>Patients seen today (preview)</div>
+                  <div style={{ textAlign: "center", fontSize: 12.5, fontWeight: 500, marginTop: 12 }}>Day target progress</div>
+                  <Gauge value={72} showLabels min="0" max="30" />
+                  <Toggle a="Queue" b="Appointments" />
+                </div>
+
+                <div className="cvx-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  <div style={{ fontSize: 13 }}><b style={{ color: "#EF4D23", fontWeight: 600 }}>Clinic Settings</b> <span style={{ color: "#525252" }}>Preview</span></div>
+                  {[["Show figures for", "This month"], ["Compare period by", "Month-to-date (MTD)"]].map(([l, v]) => (
+                    <div key={l}>
+                      <div style={{ fontSize: 12, color: "#404040", marginBottom: 5 }}>{l}</div>
+                      <div style={{ border: "1px solid #E5E5E5", borderRadius: 8, padding: "8px 12px", fontSize: 13, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        {v}<ChevronDown size={14} color="#737373" />
                       </div>
-                    ))}
-                  </div>
-                  <div style={{ display: "flex", background: "#F5F5F5", borderRadius: 999, padding: 4, marginTop: 18 }}>
-                    <span style={{ flex: 1, textAlign: "center", background: "#fff", borderRadius: 999, padding: "6px 8px", fontSize: 12, fontWeight: 600, boxShadow: "0 1px 2px rgba(0,0,0,.08)" }}>Queue</span>
-                    <span style={{ flex: 1, textAlign: "center", padding: "6px 8px", fontSize: 12, color: "#737373" }}>Appointments</span>
-                  </div>
-                </div>
-
-                <div className="cvx-card">
-                  <div style={{ fontSize: 13 }}><b style={{ color: "#EF4D23", fontWeight: 600 }}>Billing</b> <span style={{ color: "#525252" }}>Preview</span></div>
-                  <div style={{ fontSize: 15, fontWeight: 600, marginTop: 14 }}>Invoice ready in seconds</div>
-                  <p style={{ fontSize: 13.5, color: "#737373", lineHeight: 1.6, marginTop: 6 }}>
-                    Consultation, procedures and medicines on one invoice — on your clinic letterhead.
-                  </p>
-                  <div style={{ marginTop: 16, border: "1px solid #E5E5E5", borderRadius: 10, padding: "10px 14px", fontSize: 13, display: "flex", justifyContent: "space-between" }}>
-                    <span style={{ color: "#737373" }}>Patient pays to</span><b>Your clinic UPI</b>
-                  </div>
-                  <div style={{ marginTop: 10, display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <span className="cvx-tag" style={{ background: "#F5F5F5", color: "#404040" }}>UPI</span>
-                    <span className="cvx-tag" style={{ background: "#F5F5F5", color: "#404040" }}>Cash</span>
-                    <span className="cvx-tag" style={{ background: "#F5F5F5", color: "#404040" }}>Card</span>
+                    </div>
+                  ))}
+                  {[["Daily patient target", "30"], ["Monthly target", "600"]].map(([l, v]) => (
+                    <div key={l}>
+                      <div style={{ fontSize: 12, color: "#404040", marginBottom: 5 }}>{l}</div>
+                      <div style={{ border: "1px solid #E5E5E5", borderRadius: 8, padding: "8px 12px", fontSize: 13 }}>
+                        <span style={{ color: "#A3A3A3", marginRight: 6 }}>#</span>{v}
+                      </div>
+                    </div>
+                  ))}
+                  <div style={{ display: "flex", alignItems: "center", gap: 14, marginTop: 2 }}>
+                    <span style={{ background: "#EF4D23", color: "#fff", borderRadius: 8, padding: "8px 20px", fontSize: 13, fontWeight: 600 }}>Save</span>
+                    <span style={{ fontSize: 13, textDecoration: "underline", color: "#404040" }}>Cancel</span>
+                    <X size={16} color="#737373" style={{ marginLeft: "auto" }} />
                   </div>
                 </div>
 
                 <div className="cvx-card">
-                  <div style={{ fontSize: 13 }}><b style={{ color: "#EF4D23", fontWeight: 600 }}>WhatsApp sharing</b> <span style={{ color: "#525252" }}>Preview</span></div>
-                  <div style={{ fontSize: 15, fontWeight: 600, marginTop: 14 }}>Prescription PDF, attached</div>
-                  <p style={{ fontSize: 13.5, color: "#737373", lineHeight: 1.6, marginTop: 6 }}>
-                    Send the prescription and invoice PDFs to the patient on WhatsApp — with your clinic name on them.
-                  </p>
-                  <div style={{ marginTop: 16, background: "#F5F2EE", borderRadius: 12, padding: "12px 14px", fontSize: 13, display: "flex", alignItems: "center", gap: 10 }}>
-                    <FileText size={18} color="#EF4D23" />
-                    <span style={{ flex: 1 }}><b>Prescription.pdf</b><br /><span style={{ color: "#737373", fontSize: 12 }}>Your clinic letterhead</span></span>
-                    <MessageCircle size={18} color="#525252" />
+                  <div style={{ fontSize: 13 }}><b style={{ color: "#EF4D23", fontWeight: 600 }}>Billing &amp; UPI</b> <span style={{ color: "#525252" }}>Preview</span></div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10 }}>
+                    <span style={{ fontSize: 28, fontWeight: 600 }}>₹</span>
+                    <span className="cvx-tag" style={{ background: "#F5F5F5", color: "#525252" }}><TrendingUp size={12} /> your UPI</span>
                   </div>
+                  <div style={{ fontSize: 12, color: "#737373", marginTop: 2 }}>Patients pay your clinic directly</div>
+                  <div style={{ textAlign: "center", fontSize: 12.5, fontWeight: 500, marginTop: 12 }}>Collections progress</div>
+                  <Gauge value={68} color="#9ca3af" />
+                  <Toggle a="Invoices" b="WhatsApp PDF" />
                 </div>
               </div>
             </div>
-          </motion.div>
+          </div>
         </div>
       </section>
-
       {/* FEATURES */}
       <section id="features" className="cvx-panel">
         <motion.div {...fade} style={{ textAlign: "center", maxWidth: 760, margin: "0 auto" }}>
