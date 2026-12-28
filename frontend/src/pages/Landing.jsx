@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
@@ -144,6 +144,18 @@ const Toggle = ({ a, b }) => (
 
 export default function Landing() {
   const [open, setOpen] = useState(false);
+  const videoRef = useRef(null);
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.muted = true; v.defaultMuted = true;
+    const tryPlay = () => { const p = v.play(); if (p && p.catch) p.catch(() => {}); };
+    tryPlay();
+    v.addEventListener("canplay", tryPlay);
+    const onVis = () => { if (!document.hidden) tryPlay(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => { v.removeEventListener("canplay", tryPlay); document.removeEventListener("visibilitychange", onVis); };
+  }, []);
   const links = [["Features", "#features"], ["Pricing", "#pricing"], ["About", "#how"]];
 
   return (
@@ -155,10 +167,10 @@ export default function Landing() {
 
       {/* HERO — exact Convix specs, HeDesk content */}
       <section className="cvx-hero relative w-full h-[calc(100vh-24px)] sm:h-[calc(100vh-32px)] overflow-hidden bg-[#d9d9d9] rounded-2xl sm:rounded-3xl">
-        <video className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-          src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260424_064411_9e9d7f84-9277-41f4-ab10-59172d89e6be.mp4"
-          poster="https://images.unsplash.com/photo-1557683316-973673baf926?w=1600&q=60"
-          autoPlay loop muted playsInline preload="auto" disableRemotePlayback
+        <video ref={videoRef} className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+          src="/hero.mp4" poster="/hero-poster.jpg"
+          autoPlay loop muted playsInline preload="auto" fetchPriority="high"
+          disableRemotePlayback disablePictureInPicture controls={false}
           {...{ "webkit-playsinline": "true", "x5-playsinline": "true" }} />
         <div className="absolute inset-0 bg-white/10" />
         <div className="relative z-10">
