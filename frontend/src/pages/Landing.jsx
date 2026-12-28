@@ -168,7 +168,7 @@ export default function Landing() {
       {/* HERO — exact Convix specs, HeDesk content */}
       <section className="cvx-hero relative w-full h-[calc(100vh-24px)] sm:h-[calc(100vh-32px)] overflow-hidden bg-[#d9d9d9] rounded-2xl sm:rounded-3xl">
         <video ref={videoRef} className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-          src="/hero.mp4" poster="/hero-poster.jpg"
+          src="https://www.hembas.site/hedesk-hero.mp4" poster="https://www.hembas.site/hedesk-hero-poster.jpg"
           autoPlay loop muted playsInline preload="auto" fetchPriority="high"
           disableRemotePlayback disablePictureInPicture controls={false}
           {...{ "webkit-playsinline": "true", "x5-playsinline": "true" }} />
