@@ -512,16 +512,16 @@ export default function PlatformAdmin() {
             <>
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                 {[
-                  ["Clinics", dashboard.by_account_type?.clinic ?? dashboard.clinics.total],
-                  ["Hospitals", dashboard.by_account_type?.hospital ?? 0],
-                  ["Paid active", dashboard.paid_active ?? dashboard.clinics.active],
-                  ["Trial", dashboard.clinics.trial],
-                  ["MRR", formatINR(dashboard.mrr || 0)],
-                  ["ARR", formatINR(dashboard.arr || 0)],
-                  ["Revenue this month", formatINR(dashboard.revenue.this_month)],
-                  ["Trial expiring 7d", dashboard.trials_expiring_count],
-                ].map(([label, value]) => (
-                  <button key={label} onClick={() => setTab("clinics")} className="rounded-lg border border-slate-800 bg-[#11141b] p-5 text-left hover:border-slate-700">
+                  ["Clinics", dashboard.by_account_type?.clinic ?? dashboard.clinics.total, () => { setTypeFilter("clinic"); setStateFilter(""); setPlanFilter(""); setTab("clinics"); }],
+                  ["Hospitals", dashboard.by_account_type?.hospital ?? 0, () => { setTypeFilter("hospital"); setStateFilter(""); setPlanFilter(""); setTab("clinics"); }],
+                  ["Paid active", dashboard.paid_active ?? dashboard.clinics.active, () => { setTypeFilter(""); setStateFilter("active"); setPlanFilter(""); setTab("clinics"); }],
+                  ["Trial", dashboard.clinics.trial, () => { setTypeFilter(""); setStateFilter("trial"); setPlanFilter("trial"); setTab("clinics"); }],
+                  ["MRR", formatINR(dashboard.mrr || 0), () => setTab("clinics")],
+                  ["ARR", formatINR(dashboard.arr || 0), () => setTab("clinics")],
+                  ["Revenue this month", formatINR(dashboard.revenue.this_month), () => setTab("refunds")],
+                  ["Trial expiring 7d", dashboard.trials_expiring_count, () => { setStateFilter("expiring"); setPlanFilter("trial"); setTab("clinics"); }],
+                ].map(([label, value, go]) => (
+                  <button key={label} onClick={go} className="rounded-lg border border-slate-800 bg-[#11141b] p-5 text-left hover:border-slate-700">
                     <div className="text-xs uppercase tracking-wider text-slate-500">{label}</div><div className="mt-2 text-2xl font-bold">{value}</div>
                   </button>
                 ))}
@@ -546,13 +546,60 @@ export default function PlatformAdmin() {
                   </div>
                 </Section>
               )}
+              <div className="mt-6 flex flex-wrap gap-2">
+                {[["All clinics", () => { setTypeFilter(""); setStateFilter(""); setPlanFilter(""); setTab("clinics"); }],
+                  ["Expiring soon", () => { setStateFilter("expiring"); setTab("clinics"); }],
+                  ["Coupons", () => setTab("coupons")],
+                  ["Refunds", () => setTab("refunds")],
+                  ["Broadcast", () => setTab("broadcasts")]].map(([label, go]) => (
+                  <button key={label} onClick={go} className="rounded-md border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800">{label}</button>
+                ))}
+              </div>
+              {dashboard.coupons && (
+                <Section title="Coupons">
+                  <div className="flex flex-wrap items-center gap-2 p-4 text-sm text-slate-300">
+                    <span>{dashboard.coupons.active} active · {dashboard.coupons.redeemed} used · {formatINR(dashboard.coupons.discount_given)} discount given</span>
+                    {(dashboard.coupons.top || []).map((c) => (
+                      <button key={c.code} onClick={() => setTab("coupons")} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">{c.code}: {c.used}{c.max ? `/${c.max}` : ""}{c.active ? "" : " (off)"}</button>
+                    ))}
+                  </div>
+                </Section>
+              )}
+              <div className="grid gap-4 lg:grid-cols-2">
+                <Section title="Recent signups">
+                  {(dashboard.recent_signups || []).map((c) => (
+                    <Row key={c.clinic_id} title={c.name} subtitle={`${c.account_type} · ${c.plan || "trial"} · ${fmtDate(c.created_at)}`} onClick={() => openClinic(c.clinic_id)}>
+                      <ChevronRight size={16} className="text-slate-600" />
+                    </Row>
+                  ))}
+                  {!(dashboard.recent_signups || []).length && <div className="p-4 text-sm text-slate-500">No signups yet.</div>}
+                </Section>
+                <Section title="Recent payments">
+                  {(dashboard.recent_payments || []).map((p, i) => (
+                    <Row key={i} title={`${formatINR(p.amount)} · ${p.clinic_name || "Clinic"}`} subtitle={`${p.plan_id || ""}${p.coupon_code ? ` · ${p.coupon_code}` : ""} · ${fmtDate(p.created_at)}`} onClick={() => p.clinic_id && openClinic(p.clinic_id)}>
+                      <Status value={p.payment_status} />
+                    </Row>
+                  ))}
+                  {!(dashboard.recent_payments || []).length && <div className="p-4 text-sm text-slate-500">No payments yet.</div>}
+                </Section>
+              </div>
               <Section title="Trials expiring in 7 days">
                 {dashboard.trials_expiring.map((c) => (
                   <Row key={c.clinic_id} title={c.name} subtitle={`${c.days_left} days left`} onClick={() => openClinic(c.clinic_id)}>
                     <Status value="expiring" /><ChevronRight size={16} className="text-slate-600" />
                   </Row>
                 ))}
+                {!dashboard.trials_expiring.length && <div className="p-4 text-sm text-slate-500">No trials expiring this week.</div>}
               </Section>
+              {!!(dashboard.plans_expiring || []).length && (
+                <Section title="Paid plans expiring in 14 days">
+                  {dashboard.plans_expiring.map((c) => (
+                    <Row key={c.clinic_id} title={c.name} subtitle={`${c.plan} · ${c.days_left} days left`} onClick={() => openClinic(c.clinic_id)}>
+                      <Status value="expiring" /><ChevronRight size={16} className="text-slate-600" />
+                    </Row>
+                  ))}
+                </Section>
+              )}
             </>
           )}
 

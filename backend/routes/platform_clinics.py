@@ -262,7 +262,48 @@ async def padmin_dashboard(admin: dict = Depends(get_platform_admin)):
                                if (c.get("referral_payout_status") or "pending") == "pending"]),
     }
 
+    # Recent signups/payments, coupon summary, paid plans ending soon
+    name_by_id = {c["clinic_id"]: c.get("name") for c in clinics}
+    recent_signups = sorted(clinics, key=lambda c: c.get("created_at") or "", reverse=True)[:8]
+    recent_payments = await db.payment_transactions.find(
+        {}, {"_id": 0, "clinic_id": 1, "amount": 1, "payment_status": 1,
+             "created_at": 1, "plan_id": 1, "coupon_code": 1, "provider": 1}
+    ).sort("created_at", -1).limit(8).to_list(8)
+    for p in recent_payments:
+        p["clinic_name"] = name_by_id.get(p.get("clinic_id"))
+    coupon_rows = await db.coupons.find({}, {"_id": 0}).to_list(200) \
+        if "coupons" in await db.list_collection_names() else []
+    redeemed = await db.coupon_redemptions.aggregate([
+        {"$match": {"status": "redeemed"}},
+        {"$group": {"_id": None, "n": {"$sum": 1}, "discount": {"$sum": "$discount"}}},
+    ]).to_list(1) if coupon_rows else []
+    coupons_summary = {
+        "active": sum(1 for c in coupon_rows if c.get("active")),
+        "total": len(coupon_rows),
+        "redeemed": redeemed[0]["n"] if redeemed else 0,
+        "discount_given": round(redeemed[0]["discount"], 2) if redeemed else 0,
+        "top": sorted(
+            [{"code": c.get("code"), "used": int(c.get("held_count") or 0),
+              "max": c.get("max_redemptions"), "active": bool(c.get("active"))}
+             for c in coupon_rows], key=lambda r: -r["used"])[:5],
+    }
+    plans_expiring = []
+    for c in clinics:
+        ends = _parse(c.get("plan_expires_at"))
+        if c.get("plan") in PAID_PLANS and ends and now <= ends <= now + timedelta(days=14):
+            plans_expiring.append({"clinic_id": c["clinic_id"], "name": c.get("name"),
+                                   "plan": c.get("plan"), "ends_at": _iso(ends),
+                                   "days_left": max(0, (ends - now).days)})
+    plans_expiring.sort(key=lambda r: r["ends_at"])
+
     return {
+        "recent_signups": [{"clinic_id": c["clinic_id"], "name": c.get("name"),
+                            "plan": c.get("plan"), "account_type": _account_type(c),
+                            "created_at": c.get("created_at")} for c in recent_signups],
+        "recent_payments": recent_payments,
+        "coupons": coupons_summary,
+        "plans_expiring": plans_expiring[:25],
+        "plans_expiring_count": len(plans_expiring),
         "clinics": {**states, "total": len(clinics)},
         "by_account_type": by_type,
         "by_plan": by_plan,

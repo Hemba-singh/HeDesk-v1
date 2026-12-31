@@ -32,6 +32,16 @@ def test_referral_capture_signup():
     assert '"referral_code": referral_code or None' in read("backend/routes/auth.py")
     assert 'get("ref")' in read("frontend/src/pages/Signup.jsx")
 
+def test_dashboard_recent_coupons_expiring():
+    t = read("backend/routes/platform_clinics.py")
+    for key in ['"recent_signups"', '"recent_payments"', '"coupons"', '"plans_expiring"',
+                "discount_given", "coupon_redemptions"]:
+        assert key in t, key
+    f = read("frontend/src/pages/PlatformAdmin.jsx")
+    for s in ["Recent signups", "Recent payments", "Paid plans expiring in 14 days",
+              'setStateFilter("expiring")', 'setTypeFilter("hospital")']:
+        assert s in f, s
+
 def test_frontend_panel():
     t = read("frontend/src/pages/PlatformAdmin.jsx")
     for s in ["Clinics & Hospitals", "MRR", "Funnel", "Referrals", "Hospital ₹1,399/mo",
