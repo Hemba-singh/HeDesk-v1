@@ -49,6 +49,7 @@ from routes import (
     platform_refunds,  # /api/padmin/{payments,refunds} + /api/webhook/razorpay
     platform_ops,   # /api/padmin/{impersonate,broadcasts,health-alerts} + /broadcast/opt-out
     hospital,       # /hospital/* — IPD beds/admissions/billing/discharge + clinical slices
+    coupons,        # /coupons/* + /api/padmin/coupons
 )
 from routes.platform_admin import padmin_router
 
@@ -338,6 +339,10 @@ async def on_startup():
         await db.auth_attempts.create_index([("scope", 1), ("email", 1), ("created_at", -1)])
         await db.auth_attempts.create_index("expires_at", expireAfterSeconds=0)
         await db.payment_transactions.create_index("session_id")
+        await db.coupons.create_index("code", unique=True)
+        await db.coupon_redemptions.create_index("redemption_id", unique=True)
+        await db.coupon_redemptions.create_index([("coupon_code", 1), ("clinic_id", 1), ("status", 1)])
+        await db.coupon_redemptions.create_index("order_id", sparse=True)
         # Hospital IPD
         await db.hospital_beds.create_index([("clinic_id", 1), ("status", 1)])
         await db.hospital_beds.create_index("bed_id", unique=True)

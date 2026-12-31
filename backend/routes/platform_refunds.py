@@ -393,7 +393,9 @@ async def razorpay_webhook(request: Request):
             # Patient-app / payment-link orders are not subscription txns.
             logger.info(f"Razorpay webhook {event}: no subscription txn for order {order_id}")
             return {"received": True, "ignored": True}
-        # Amount must match the plan we sold; never activate on mismatch.
+        # Amount must match the payable we sold (txn.amount is the
+        # coupon-discounted payable when a coupon applied, list price in
+        # txn.list_amount); never activate on mismatch.
         amount_paise = payment.get("amount") or order.get("amount")
         expected_paise = int(round(float(txn.get("amount") or 0) * 100))
         if amount_paise is not None and expected_paise and int(amount_paise) != expected_paise:
@@ -424,6 +426,9 @@ async def razorpay_webhook(request: Request):
                 {"$set": {"payment_status": "failed", "status": "failed",
                           "failure_reason": payment.get("error_description") or "Payment failed",
                           "updated_at": _iso(datetime.now(timezone.utc))}})
+            if result.modified_count and failed_txn and failed_txn.get("coupon_code"):
+                from routes.coupons import release_coupon_reservation
+                await release_coupon_reservation(order_id=order_id)
             if result.modified_count and failed_txn and failed_txn.get("provider") != "razorpay_invoice":
                 from routes.notifications import send_payment_failed_email
                 await send_payment_failed_email(
@@ -461,6 +466,9 @@ async def razorpay_webhook(request: Request):
         await _release_refund_reservation(
             refund["payment_session_id"], float(refund.get("amount") or 0))
     if status == "completed" and result.modified_count and refund:
+        # Coupon slot stays consumed after refund; report status only.
+        from routes.coupons import mark_coupon_refunded
+        await mark_coupon_refunded(refund.get("payment_session_id"))
         from routes.notifications import send_refund_email
         await send_refund_email(refund.get("clinic_id"), refund.get("amount"),
                                 refund.get("refund_id"))

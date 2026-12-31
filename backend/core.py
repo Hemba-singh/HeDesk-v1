@@ -985,6 +985,7 @@ class ResetPasswordRequest(BaseModel):
 class CheckoutRequest(BaseModel):
     plan_id: Literal["basic", "pro", "basic_annual", "pro_annual", "hospital", "hospital_annual"]
     origin_url: str
+    coupon_code: Optional[str] = None
 
 class TeamMemberCreate(BaseModel):
     email: EmailStr
@@ -1182,6 +1183,7 @@ class ClinicSlugUpdate(BaseModel):
 
 class RazorpayOrderRequest(BaseModel):
     plan_id: Literal["basic", "pro", "basic_annual", "pro_annual", "hospital", "hospital_annual"]
+    coupon_code: Optional[str] = None
 
 class RazorpayVerifyRequest(BaseModel):
     razorpay_order_id: str

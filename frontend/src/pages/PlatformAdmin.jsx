@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Users,
   Gift,
+  TicketPercent,
   HeartPulse,
   Megaphone,
   Eye,
@@ -64,6 +65,8 @@ export default function PlatformAdmin() {
   const [note, setNote] = useState("");
   const [sessions, setSessions] = useState([]);
   const [referrals, setReferrals] = useState(null);
+  const [coupons, setCoupons] = useState([]);
+  const [couponForm, setCouponForm] = useState({ code: "", type: "percent", value: 20, max_redemptions: 10, expires_at: "", annual_only: true, first_payment_only: true });
   const [typeFilter, setTypeFilter] = useState("");
   const [stateFilter, setStateFilter] = useState("");
   const [planFilter, setPlanFilter] = useState("");
@@ -94,6 +97,36 @@ export default function PlatformAdmin() {
   const loadRefunds = async () => {
     const { data } = await padminApi.get("/padmin/refunds", { params: { limit: 200 } });
     setRefunds(data.items || []);
+  };
+  const loadCoupons = async () => {
+    const { data } = await padminApi.get("/padmin/coupons");
+    setCoupons(data.items || []);
+  };
+  const createCoupon = async () => {
+    try {
+      await padminApi.post("/padmin/coupons", {
+        code: couponForm.code.trim().toUpperCase(),
+        type: couponForm.type,
+        value: Number(couponForm.value),
+        plan_ids: couponForm.annual_only ? ["basic_annual", "pro_annual", "hospital_annual"] : [],
+        first_payment_only: couponForm.first_payment_only,
+        max_redemptions: couponForm.max_redemptions ? Number(couponForm.max_redemptions) : null,
+        expires_at: couponForm.expires_at ? new Date(couponForm.expires_at).toISOString() : null,
+      });
+      toast.success("Coupon created");
+      setCouponForm({ ...couponForm, code: "" });
+      await loadCoupons();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not create coupon");
+    }
+  };
+  const toggleCoupon = async (coupon) => {
+    try {
+      await padminApi.post(`/padmin/coupons/${coupon.code}/${coupon.active ? "disable" : "enable"}`);
+      await loadCoupons();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Failed");
+    }
   };
   const loadActivity = async () => {
     const { data } = await padminApi.get("/padmin/activity", { params: { limit: 200 } });
@@ -135,6 +168,7 @@ export default function PlatformAdmin() {
       : tab === "clinics" ? loadClinics()
       : tab === "referrals" ? loadReferrals()
       : tab === "refunds" ? loadRefunds()
+      : tab === "coupons" ? loadCoupons()
       : tab === "activity" ? loadActivity()
       : tab === "health" ? loadHealth()
       : tab === "broadcasts" ? loadBroadcasts()
@@ -433,6 +467,7 @@ export default function PlatformAdmin() {
     ["broadcasts", Megaphone, "Broadcasts"],
     ["referrals", Gift, "Referrals"],
     ["refunds", CircleDollarSign, "Refunds"],
+    ["coupons", TicketPercent, "Coupons"],
     ["activity", ReceiptText, "Activity"],
     ["settings", Settings, "Sessions"],
   ];
@@ -714,6 +749,37 @@ export default function PlatformAdmin() {
                 {refunds.map((r) => <Row key={r.refund_id} title={`${r.clinic_name || r.clinic_id} · ${formatINR(r.amount)}`} subtitle={`${r.reason} · ${r.admin_email} · ${fmtDate(r.created_at)}`}><Status value={r.status} /></Row>)}
               </Section>
             </>
+          )}
+
+          {tab === "coupons" && (
+            <div className="space-y-6">
+              <Section title="Create coupon">
+                <div className="grid gap-3 p-4 md:grid-cols-4">
+                  <input className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2.5 text-sm uppercase outline-none focus:border-blue-500" placeholder="CODE e.g. WELCOME15" value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} />
+                  <select className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2.5 text-sm outline-none" value={couponForm.type} onChange={(e) => setCouponForm({ ...couponForm, type: e.target.value })}>
+                    <option value="percent">% off</option>
+                    <option value="flat">₹ off</option>
+                    <option value="trial_days">Trial days</option>
+                  </select>
+                  <input type="number" min="1" className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2.5 text-sm outline-none focus:border-blue-500" placeholder="Value" value={couponForm.value} onChange={(e) => setCouponForm({ ...couponForm, value: e.target.value })} />
+                  <input type="number" min="1" className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2.5 text-sm outline-none focus:border-blue-500" placeholder="Max redemptions" value={couponForm.max_redemptions} onChange={(e) => setCouponForm({ ...couponForm, max_redemptions: e.target.value })} />
+                  <input type="datetime-local" className="rounded-md border border-slate-700 bg-[#090b10] px-3 py-2.5 text-sm outline-none focus:border-blue-500" value={couponForm.expires_at} onChange={(e) => setCouponForm({ ...couponForm, expires_at: e.target.value })} />
+                  <label className="flex items-center gap-2 text-sm text-slate-400"><input type="checkbox" checked={couponForm.annual_only} onChange={(e) => setCouponForm({ ...couponForm, annual_only: e.target.checked })} /> Annual plans only</label>
+                  <label className="flex items-center gap-2 text-sm text-slate-400"><input type="checkbox" checked={couponForm.first_payment_only} onChange={(e) => setCouponForm({ ...couponForm, first_payment_only: e.target.checked })} /> First payment only</label>
+                  <button onClick={createCoupon} disabled={!couponForm.code.trim()} className="rounded-md bg-blue-600 px-4 py-2.5 text-sm font-semibold hover:bg-blue-500 disabled:opacity-50">Create coupon</button>
+                </div>
+              </Section>
+              <Section title="Coupons">
+                {coupons.map((c) => (
+                  <Row key={c.code} title={`${c.code} · ${c.type === "percent" ? `${c.value}% off` : c.type === "flat" ? `${formatINR(c.value)} off` : `${c.value} trial days`}`}
+                    subtitle={`${c.plan_ids?.length ? c.plan_ids.join(", ") : "all plans"} · redeemed ${c.redeemed_count || 0}/${c.max_redemptions || "∞"} · discount given ${formatINR(c.discount_given || 0)} · collected ${formatINR(c.collected || 0)} · expires ${fmtDate(c.expires_at)}`}>
+                    <Status value={c.active ? "active" : "suspended"} />
+                    <button onClick={() => toggleCoupon(c)} className="rounded-md border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800">{c.active ? "Disable" : "Enable"}</button>
+                  </Row>
+                ))}
+                {!coupons.length && <div className="p-6 text-sm text-slate-500">No coupons yet.</div>}
+              </Section>
+            </div>
           )}
 
           {tab === "activity" && (

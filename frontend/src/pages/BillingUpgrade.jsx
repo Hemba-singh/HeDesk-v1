@@ -40,6 +40,43 @@ export default function BillingUpgrade() {
   const [loadingPlans, setLoadingPlans] = useState(true);
   const [submitting, setSubmitting] = useState(null);
   const [pollState, setPollState] = useState(null); // null | "polling" | "paid" | "expired" | "error"
+  const [couponInput, setCouponInput] = useState("");
+  const [coupon, setCoupon] = useState(null); // validated preview from server
+  const [couponBusy, setCouponBusy] = useState(false);
+
+  const couponPayable = (plan) => {
+    if (!coupon || coupon.type === "trial_days") return null;
+    if (coupon.plan_ids?.length && !coupon.plan_ids.includes(plan.plan_id)) return null;
+    const discount = coupon.type === "percent"
+      ? plan.amount * coupon.value / 100
+      : coupon.value;
+    return Math.max(Math.round(plan.amount - discount), 1);
+  };
+
+  const applyCoupon = async () => {
+    const code = couponInput.trim().toUpperCase();
+    if (!code) return;
+    setCouponBusy(true);
+    try {
+      const probe = plans.find((p) => p.plan_id.endsWith("_annual")) || plans[0];
+      const { data } = await api.post("/coupons/validate", { code, plan_id: probe.plan_id });
+      if (data.type === "trial_days") {
+        const res = await api.post("/coupons/apply-trial", { code });
+        toast.success(`${res.data.trial_days_added} trial days added`);
+        setCoupon(null); setCouponInput("");
+        const sRes = await api.get("/subscription/status");
+        setStatus(sRes.data);
+        return;
+      }
+      setCoupon(data);
+      toast.success(`Coupon ${data.code} applied`);
+    } catch (e) {
+      setCoupon(null);
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "This code is not valid for this plan");
+    } finally {
+      setCouponBusy(false);
+    }
+  };
   const { entitlements } = useEntitlements();
 
   useEffect(() => {
@@ -103,6 +140,7 @@ export default function BillingUpgrade() {
       const { data } = await api.post("/payments/checkout", {
         plan_id,
         origin_url: window.location.origin,
+        coupon_code: coupon && (!coupon.plan_ids?.length || coupon.plan_ids.includes(plan_id)) ? coupon.code : undefined,
       });
       window.location.href = data.url;
     } catch (e) {
@@ -131,7 +169,10 @@ export default function BillingUpgrade() {
           document.head.appendChild(script);
         });
       }
-      const { data } = await api.post("/payments/razorpay/order", { plan_id });
+      const { data } = await api.post("/payments/razorpay/order", {
+        plan_id,
+        coupon_code: coupon && (!coupon.plan_ids?.length || coupon.plan_ids.includes(plan_id)) ? coupon.code : undefined,
+      });
       const options = {
         key: data.key_id,
         amount: data.amount,
@@ -259,6 +300,36 @@ export default function BillingUpgrade() {
         </Card>
       )}
 
+      {/* Coupon */}
+      <Card className="border-slate-200 mb-8" data-testid="coupon-card">
+        <CardContent className="p-6">
+          <div className="text-xs uppercase font-semibold text-slate-500 tracking-wider mb-3">Coupon code</div>
+          {coupon ? (
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div className="text-sm text-emerald-700 font-medium">
+                {coupon.code} applied — {coupon.type === "percent" ? `${coupon.value}% off` : `${formatINR(coupon.value)} off`}
+                {coupon.plan_ids?.length ? " on annual plans" : ""}
+              </div>
+              <Button variant="outline" size="sm" onClick={() => { setCoupon(null); setCouponInput(""); }}>Remove</Button>
+            </div>
+          ) : (
+            <div className="flex gap-2 max-w-md">
+              <input
+                value={couponInput}
+                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                onKeyDown={(e) => e.key === "Enter" && applyCoupon()}
+                placeholder="e.g. NEWYEAR20"
+                className="flex-1 h-11 rounded-md border border-slate-300 px-3 text-sm uppercase outline-none focus:border-blue-500"
+                data-testid="coupon-input"
+              />
+              <Button onClick={applyCoupon} disabled={couponBusy || !couponInput.trim()} className="h-11" data-testid="coupon-apply-btn">
+                {couponBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : "Apply"}
+              </Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Plans */}
       {loadingPlans ? (
         <div className="flex justify-center py-16"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div>
@@ -309,10 +380,20 @@ export default function BillingUpgrade() {
                             {isPro ? <Crown className="w-4 h-4 text-amber-500" /> : <Sparkles className="w-4 h-4 text-blue-500" />}
                             <span className="text-sm font-semibold uppercase tracking-wider text-slate-500">{plan.name}</span>
                           </div>
-                          <div className="flex items-baseline gap-1 mb-4">
-                            <span className="text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>{formatINR(plan.amount)}</span>
+                          <div className="flex items-baseline gap-2 mb-4 flex-wrap">
+                            {couponPayable(plan) !== null ? (
+                              <>
+                                <span className="text-4xl font-bold text-emerald-600" style={{ fontFamily: "Manrope" }}>{formatINR(couponPayable(plan))}</span>
+                                <span className="text-lg text-slate-400 line-through">{formatINR(plan.amount)}</span>
+                              </>
+                            ) : (
+                              <span className="text-4xl font-bold text-slate-900" style={{ fontFamily: "Manrope" }}>{formatINR(plan.amount)}</span>
+                            )}
                             <span className="text-slate-500 text-sm">{(plan.months || 1) === 12 ? "/year" : "/month"}</span>
                           </div>
+                          {couponPayable(plan) !== null && (
+                            <div className="text-xs text-emerald-700 mb-3">{coupon.code}: you save {formatINR(plan.amount - couponPayable(plan))}</div>
+                          )}
                           {(plan.months || 1) === 12 && (
                             <div className="text-xs text-emerald-700 mb-3">
                               Works out to {formatINR(Math.round(plan.amount / 12))}/month — 2 months free vs monthly.

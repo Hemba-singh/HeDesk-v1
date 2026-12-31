@@ -614,6 +614,12 @@ async def create_checkout(payload: CheckoutRequest, http_request: Request, user:
     if not plan:
         raise HTTPException(status_code=400, detail="Invalid plan")
     await _guard_plan_purchase(user, payload.plan_id)
+    coupon = None
+    payable = float(plan["amount"])
+    if payload.coupon_code:
+        from routes.coupons import reserve_coupon
+        coupon = await reserve_coupon(payload.coupon_code, payload.plan_id, user)
+        payable = coupon["payable"]
     stripe_checkout = _make_stripe(http_request)
     origin = payload.origin_url.rstrip("/")
     success_url = f"{origin}/billing/upgrade?session_id={{CHECKOUT_SESSION_ID}}"
@@ -625,21 +631,35 @@ async def create_checkout(payload: CheckoutRequest, http_request: Request, user:
         "email": user["email"],
     }
     req = CheckoutSessionRequest(
-        amount=float(plan["amount"]),
+        amount=float(payable),
         currency=plan["currency"],
         success_url=success_url,
         cancel_url=cancel_url,
         metadata=metadata,
     )
-    session = await stripe_checkout.create_checkout_session(req)
-    # Persist transaction record (BEFORE redirect)
+    try:
+        session = await stripe_checkout.create_checkout_session(req)
+    except Exception:
+        if coupon:
+            from routes.coupons import release_coupon_reservation
+            await release_coupon_reservation(redemption_id=coupon["redemption_id"])
+        raise
+    if coupon:
+        from routes.coupons import attach_coupon_order
+        await attach_coupon_order(coupon["redemption_id"], session.session_id)
+    # Persist transaction record (BEFORE redirect). amount = payable actually
+    # charged (discounted when a coupon applied); list price kept alongside.
     await db.payment_transactions.insert_one({
         "session_id": session.session_id,
         "user_id": user["user_id"],
         "user_email": user["email"],
         "clinic_id": user["clinic_id"],
         "plan_id": payload.plan_id,
-        "amount": plan["amount"],
+        "amount": payable,
+        "list_amount": plan["amount"],
+        "coupon_code": coupon["code"] if coupon else None,
+        "coupon_discount": coupon["discount"] if coupon else 0,
+        "coupon_redemption_id": coupon["redemption_id"] if coupon else None,
         "currency": plan["currency"],
         "metadata": metadata,
         "payment_status": "initiated",
@@ -677,6 +697,9 @@ async def payment_status(session_id: str, http_request: Request, user: dict = De
     if new_pay_status == "paid" and txn.get("payment_status") != "paid":
         plan_id = txn.get("plan_id")
         clinic_id = txn.get("clinic_id")
+        if txn.get("coupon_code"):
+            from routes.coupons import redeem_coupon_for_order
+            await redeem_coupon_for_order(session_id)
         await activate_paid_plan(clinic_id, plan_id, amount=txn.get("amount"),
                                  payment_ref=session_id)
 
@@ -700,6 +723,9 @@ async def stripe_webhook(request: Request):
                 )
                 clinic_id = txn.get("clinic_id")
                 plan_id = txn.get("plan_id")
+                if txn.get("coupon_code"):
+                    from routes.coupons import redeem_coupon_for_order
+                    await redeem_coupon_for_order(session_id)
                 await activate_paid_plan(clinic_id, plan_id, amount=txn.get("amount"),
                                          payment_ref=session_id)
         return {"received": True}
@@ -1651,22 +1677,40 @@ async def razorpay_create_order(payload: RazorpayOrderRequest, user: dict = Depe
     if not plan:
         raise HTTPException(status_code=400, detail="Invalid plan")
     await _guard_plan_purchase(user, payload.plan_id)
-    amount_paise = int(plan["amount"] * 100)
+    coupon = None
+    payable = float(plan["amount"])
+    if payload.coupon_code:
+        # Re-validated + slot reserved server-side; payable is ours, never
+        # the frontend's. Reservation releases on order failure/payment fail.
+        from routes.coupons import reserve_coupon
+        coupon = await reserve_coupon(payload.coupon_code, payload.plan_id, user)
+        payable = coupon["payable"]
+    amount_paise = int(round(payable * 100))
     receipt = f"hd_{user['clinic_id'][:14]}_{uuid.uuid4().hex[:6]}"[:40]
+    notes = {
+        "plan_id": payload.plan_id,
+        "clinic_id": user["clinic_id"],
+        "user_id": user["user_id"],
+    }
+    if coupon:
+        notes["coupon_code"] = coupon["code"]
+        notes["discount_paise"] = str(int(round(coupon["discount"] * 100)))
     try:
         order = razorpay_client.order.create({
             "amount": amount_paise,
             "currency": "INR",
             "receipt": receipt,
-            "notes": {
-                "plan_id": payload.plan_id,
-                "clinic_id": user["clinic_id"],
-                "user_id": user["user_id"],
-            },
+            "notes": notes,
         })
     except Exception as e:
+        if coupon:
+            from routes.coupons import release_coupon_reservation
+            await release_coupon_reservation(redemption_id=coupon["redemption_id"])
         logger.error(f"Razorpay order create failed: {e}")
         raise HTTPException(status_code=500, detail="Could not create Razorpay order")
+    if coupon:
+        from routes.coupons import attach_coupon_order
+        await attach_coupon_order(coupon["redemption_id"], order["id"])
     await db.payment_transactions.insert_one({
         "session_id": order["id"],
         "provider": "razorpay",
@@ -1674,7 +1718,11 @@ async def razorpay_create_order(payload: RazorpayOrderRequest, user: dict = Depe
         "user_email": user["email"],
         "clinic_id": user["clinic_id"],
         "plan_id": payload.plan_id,
-        "amount": plan["amount"],
+        "amount": payable,
+        "list_amount": plan["amount"],
+        "coupon_code": coupon["code"] if coupon else None,
+        "coupon_discount": coupon["discount"] if coupon else 0,
+        "coupon_redemption_id": coupon["redemption_id"] if coupon else None,
         "currency": plan["currency"],
         "metadata": {"plan_id": payload.plan_id, "user_id": user["user_id"], "clinic_id": user["clinic_id"]},
         "payment_status": "initiated",
@@ -1687,6 +1735,11 @@ async def razorpay_create_order(payload: RazorpayOrderRequest, user: dict = Depe
         "currency": "INR",
         "key_id": RAZORPAY_KEY_ID,
         "plan_name": plan["name"],
+        "months": plan["months"],
+        "list_amount": plan["amount"],
+        "coupon_code": coupon["code"] if coupon else None,
+        "coupon_discount": coupon["discount"] if coupon else 0,
+        "payable": payable,
         "user_email": user["email"],
         "user_name": user["name"],
     }
@@ -1742,6 +1795,9 @@ async def claim_and_activate_razorpay(order_id: str, payment_id: str, source: st
     )
     if not claimed:
         return txn  # another path (verify/webhook) already activated it
+    if txn.get("coupon_code"):
+        from routes.coupons import redeem_coupon_for_order
+        await redeem_coupon_for_order(order_id)
     await activate_paid_plan(txn["clinic_id"], txn.get("plan_id"),
                              amount=txn.get("amount"), payment_ref=payment_id or order_id)
     logger.info(f"Razorpay ({source}): clinic {txn['clinic_id']} upgraded to {txn.get('plan_id')}")
